@@ -1,5 +1,5 @@
 #!/bin/bash
-sh_v="1.8.9"
+sh_v="1.9.0"
 
 list_color_init() {
     export gl_hui=$'\033[38;5;59m'
@@ -61389,8 +61389,8 @@ mobufan_sh() {
         echo -e "${gl_bufan}15. ${gl_bai}常用工具"
         echo -e "${gl_bufan}16. ${gl_bai}后台工作"
         echo -e "${gl_bufan}————————————————————————${gl_bai}"
-        echo -e "${gl_lv}00. ${gl_bai}脚本更新"
-        echo -e "${gl_hong}0.  ${gl_bai}退出脚本"
+        echo -e "${gl_lv}66. ${gl_bai}脚本更新"
+        echo -e "${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————${gl_bai}"
         read -r -e -p "请输入你的选择: " choice
 
@@ -61411,8 +61411,8 @@ mobufan_sh() {
         14) linux_git_menu ;;               # Git 管理
         15) temp_dir_menu "" "主菜单" ;;     # 常用工具
         16) linux_work ;;                   # 后台工作
-        00) mobufan_update ;;               # 更新脚本
-        0)  exit_script ;;
+        66) mobufan_update ;;               # 更新脚本
+        00) exit_script ;;
         *)  handle_invalid_input ;;
         esac
     done
