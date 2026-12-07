@@ -1,5 +1,5 @@
 #!/bin/bash
-sh_v="1.8.8"
+sh_v="1.8.9"
 
 list_color_init() {
     export gl_hui=$'\033[38;5;59m'
@@ -2221,7 +2221,8 @@ linux_info() {
         colorize_output() {
                 local label="$1"
                 local value="$2"
-                if [[ "$value" =~ ^无法获取$|^未知$|^未知系统$|^未知CPU$|^未知用户$|^未知时区$ ]]; then
+                # 前缀匹配，新增「未知XXX」类失败值也能命中，避免枚举补漏遗漏
+                if [[ "$value" =~ ^无法获取$|^未知.*$ ]]; then
                         echo -e "${gl_bai}${label} : ${gl_huang}${value}${gl_bai}"
                 else
                         echo -e "${gl_bai}${label} : ${gl_lv}${value}"
@@ -2232,9 +2233,9 @@ linux_info() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         colorize_output "操作系统" "$(get_os_info)"
         colorize_output "主机名称" "$(get_hostname)"
-        colorize_output "内核版本" "$(uname -r 2>/dev/null || echo -e "${gl_huang}无法获取${gl_bai}")"
+        colorize_output "内核版本" "$(uname -r 2>/dev/null || echo "无法获取")"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        colorize_output "CPU 架构" "$(uname -m 2>/dev/null || echo -e "${gl_huang}无法获取${gl_bai}")"
+        colorize_output "CPU 架构" "$(uname -m 2>/dev/null || echo "无法获取")"
         colorize_output "CPU 型号" "$(get_cpu_model)"
         colorize_output "CPU 核心" "$(get_cpu_cores)"
         colorize_output "CPU 占用" "$(get_cpu_usage)"
@@ -14867,12 +14868,15 @@ ldnmp_web_status() {
             read -rp "请输入你的域名: " yuming
             [ "$yuming" = "0" ] && continue
             [ -z "$yuming" ] && continue
+            # 在任何写入前备份，作为失败回滚点（apply 内部备份的是已改配置，属假回滚）
+            nginx_ops_backup "site-add-pre" || continue
+            local site_pre_backup="$NGINX_OPS_LAST_BACKUP"
             certbot certonly --webroot -w /var/www/html -d "$yuming" --agree-tos --non-interactive --email admin@"$yuming"
             /usr/bin/install -m 644 "/etc/letsencrypt/live/$yuming/fullchain.pem" "/etc/nginx/keyfile/${yuming}_cert.pem"
             /usr/bin/install -m 600 "/etc/letsencrypt/live/$yuming/privkey.pem" "/etc/nginx/keyfile/${yuming}_key.pem"
             install_ssltls
             certs_status
-            systemctl reload nginx
+            nginx_ops_apply systemd reload site-mgmt "$site_pre_backup" || echo -e "${gl_hong}配置生效失败，请查看上方回滚结果${gl_bai}"
             ;;
         2)
             read -rp "请输入旧域名: " oddyuming
@@ -14881,6 +14885,9 @@ ldnmp_web_status() {
             read -rp "请输入新域名: " yuming
             [ "$yuming" = "0" ] && continue
             [ -z "$yuming" ] && continue
+            # 在任何写入前备份，作为失败回滚点
+            nginx_ops_backup "site-migrate-pre" || continue
+            local site_pre_backup="$NGINX_OPS_LAST_BACKUP"
             certbot certonly --webroot -w /var/www/html -d "$yuming" --agree-tos --non-interactive --email admin@"$yuming"
             /usr/bin/install -m 644 "/etc/letsencrypt/live/$yuming/fullchain.pem" "/etc/nginx/keyfile/${yuming}_cert.pem"
             /usr/bin/install -m 600 "/etc/letsencrypt/live/$yuming/privkey.pem" "/etc/nginx/keyfile/${yuming}_key.pem"
@@ -14912,7 +14919,7 @@ ldnmp_web_status() {
             sed -i "s|/etc/nginx/keyfile/${oddyuming}_cert.pem|/etc/nginx/keyfile/${yuming}_cert.pem|g" /etc/nginx/conf.d/"$yuming".conf
             sed -i "s|/etc/nginx/keyfile/${oddyuming}_key.pem|/etc/nginx/keyfile/${yuming}_key.pem|g" /etc/nginx/conf.d/"$yuming".conf
 
-            systemctl reload nginx
+            nginx_ops_apply systemd reload site-mgmt "$site_pre_backup" || echo -e "${gl_hong}配置生效失败，请查看上方回滚结果${gl_bai}"
             ;;
         3)
             web_cache
@@ -14925,6 +14932,9 @@ ldnmp_web_status() {
             read -rp "请输入新域名: " yuming
             [ "$yuming" = "0" ] && continue
             [ -z "$yuming" ] && continue
+            # 在任何写入前备份，作为失败回滚点
+            nginx_ops_backup "site-alias-pre" || continue
+            local site_pre_backup="$NGINX_OPS_LAST_BACKUP"
             certbot certonly --webroot -w /var/www/html -d "$yuming" --agree-tos --non-interactive --email admin@"$yuming"
             /usr/bin/install -m 644 "/etc/letsencrypt/live/$yuming/fullchain.pem" "/etc/nginx/keyfile/${yuming}_cert.pem"
             /usr/bin/install -m 600 "/etc/letsencrypt/live/$yuming/privkey.pem" "/etc/nginx/keyfile/${yuming}_key.pem"
@@ -14934,7 +14944,7 @@ ldnmp_web_status() {
             sed -i "s|/etc/nginx/keyfile/${oddyuming}_cert.pem|/etc/nginx/keyfile/${yuming}_cert.pem|g" /etc/nginx/conf.d/"$yuming".conf
             sed -i "s|/etc/nginx/keyfile/${oddyuming}_key.pem|/etc/nginx/keyfile/${yuming}_key.pem|g" /etc/nginx/conf.d/"$yuming".conf
 
-            systemctl reload nginx
+            nginx_ops_apply systemd reload site-mgmt "$site_pre_backup" || echo -e "${gl_hong}配置生效失败，请查看上方回滚结果${gl_bai}"
             ;;
         5)
             tail -n 200 /var/log/nginx/access.log
@@ -14950,10 +14960,13 @@ ldnmp_web_status() {
             read -r -e -p "编辑站点配置，请输入你要编辑的域名: " yuming
             [ "$yuming" = "0" ] && continue
             [ -z "$yuming" ] && continue
+            # 在编辑器打开前备份，作为失败回滚点
+            nginx_ops_backup "site-edit-pre" || continue
+            local site_pre_backup="$NGINX_OPS_LAST_BACKUP"
 
             mf_pkg_install nano
             nano /etc/nginx/conf.d/"$yuming".conf
-            systemctl reload nginx
+            nginx_ops_apply systemd reload site-mgmt "$site_pre_backup" || echo -e "${gl_hong}配置生效失败，请查看上方回滚结果${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
             ;;
@@ -14961,8 +14974,11 @@ ldnmp_web_status() {
             read -r -e -p "编辑站点配置，请输入你要编辑的域名: " yuming
             [ "$yuming" = "0" ] && continue
             [ -z "$yuming" ] && continue
+            # 在编辑器打开前备份，作为失败回滚点
+            nginx_ops_backup "site-edit-pre" || continue
+            local site_pre_backup="$NGINX_OPS_LAST_BACKUP"
             $EDITOR /etc/nginx/conf.d/"$yuming".conf
-            systemctl reload nginx
+            nginx_ops_apply systemd reload site-mgmt "$site_pre_backup" || echo -e "${gl_hong}配置生效失败，请查看上方回滚结果${gl_bai}"
             ;;
         9)
             echo -e "正在尝试打开 phpMyAdmin ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
@@ -15646,6 +15662,7 @@ linux_update() {
         zypper update
     elif command -v opkg &>/dev/null; then
         opkg update
+        opkg upgrade
     else
         echo "未知的包管理器!"
         return
@@ -15767,10 +15784,14 @@ linux_clean() {
 
 bbr_on() {
 
-    cat >/etc/sysctl.conf <<EOF
+    # drop-in 方式写入 BBR 参数，不整体覆盖 /etc/sysctl.conf（避免清空用户既有内核参数）
+    local conf="/etc/sysctl.d/99-mobufan-bbr.conf"
+    mkdir -p /etc/sysctl.d 2>/dev/null
+    cat >"$conf" <<EOF
+# mobufan.sh: 启用 BBR 拥塞控制（独立 drop-in，不影响系统既有配置）
 net.ipv4.tcp_congestion_control=bbr
 EOF
-    sysctl -p
+    sysctl -p "$conf"
 
 }
 
@@ -20139,7 +20160,7 @@ tools_install_ninvaders() {
 # 31. 全部安装
 tools_install_all() {
     clear
-    mf_pkg_install curl wget sudo socat htop iftop unzip tar tmux ffmpeg btop ranger ncdu fzf cmatrix sl bastet nsnake ninvaders vim nano git
+    mf_pkg_install curl wget sudo socat htop iftop unzip tar tmux ffmpeg btop ranger ncdu fzf cmatrix sl bastet nsnake ninvaders vim nano git rsync
     break_end
 }
 
@@ -20530,8 +20551,10 @@ linux_bbr() {
             case $sub_choice in
             1) bbr_on ;;
             2)
-                sed -i '/net.ipv4.tcp_congestion_control=bbr/d' /etc/sysctl.conf
-                sysctl -p
+                # 与 bbr_on 的 drop-in 位置保持一致，删除 BBR 参数行
+                local bbr_conf="/etc/sysctl.d/99-mobufan-bbr.conf"
+                [[ -f "$bbr_conf" ]] && sed -i '/net.ipv4.tcp_congestion_control=bbr/d' "$bbr_conf"
+                sysctl -p "$bbr_conf" 2>/dev/null || sysctl -p
                 server_reboot
                 ;;
             0) cancel_return; break ;;
@@ -22424,7 +22447,7 @@ docker_install_webtop() {
             -e PASSWORD="${admin_password}" \
             -e LC_ALL=zh_CN.UTF-8 \
             -e DOCKER_MODS=linuxserver/mods:universal-package-install \
-            -e docker_install_PACKAGES=font-noto-cjk \
+            -e INSTALL_PACKAGES=font-noto-cjk \
             -p "${docker_port}":3000 \
             -v /home/docker/webtop/data:/config \
             -v /var/run/docker.sock:/var/run/docker.sock \
@@ -53293,7 +53316,7 @@ compose_restore_local() {
 
     if [ $# -ne 2 ]; then
         echo -e "用法: ${gl_huang}compose_restore_local ${gl_lv}<备份源目录> <compose目标目录>${gl_bai}"
-        echo -e "示例: ${gl_huang}compose_restore_local ${gl_lv}/vol2/1000/file/compose/downloads /vol1/1000/compose${gl_bai}"
+        echo -e "示例: ${gl_huang}compose_restore_local ${gl_lv}/vol2/1000/file/myfile/compose/downloads /vol1/1000/compose${gl_bai}"
         return 1
     fi
 
@@ -53370,7 +53393,7 @@ linux_fnos_menu() {
         12) clone_docker_repo ;;                                            # 克隆Compose项目
         13 | 15) backup_compose_project ;;                                  # 备份Compose项目
         14) download_docker_repo ;;                                         # 恢复Compose项目
-        16) compose_restore_local /vol2/1000/file/compose/downloads /vol1/1000/compose ;;  # 恢复Compose项目
+        16) compose_restore_local /vol2/1000/file/myfile/compose/downloads /vol1/1000/compose ;;  # 恢复Compose项目
         17) docker_compose_manager ;;                                       # 配置文件管理器
         18) is_fnos_system || continue && temp_dir_menu "/vol2/1000/tmp" "FnOS 管理" ;; # 临时目录管理器
         19) docker_image_backup_tools ;;                                    # 备份Docker镜像
@@ -53657,9 +53680,12 @@ switch_gateway() {
 
 # 切换网关菜单
 gateway_menu() {
+    # 允许切换网关的主机 IP，默认沿用原值，可用环境变量覆盖
+    local allowed_ip="${NGINX_GATEWAY_ALLOWED_IP:-10.10.10.246}"
     CUR_IP=$(get_internal_ip)
-    if [[ "$CUR_IP" != "10.10.10.246" ]]; then
-        echo "❌ 当前 IPv4 为 $CUR_IP，非 10.10.10.246，禁止切换网关！"
+    if [[ "$CUR_IP" != "$allowed_ip" ]]; then
+        echo "❌ 当前 IPv4 为 $CUR_IP，非 $allowed_ip，禁止切换网关！"
+        echo "   如需变更，请设置环境变量 NGINX_GATEWAY_ALLOWED_IP"
         return 0
     fi
 
@@ -53722,6 +53748,274 @@ check_linux_distro() {
     echo -e "${gl_bufan}内核 ${gl_bai}版本：${gl_lv}$kernel_version${gl_bai}"
 }
 
+# ==================== Nginx 服务编排层 (nginx_ops) ====================
+# 目标：把宿主机 nginx 的配置变更收敛到「校验 → 备份 → 生效 → 失败回滚」统一状态机
+# 边界：LDNMP 的 docker exec nginx 保持原有调用方式，避免改坏建站流程
+# 兼容：现有对外函数签名全部保留，仅在内部改走编排层
+
+# 配置备份根目录（可用环境变量覆盖）
+NGINX_OPS_BACKUP_DIR="${NGINX_OPS_BACKUP_DIR:-/etc/nginx.backups}"
+# 最近一次备份文件路径（供回滚使用，避免命令替换吞掉日志输出）
+NGINX_OPS_LAST_BACKUP=""
+
+# 备份 nginx 配置，保留最近 5 份
+nginx_ops_backup() {
+    local tag="${1:-manual}"
+    local stamp
+    stamp=$(date +%Y%m%d-%H%M%S)
+    mkdir -p "$NGINX_OPS_BACKUP_DIR" || { log_error "无法创建备份目录 $NGINX_OPS_BACKUP_DIR"; return 1; }
+    local dest="$NGINX_OPS_BACKUP_DIR/${stamp}-${tag}.tar.gz"
+    if tar -czf "$dest" -C /etc nginx 2>/dev/null; then
+        NGINX_OPS_LAST_BACKUP="$dest"
+        log_ok "配置已备份：$dest"
+        ls -1t "$NGINX_OPS_BACKUP_DIR"/*.tar.gz 2>/dev/null | tail -n +6 | xargs -r rm -f
+        return 0
+    fi
+    log_error "配置备份失败，已中止本次变更"
+    return 1
+}
+
+# 统一配置校验：mode = systemd(默认) | docker
+nginx_ops_test() {
+    local mode="${1:-systemd}"
+    case "$mode" in
+        docker) docker exec nginx nginx -t &>/dev/null ;;
+        *)      nginx -t &>/dev/null ;;
+    esac
+}
+
+# 回滚配置：nginx_ops_rollback [备份文件] [silent]
+nginx_ops_rollback() {
+    local backup="${1:-}"
+    local quiet="${2:-}"
+    if [[ -z "$backup" ]]; then
+        backup=$(ls -1t "$NGINX_OPS_BACKUP_DIR"/*.tar.gz 2>/dev/null | head -n1)
+    fi
+    if [[ -z "$backup" || ! -f "$backup" ]]; then
+        [[ "$quiet" = "silent" ]] || log_error "未找到可回滚的备份"
+        return 1
+    fi
+    if ! tar -xzf "$backup" -C /etc 2>/dev/null; then
+        [[ "$quiet" = "silent" ]] || log_error "回滚失败：$backup"
+        return 1
+    fi
+    # 回滚后必须校验配置可用；校验失败视为回滚失败，不再返回假成功
+    if ! nginx_ops_test systemd; then
+        [[ "$quiet" = "silent" ]] || log_error "回滚后配置校验失败：$backup"
+        return 1
+    fi
+    systemctl reload nginx &>/dev/null || systemctl restart nginx &>/dev/null || {
+        [[ "$quiet" = "silent" ]] || log_warn "配置已回滚，但 Nginx 未能自动 reload/restart"
+    }
+    [[ "$quiet" = "silent" ]] || log_ok "已回滚到备份：$backup"
+    return 0
+}
+
+# 交互式回滚菜单：列出备份供选择，带确认与等待，供 Web 管理菜单 23 调用
+nginx_ops_rollback_menu() {
+    echo -e "${gl_zi}>>> 一键回滚 Nginx 配置 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+
+    if [[ ! -d "$NGINX_OPS_BACKUP_DIR" ]]; then
+        log_warn "还没有备份目录：$NGINX_OPS_BACKUP_DIR"
+        echo -e "${gl_huang}安装/变更 Nginx 配置时会自动备份，之后即可在此回滚${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        break_end
+        return 0
+    fi
+
+    # 按时间倒序列出备份（最新在前）
+    local backups=()
+    while IFS= read -r f; do
+        [[ -n "$f" ]] && backups+=("$f")
+    done < <(ls -1t "$NGINX_OPS_BACKUP_DIR"/*.tar.gz 2>/dev/null)
+
+    if ((${#backups[@]} == 0)); then
+        log_warn "备份目录为空，暂无可回滚的备份"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        break_end
+        return 0
+    fi
+
+    echo -e "${gl_bai}可用备份（${gl_huang}${#backups[@]}${gl_bai} 份，最新在前）：${gl_bai}"
+    local i=1
+    for f in "${backups[@]}"; do
+        echo -e "  ${gl_huang}${i}${gl_bai}. ${gl_bufan}$(basename "$f")${gl_bai}  ${gl_bai}$(stat -c '%y' "$f" 2>/dev/null | cut -d. -f1)${gl_bai}"
+        i=$((i + 1))
+    done
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+
+    local pick
+    read -r -e -p "$(echo -e "${gl_bai}输入序号选择备份 (${gl_huang}1${gl_bai}~${gl_huang}${#backups[@]}${gl_bai}，${gl_huang}0${gl_bai}取消): ")" pick
+    if ! [[ "$pick" =~ ^[0-9]+$ ]] || [[ "$pick" -lt 1 || "$pick" -gt ${#backups[@]} ]]; then
+        echo -e "${gl_huang}已取消回滚${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        break_end
+        return 0
+    fi
+
+    local chosen="${backups[$((pick - 1))]}"
+    echo -e "${gl_huang}即将回滚到：${gl_bai}$(basename "$chosen")"
+    read -r -e -p "$(echo -e "${gl_bai}确认回滚? 整个 /etc/nginx 将被覆盖 (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" confirm
+    if [[ ! $confirm =~ ^[Yy]$ ]]; then
+        echo -e "${gl_huang}已取消回滚${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        break_end
+        return 0
+    fi
+
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    if nginx_ops_rollback "$chosen"; then
+        log_ok "回滚完成，Nginx 配置已恢复并生效"
+    else
+        log_error "回滚失败，请检查备份文件是否完整"
+    fi
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    break_end
+}
+
+# 交互式备份菜单：手动创建一份配置备份，供 23 号回滚使用
+nginx_ops_backup_menu() {
+    echo -e "${gl_zi}>>> 手动备份 Nginx 配置 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+
+    if ! command -v nginx &>/dev/null; then
+        log_warn "Nginx 未安装，仍可备份现有 /etc/nginx 目录（若存在）"
+    fi
+
+    # 备注标签：只保留字母/数字/下划线/连字符，避免污染文件名
+    local label
+    read -r -e -p "$(echo -e "${gl_bai}备份备注（可留空，字母数字下划线连字符，${gl_huang}0${gl_bai}取消）: ")" label
+    if [[ "$label" == "0" ]]; then
+        echo -e "${gl_huang}已取消备份${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        break_end
+        return 0
+    fi
+    label=$(printf '%s' "$label" | sed 's|[^A-Za-z0-9_-]||g')
+    [[ -z "$label" ]] && label="manual"
+
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    if nginx_ops_backup "$label"; then
+        echo -e "${gl_bai}备份文件：${gl_lv}${NGINX_OPS_LAST_BACKUP}${gl_bai}"
+        # 列出当前所有备份
+        local cnt=0 f
+        while IFS= read -r f; do
+            [[ -n "$f" ]] && cnt=$((cnt + 1))
+        done < <(ls -1 "$NGINX_OPS_BACKUP_DIR"/*.tar.gz 2>/dev/null)
+        echo -e "${gl_bai}当前共有 ${gl_huang}${cnt}${gl_bai} 份备份（最多保留 5 份，超出自动清理最旧的）${gl_bai}"
+    else
+        log_error "备份失败，请检查目录权限：${NGINX_OPS_BACKUP_DIR}"
+    fi
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    break_end
+}
+
+# 统一生效：校验 → reload/restart → 失败回滚到「修改前」备份
+# 用法：nginx_ops_apply [systemd|docker] [reload|restart] [备份标签] [修改前备份文件]
+# 关键：调用方若已改配置，必须先在改之前调用 nginx_ops_backup，并把
+#       NGINX_OPS_LAST_BACKUP 作为第 4 参数传入；否则只能备份到已改配置，回滚无效。
+nginx_ops_apply() {
+    local mode="${1:-systemd}"
+    local action="${2:-reload}"
+    local tag="${3:-apply}"
+    local pre_backup="${4:-}"
+    local rollback_point="$pre_backup"
+
+    if [[ -z "$rollback_point" ]]; then
+        # 未改配置、仅执行服务动作的场景：当前配置即回滚点
+        nginx_ops_backup "$tag" || return 1
+        rollback_point="$NGINX_OPS_LAST_BACKUP"
+    fi
+
+    if ! nginx_ops_test "$mode"; then
+        # 校验失败也要回滚：调用方很可能已经把坏配置写入磁盘
+        if [[ -n "$pre_backup" ]]; then
+            log_error "Nginx 配置校验失败，正在回滚到修改前配置..."
+            nginx_ops_rollback "$rollback_point" "silent" || log_warn "回滚失败，请手工恢复：$rollback_point"
+        else
+            log_error "Nginx 配置校验失败，已中止生效（当前配置未改动）"
+        fi
+        return 1
+    fi
+
+    local rollback_desc="备份配置"
+    [[ -n "$pre_backup" ]] && rollback_desc="修改前配置"
+
+    local ok=1
+    case "$mode" in
+        docker)
+            docker exec nginx nginx -s reload &>/dev/null || ok=0
+            ;;
+        systemd)
+            if [[ "$action" = "restart" ]]; then
+                systemctl restart nginx &>/dev/null || ok=0
+            else
+                systemctl reload nginx &>/dev/null || ok=0
+            fi
+            ;;
+    esac
+
+    if [[ "$ok" -eq 0 ]]; then
+        log_error "${mode} nginx ${action} 失败，正在回滚到${rollback_desc}..."
+        nginx_ops_rollback "$rollback_point" "silent" || log_warn "回滚失败，请手工恢复：$rollback_point"
+        return 1
+    fi
+    log_ok "Nginx 配置已生效（${mode}/${action}）"
+    return 0
+}
+
+# 统一服务动作：start|stop|restart|status（补返回值检查，消除假成功）
+nginx_ops_service() {
+    local action="${1:-status}"
+    if ! command -v nginx &>/dev/null; then
+        log_error "Nginx 未安装"
+        return 1
+    fi
+    case "$action" in
+        start)
+            if systemctl start nginx 2>/dev/null; then
+                log_ok "Nginx 已启动"
+                return 0
+            fi
+            log_error "Nginx 启动失败，请执行：journalctl -u nginx -n 30"
+            return 1
+            ;;
+        stop)
+            if systemctl stop nginx 2>/dev/null; then
+                log_ok "Nginx 已停止"
+                return 0
+            fi
+            log_error "Nginx 停止失败"
+            return 1
+            ;;
+        restart)
+            nginx_ops_apply systemd restart manual
+            ;;
+        status)
+            systemctl status nginx --no-pager 2>/dev/null
+            ;;
+    esac
+}
+
+# 菜单顶部状态摘要：状态 + 站点数 + 备份数
+nginx_ops_summary() {
+    if ! command -v nginx &>/dev/null; then
+        echo -e "${gl_bai}Nginx状态：${gl_hong}未安装${gl_bai}  ${gl_huang}按 66 安装${gl_bai}"
+        return
+    fi
+    local state
+    if systemctl is-active --quiet nginx 2>/dev/null; then
+        state="${gl_lv}运行中${gl_bai}"
+    else
+        state="${gl_hong}已停止${gl_bai}"
+    fi
+    local conf_count=0 backup_count=0
+    [[ -d /etc/nginx/conf.d ]] && conf_count=$(find /etc/nginx/conf.d -maxdepth 1 -name '*.conf' 2>/dev/null | wc -l)
+    [[ -d "$NGINX_OPS_BACKUP_DIR" ]] && backup_count=$(find "$NGINX_OPS_BACKUP_DIR" -maxdepth 1 -name '*.tar.gz' 2>/dev/null | wc -l)
+    echo -e "${gl_bai}Nginx状态：${state}${gl_bai}  站点配置：${gl_huang}${conf_count}${gl_bai}  配置备份：${gl_huang}${backup_count}${gl_bai}"
+}
+
 # 未安装nginx退出
 check_nginx_installed() {
     if ! command -v nginx &>/dev/null; then
@@ -53740,11 +54034,7 @@ stop_nginx_service() {
     check_nginx_installed || return 1
     echo -e "${gl_zi}>>> 正在停止Nginx ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-    if systemctl stop nginx; then
-        echo -e "${gl_bufan}Nginx已停止${gl_bai}"
-    else
-        echo -e "${gl_bufan}${gl_hong}Nginx停止失败${gl_bai}"
-    fi
+    nginx_ops_service stop
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     break_end
 }
@@ -53755,8 +54045,7 @@ start_nginx_service() {
     echo -e ""
     echo -e "${gl_zi}>>> 正在启动Nginx ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-    systemctl start nginx
-    echo -e "${gl_bufan}Nginx已启动${gl_bai}"
+    nginx_ops_service start
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     break_end
 }
@@ -53767,10 +54056,9 @@ test_and_restart_nginx() {
     echo -e "${gl_zi}>>> 测试Nginx并重启 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     if nginx -t; then
-        systemctl restart nginx
-        echo -e "${gl_bufan}Nginx 已重启${gl_bai}"
+        nginx_ops_apply systemd restart manual || echo -e "${gl_hong}重启失败，原配置已保留${gl_bai}"
     else
-        echo -e "${gl_bufan}${gl_hong}Nginx 配置测试失败，未重启${gl_bai}"
+        echo -e "${gl_bufan}${gl_hong}Nginx 配置测试失败，未重启、未备份、未变更配置${gl_bai}"
     fi
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     break_end
@@ -53782,7 +54070,9 @@ show_nginx_status() {
     echo -e ""
     echo -e "${gl_zi}>>> 当前Nginx运行状态 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-    systemctl status nginx
+    nginx_ops_summary
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    nginx_ops_service status
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     break_end
 }
@@ -53793,7 +54083,10 @@ check_port_80_usage() {
     echo -e "${gl_zi}>>> 当前 ${gl_huang}80${gl_bai} 端口占用情况 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     local res
-    res=$(ss -tulnp | grep -E ':(80)\s')
+    res=$(ss -tulnp 2>/dev/null | grep -E ':(80)\s')
+    if [[ -z "$res" ]]; then
+        res=$(sudo ss -tulnp 2>/dev/null | grep -E ':(80)\s')
+    fi
 
     if [[ -n "$res" ]]; then
         echo -e "$res"
@@ -53830,7 +54123,9 @@ monitor_nginx_access_logs() {
     echo -e ""
     echo -e "${gl_zi}>>> 访问日志实时监控 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-    tail -f /var/log/nginx/access.log
+    echo -e "${gl_huang}按 Ctrl+C 或等待 5 分钟自动返回菜单${gl_bai}"
+    timeout 300 tail -f /var/log/nginx/access.log
+    break_end
 }
 
 # 错误日志实时监控
@@ -53840,7 +54135,9 @@ monitor_nginx_error_logs() {
     echo -e ""
     echo -e "${gl_zi}>>> 错误日志实时监控 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-    tail -f /var/log/nginx/error.log
+    echo -e "${gl_huang}按 Ctrl+C 或等待 5 分钟自动返回菜单${gl_bai}"
+    timeout 300 tail -f /var/log/nginx/error.log
+    break_end
 }
 
 show_ssl_certificate_paths() {
@@ -53892,8 +54189,8 @@ search_config_files() {
     echo -e "${gl_zi}>>> 搜索配置文件 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     read -r -e -p "$(echo -e "${gl_bai}请输入关键字 (${gl_huang}0${gl_bai}返回): ")" keyword
-    [ "$keyword" ] && return 1
-    [ -z "$keyword" ] && return 1
+    # 空输入或输入 0 才返回；有关键字时继续搜索
+    [[ -z "$keyword" || "$keyword" == "0" ]] && return 1
     find /etc/nginx -type f -iname '*.conf' \
         -exec grep -iHn --color=always "${keyword}" {} +
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -53934,35 +54231,71 @@ install_nginx() {
     mf_pkg_install nginx
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     echo -e ""
+
+    # 变更前置：备份现有配置，失败即中止（避免覆盖后无法回滚）
+    echo -e "${gl_zi}>>> 备份现有配置 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    nginx_ops_backup "pre-install" || { break_end; return 1; }
+    # 保存修改前备份路径，后续所有回滚都指向安装前配置（不依赖“最新备份”）
+    local install_pre_backup="$NGINX_OPS_LAST_BACKUP"
+
     echo -e "${gl_zi}>>> 下载配置文件 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-    systemctl stop nginx
+    systemctl stop nginx 2>/dev/null
 
     sleep_fractional 3
-    iptables -A INPUT -p tcp --dport 80 -j ACCEPT
-    iptables -A INPUT -p tcp --dport 443 -j ACCEPT
+    # 防火墙规则判重，避免重复安装累积规则
+    iptables -C INPUT -p tcp --dport 80 -j ACCEPT &>/dev/null || iptables -A INPUT -p tcp --dport 80 -j ACCEPT
+    iptables -C INPUT -p tcp --dport 443 -j ACCEPT &>/dev/null || iptables -A INPUT -p tcp --dport 443 -j ACCEPT
 
     rm -f /etc/nginx/nginx.conf /etc/nginx/sites-enabled/default
 
+    # 任一配置下载失败即回滚，避免留下半成品配置
     cd /etc/nginx || return
-    wget -c https://gitee.com/meimolihan/sh/raw/master/nginx/nginx.conf
+    if ! wget -c https://gitee.com/meimolihan/sh/raw/master/nginx/nginx.conf; then
+        log_error "下载 nginx.conf 失败，正在回滚配置"; nginx_ops_rollback "$install_pre_backup" "silent"; break_end; return 1
+    fi
 
     cd /etc/nginx/sites-enabled || return
-    wget -c https://gitee.com/meimolihan/sh/raw/master/nginx/sites-enabled/default
+    if ! wget -c https://gitee.com/meimolihan/sh/raw/master/nginx/sites-enabled/default; then
+        log_error "下载 default 站点配置失败，正在回滚配置"; nginx_ops_rollback "$install_pre_backup" "silent"; break_end; return 1
+    fi
 
     mkdir -pm 755 /etc/nginx/html && cd /etc/nginx/html || return
-    wget -c https://gitee.com/meimolihan/sh/raw/master/nginx/html/index.html
+    if ! wget -c https://gitee.com/meimolihan/sh/raw/master/nginx/html/index.html; then
+        log_error "下载 index.html 失败，正在回滚配置"; nginx_ops_rollback "$install_pre_backup" "silent"; break_end; return 1
+    fi
 
+    # 安全修复：不再从公开仓库下载私钥（该私钥已泄露、配套证书已于 2026-02-15 过期）。
+    # 默认站改用目标机本地生成的自签名占位证书；正式域名请用 certbot 申请。
     mkdir -pm 755 /etc/nginx/keyfile && cd /etc/nginx/keyfile || return
-    wget -c https://gitee.com/meimolihan/sh/raw/master/nginx/keyfile/mobufan.eu.org.pem
-    wget -c https://gitee.com/meimolihan/sh/raw/master/nginx/keyfile/mobufan.eu.org.key
+    if [[ ! -s mobufan.eu.org.key || ! -s mobufan.eu.org.pem ]]; then
+        if ! command -v openssl &>/dev/null; then
+            log_error "openssl 未安装，无法生成占位证书，正在回滚配置"
+            nginx_ops_rollback "$install_pre_backup" "silent"; break_end; return 1
+        fi
+        local placeholder_cn
+        placeholder_cn=$(hostname 2>/dev/null || echo localhost)
+        if ! openssl req -x509 -nodes -newkey rsa:2048 -days 3650 \
+            -keyout mobufan.eu.org.key -out mobufan.eu.org.pem \
+            -subj "/CN=${placeholder_cn}" 2>/dev/null; then
+            log_error "自签名占位证书生成失败，正在回滚配置"
+            nginx_ops_rollback "$install_pre_backup" "silent"; break_end; return 1
+        fi
+        chmod 600 mobufan.eu.org.key
+        log_warn "已生成自签名占位证书（10 年）；正式站点请用 certbot 申请，切勿使用公开私钥"
+    fi
 
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     clear
     echo -e ""
-    echo -e "${gl_zi}>>> 重启Nginx ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
+    echo -e "${gl_zi}>>> 校验并启动 Nginx ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-    nginx -t && systemctl restart nginx
+    if ! nginx_ops_apply systemd restart install "$install_pre_backup"; then
+        echo -e "${gl_hong}安装后校验/启动失败，请查看回滚结果并核对配置${gl_bai}"
+        break_end
+        return 1
+    fi
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     local internal_ip
     internal_ip=$(get_internal_ip)
@@ -53995,12 +54328,20 @@ uninstall_nginx() {
         return 1
     fi
     clear
-    remove nginx
+    # 卸载前置：先停服务并备份配置，防止 purge 后无恢复余地
+    systemctl stop nginx 2>/dev/null
+    nginx_ops_backup "pre-uninstall"
     echo -e ""
     echo -e "${gl_zi}>>> 深度卸载 Nginx ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     apt remove --purge nginx nginx-common nginx-core -y
+    # 清理本脚本安装时放行的防火墙规则（存在才删，避免误删他人规则）
+    iptables -C INPUT -p tcp --dport 80 -j ACCEPT &>/dev/null && iptables -D INPUT -p tcp --dport 80 -j ACCEPT
+    iptables -C INPUT -p tcp --dport 443 -j ACCEPT &>/dev/null && iptables -D INPUT -p tcp --dport 443 -j ACCEPT
     log_ok "Nginx卸载完成"
+    if [[ -n "$NGINX_OPS_LAST_BACKUP" ]]; then
+        log_ok "卸载前配置备份：$NGINX_OPS_LAST_BACKUP"
+    fi
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     break_end
 }
@@ -54014,27 +54355,37 @@ linux_nginx_menu() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         check_linux_distro
         view_nginx_status
+        nginx_ops_summary
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
+        echo -e "${gl_huang}【服务控制】${gl_bai}"
         echo -e "${gl_bufan}1.  ${gl_bai}停止Nginx           ${gl_bufan}2.  ${gl_bai}启动Nginx"
         echo -e "${gl_bufan}3.  ${gl_bai}测试Nginx并重启     ${gl_bufan}4.  ${gl_bai}查看Nginx运行状态"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
+        echo -e "${gl_huang}【端口与目录】${gl_bai}"
         echo -e "${gl_bufan}5.  ${gl_bai}查看80端口占用      ${gl_bufan}6.  ${gl_bai}搜索监听80端口的配置"
-        echo -e "${gl_bufan}7.  ${gl_bai}管理conf.d目录      ${gl_bufan}8.  ${gl_bai}管理html目录"
+        echo -e "${gl_bufan}7.  ${gl_bai}管理 conf.d 配置    ${gl_bufan}8.  ${gl_bai}管理 html 站点"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+
+        echo -e "${gl_huang}【诊断与配置】${gl_bai}"
         echo -e "${gl_bufan}9.  ${gl_bai}查看nginx监听端口   ${gl_bufan}10. ${gl_bai}自动修复日志权限"
         echo -e "${gl_bufan}11. ${gl_bai}搜索配置文件        ${gl_bufan}12. ${gl_bai}配置文件管理器"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
+        echo -e "${gl_huang}【日志与证书】${gl_bai}"
         echo -e "${gl_bufan}13. ${gl_bai}访问日志实时监控    ${gl_bufan}14. ${gl_bai}错误日志实时监控"
-        echo -e "${gl_bufan}15. ${gl_bai}查看证书路径        ${gl_bufan}16. ${gl_bai}查看证书过期时间"
+        echo -e "${gl_bufan}15. ${gl_bai}查看证书路径        ${gl_bufan}16. ${gl_bai}查询指定证书过期"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
+        echo -e "${gl_huang}【网关与建站】${gl_bai}"
         echo -e "${gl_bufan}17. ${gl_bai}切换网关            ${gl_bufan}18. ${gl_bai}查看所有nginx服务"
-        echo -e "${gl_bufan}19. ${gl_bai}反代网站脚本Web     ${gl_bufan}20. ${gl_bai}反代网站脚本HTML"
-        echo -e "${gl_bufan}21. ${gl_bai}LDNMP建站           ${gl_bufan}22. ${gl_bai}查看所有证书过期时间"
+        echo -e "${gl_hong}19. ${gl_bai}反代配置(域名)      ${gl_hong}20. ${gl_bai}反代配置(静态)"
+        echo -e "${gl_hong}    注: 19/20 从 gitee 拉取远程脚本执行${gl_bai}"
+        echo -e "${gl_bufan}21. ${gl_bai}LDNMP 一键建站      ${gl_bufan}22. ${gl_bai}批量检查所有证书"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
+        echo -e "${gl_lv}b.  ${gl_bai}手动备份配置        ${gl_hong}r.  ${gl_bai}一键回滚配置"
         echo -e "${gl_lv}66. ${gl_bai}安装${gl_bufan}Nginx${gl_bai}           ${gl_hong}99. ${gl_bai}卸载${gl_bufan}Nginx${gl_bai}"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
@@ -54059,13 +54410,15 @@ linux_nginx_menu() {
         13) monitor_nginx_access_logs ;;                                     # 访问日志实时监控
         14) monitor_nginx_error_logs ;;                                      # 错误日志实时监控
         15) show_ssl_certificate_paths ;;                                    # 查看证书路径
-        16) check_ssl_certificate_expiry ;;                                  # 查看证书过期时间
+        16) check_ssl_certificate_expiry ;;                                  # 查询指定证书过期
         17) gateway_menu ;;                                                  # 切换网关
         18) extract_nginx_links_simple "/etc/nginx/conf.d" ;;                # 查看所有nginx服务
-        19) mf_run_remote "https://gitee.com/meimolihan/script/raw/master/sh/nginx/create_nginx_conf.sh" ;;     # 反代网站脚本Web
-        20) mf_run_remote "https://gitee.com/meimolihan/script/raw/master/sh/nginx/create_nginx_html_conf.sh" ;; # 反代网站脚本HTML
-        21) linux_ldnmp ;;                                                   # LDNMP建站
-        22) view_cert_expiry ;;                                              # 查看所有证书过期时间
+        19) mf_run_remote "https://gitee.com/meimolihan/script/raw/master/sh/nginx/create_nginx_conf.sh" ;;     # 反代配置(域名)[远程脚本]
+        20) mf_run_remote "https://gitee.com/meimolihan/script/raw/master/sh/nginx/create_nginx_html_conf.sh" ;; # 反代配置(静态)[远程脚本]
+        21) linux_ldnmp ;;                                                   # LDNMP 一键建站
+        22) view_cert_expiry ;;                                              # 批量检查所有证书
+        b | B | 24) nginx_ops_backup_menu ;;                                 # 手动备份配置
+        r | R | 23) nginx_ops_rollback_menu ;;                               # 一键回滚配置
         66) install_nginx ;;                                                 # 安装Nginx
         99) uninstall_nginx || continue ;;                                   # 卸载Nginx
         0) cancel_return "主菜单"; mobufan ;;
@@ -58238,7 +58591,7 @@ linux_work() {
                     ;;
                 2)
                     sed -i '/# 自动进入 tmux 会话/,+4d' ~/.bashrc
-                    tmux kill-window -t sshd
+                    tmux kill-session -t sshd
                     ;;
                 0) cancel_return; break ;;
                 *) handle_invalid_input ;;
@@ -58255,7 +58608,7 @@ linux_work() {
             ;;
         24)
             read -r -e -p "请输入要删除的工作区名称: " gongzuoqu_name
-            tmux kill-window -t "$gongzuoqu_name"
+            tmux kill-session -t "$gongzuoqu_name"
             ;;
         0) cancel_return "主菜单"; break ;;
         00 | 000 | 0000) exit_script ;;
@@ -58615,7 +58968,7 @@ OpenClash_quick_install() {
 # OpenClash 安装菜单
 OpenClash_menu() {
     while true; do
-        is_istoreos_system || return 1  # 非iStoreOS系统退出
+        is_istoreos_system || return 1
         clear
         echo -e "${gl_zi}>>> OpenClash 安装管理${gl_bai}"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -58675,7 +59028,7 @@ OpenClash_menu() {
 
 # istoreos安装指定工具
 istoreos_install_custom() {
-    is_istoreos_system || return 1  # 非iStoreOS系统退出
+    is_istoreos_system || return 1
     echo ""
     echo -e "${gl_zi}>>> 安装指定工具${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -58701,7 +59054,7 @@ istoreos_install_custom() {
 
 # istoreos安装常用工具
 istoreos_install_often() {
-    is_istoreos_system || return 1  # 非iStoreOS系统退出
+    is_istoreos_system || return 1
     echo -e ""
     echo -e "${gl_zi}>>> 安装常用工具${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -58734,7 +59087,7 @@ istoreos_install_often() {
 
 # istoreos查找指定工具
 istoreos_search_custom() {
-    is_istoreos_system || return 1  # 非iStoreOS系统退出
+    is_istoreos_system || return 1
     echo ""
     echo -e "${gl_zi}>>> 查找指定工具${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -58760,7 +59113,7 @@ istoreos_search_custom() {
 
 # istoreos卸载指定工具
 istoreos_remove_custom() {
-    is_istoreos_system || return 1  # 非iStoreOS系统退出
+    is_istoreos_system || return 1
     echo ""
     echo -e "${gl_zi}>>> 卸载指定工具${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -58831,7 +59184,7 @@ istoreos_network_info() {
 }
 
 print_disk_info() {
-    is_istoreos_system || return 1  # 非iStoreOS系统退出
+    is_istoreos_system || return 1
     echo ""
     echo -e "${gl_zi}>>> iStoreOS磁盘信息${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -58884,7 +59237,7 @@ print_disk_info() {
 # istoreos_clean fast   # 快速清理（显式）
 # istoreos_clean deep   # 深度清理
 istoreos_clean() {
-    is_istoreos_system || return 1  # 非iStoreOS系统退出
+    is_istoreos_system || return 1
     local mode="${1:-fast}"
 
     if [ "$mode" = "deep" ]; then
@@ -58942,7 +59295,7 @@ istoreos_clean() {
 
 # iStoreOS 系统重置函数
 istoreos_system_reset() {
-    is_istoreos_system || return 1  # 非iStoreOS系统退出
+    is_istoreos_system || return 1
     clear
     echo -e "${gl_zi}>>> iStoreOS 系统重置工具${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -59002,7 +59355,7 @@ istoreos_system_reset() {
 
 # iStoreOS网络模式
 istoreos_network_mode() {
-    is_istoreos_system || return 1  # 非iStoreOS系统退出
+    is_istoreos_system || return 1
     echo ""
     echo -e "${gl_zi}>>> iStoreOS设置向导${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -59096,7 +59449,7 @@ wukongdaily_backup_system() {
 # 用法: wukongdaily_restore_system [备份文件路径]
 # 参数: 备份文件路径(可选)，不传参则进入交互模式
 wukongdaily_restore_system() {
-    is_istoreos_system || return 1  # 非iStoreOS系统退出
+    is_istoreos_system || return 1
     local DEFAULT_BACKUP_DIR="/mnt/backup/istoreos/wukong_backup"
     local DEFAULT_RESTORE_FILE="/tmp/upload/backup.tar.gz"
     local file_path
@@ -59326,7 +59679,7 @@ wukongdaily_restore_system() {
 # 用法: wukongdaily_manage_backup_files [备份目录]
 # 参数: 备份目录(可选)，不传参则进入交互模式
 wukongdaily_manage_backup_files() {
-    is_istoreos_system || return 1  # 非iStoreOS系统退出
+    is_istoreos_system || return 1
     local DEFAULT_BACKUP_DIR="/mnt/backup/istoreos/wukong_backup"
     local backup_dir
 
@@ -59486,7 +59839,7 @@ wukongdaily_manage_backup_files() {
 # 用法: wukongdaily_restore_from_url [URL地址]
 # 参数: URL地址(可选)，不传参则进入交互模式
 wukongdaily_restore_from_url() {
-    is_istoreos_system || return 1  # 非iStoreOS系统退出
+    is_istoreos_system || return 1
     local backup_url
     local download_path="/tmp/url_backup.tar.gz"
 
@@ -59643,7 +59996,7 @@ wukongdaily_restore_from_url() {
 # 菜单显示函数
 # 用法: wukongdaily_backup_restore_menu
 wukongdaily_backup_restore_menu() {
-    is_istoreos_system || return 1  # 非iStoreOS系统退出
+    is_istoreos_system || return 1
     while true; do
         clear
         local backup_dir="/mnt/backup/istoreos/wukong_backup"
@@ -60499,7 +60852,7 @@ istoreos_restore_from_url() {
 
 istoreos_backup_restore_menu() {
     while true; do
-        is_istoreos_system || return 1  # 非iStoreOS系统退出
+        is_istoreos_system || return 1
         clear
         local backup_dir="/mnt/backup/istoreos/istoreos_backup"
 
@@ -60559,7 +60912,7 @@ istoreos_backup_restore_menu() {
 # 手动升级 iStoreOS 系统固件
 # 传参：istoreos_system_update /mnt/backup
 istoreos_system_update() {
-    is_istoreos_system || return 1  # 非iStoreOS系统退出
+    is_istoreos_system || return 1
     local firmware_url
     local firmware_path
     local download_path="/tmp"
@@ -60798,7 +61151,7 @@ istoreos_system_update() {
 
 # 编辑计划任务
 istoreos_configure_editor() {
-    is_istoreos_system || return 1  # 非iStoreOS系统退出
+    is_istoreos_system || return 1
     if ! grep -q "EDITOR=nano" ~/.bashrc; then
         echo 'export EDITOR=nano' >> ~/.bashrc
     fi
@@ -60808,7 +61161,7 @@ istoreos_configure_editor() {
 
 # 删除计划任务
 remove_crontab_confirm() {
-    is_istoreos_system || return 1  # 非iStoreOS系统退出
+    is_istoreos_system || return 1
     echo -e ""
     echo -e "${gl_zi}>>> 删除Crontab任务${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -60874,7 +61227,7 @@ ${gl_zi}└────────────────── ${gl_zi}分钟
 
 # iStoreOS网络接口
 istoreos_show_network() {
-    is_istoreos_system || return 1  # 非iStoreOS系统退出
+    is_istoreos_system || return 1
     clear
     echo -e "${gl_zi}>>> iStoreOS网络接口${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -60885,7 +61238,7 @@ istoreos_show_network() {
 
 # iStoreOS系统日志
 istoreos_show_logread() {
-    is_istoreos_system || return 1  # 非iStoreOS系统退出
+    is_istoreos_system || return 1
     clear
     echo -e "${gl_zi}>>> iStoreOS系统日志${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -60896,7 +61249,7 @@ istoreos_show_logread() {
 
 # iStoreOS查看端口
 istoreos_show_port() {
-    is_istoreos_system || return 1  # 非iStoreOS系统退出
+    is_istoreos_system || return 1
     clear
     echo -e "${gl_zi}>>> iStoreOS查看端口${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -60907,7 +61260,7 @@ istoreos_show_port() {
 
 # iStoreOS查看PCI设备
 istoreos_show_lspci() {
-    is_istoreos_system || return 1  # 非iStoreOS系统退出
+    is_istoreos_system || return 1
     clear
     echo -e "${gl_zi}>>> iStoreOS查看PCI设备${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -60918,7 +61271,7 @@ istoreos_show_lspci() {
 
 # 查看计划任务
 istoreos_show_crontab() {
-    is_istoreos_system || return 1  # 非iStoreOS系统退出
+    is_istoreos_system || return 1
     echo -e ""
     echo -e "${gl_zi}>>> iStoreOS查看计划任务${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -60929,7 +61282,7 @@ istoreos_show_crontab() {
 
 # iStoreOS重启网络
 istoreos_restart_network() {
-    is_istoreos_system || return 1  # 非iStoreOS系统退出
+    is_istoreos_system || return 1
     echo -e ""
     echo -e "${gl_zi}>>> iStoreOS 网络重启中 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -60945,6 +61298,7 @@ istoreos_restart_network() {
 
 # iStoreOS 管理
 linux_istoreos_menu() {
+    is_istoreos_system || return 1
     while true; do
         clear
         echo -e "${gl_zi}>>> iStoreOS 管理${gl_bai}"
@@ -61244,7 +61598,7 @@ else
         linux_dd_xitong
         ;;
     bbr3 | bbrv3)
-        bbrv3
+        linux_install_bbr3
         ;;
     nhyh | 内核优化)
         linux_Kernel_optimize
