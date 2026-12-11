@@ -115,4 +115,19 @@
 - 修复 cron 定时任务调用不存在的 run_task、非交互环境等待按键、KEY_DIR 未兜底
 - rsync -e 参数改用安全转义构造，支持含空格的密钥路径
 - 验证：bash -n 通过；16 项隔离测试通过；非交互定时任务与引用实时生效实测通过
+------------------------[ 2026-12-11  v1.9.7 ]------------------------
+- SSH 远程连接工具菜单新增第 9 项「SSH连接工具」，可直接进入连接管理并可修改已保存连接
+- 更新 SSH 工具提示文案，说明保存的连接可在 Rsync 远程同步工具中直接调用
+------------------------[ 2026-12-11  v1.9.8 ]------------------------
+- 新增通用连接选择 helper，7 处 scp/sshpass 传输、beifen.sh 生成、ping 目标、KSpeeder IP、3 处 SMB 挂载均可从已保存 SSH 连接填充
+- 新增 SMB 目标表（~/.mobufan_smb_targets，菜单 31），固定 Win11-D/Win11-R/PVE 挂载不再写死 IP，凭据按同 IP 复用 SSH 连接
+- 统一同步模式选择为 6 档，远程与本地 Rsync 菜单不再各维护一份
+- 新增定时任务总览（cron 管理器 13 / 定时任务菜单 4），一处汇总系统 crontab 与远程/本地 Rsync 任务并标注来源
+- 新增默认备份根目录配置（~/.mobufan_paths，系统设置 73）；bashrc/profile 追加统一改为幂等 helper
+- 合并 IP→compose 默认目录、任务文件查看/编辑、同步选项解析的重复实现为公共函数
+- 删除 Rsync 任务后同步修正 crontab 中的任务编号，避免按行号指向错位任务
+- 密钥扫描完成后可一键将免密主机回写 SSH 连接表，按 IP 去重
+- 补全 main 命令分派：g/u/up、tool/工具箱、gitee-ssh、github-ssh、gitee-new、github-new、删除文件、open/close/allowip/blockip、cron、smbtarget、backupdir
+- 补全 linux_m_info：修正 Gitgub 拼写与 GitHub SSH 命令笔误、urlload 颜色标记未闭合，补充新增命令示例
+- 验证：bash -n 通过；文档 122 个命令 token 全部被 main 识别；三轮隔离测试全通过，非交互定时任务回归正常
 -----------------------------------------------------------------------
