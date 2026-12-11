@@ -1,5 +1,5 @@
 #!/bin/bash
-sh_v="1.9.2"
+sh_v="1.9.2.1"
 
 list_color_init() {
     export gl_hui=$'\033[38;5;59m'
@@ -32642,7 +32642,7 @@ local_show_task_details() {
             echo -e "  ${gl_bai}  - progress: 显示传输进度${gl_bai}"
         fi
         if [[ "$options" == *"--delete"* ]]; then
-            echo -e "  ${gl_bai}  - delete: 删除目标目录中多余的文件${gl_bai}"
+            echo -e "  ${gl_bai}  - delete: 先删除目标目录中多余的文件再同步${gl_bai}"
         fi
         if [[ "$options" == *"--delete-delay"* ]]; then
             echo -e "  ${gl_bai}  - delete-delay: 延迟删除文件，传输完成后删除${gl_bai}"
