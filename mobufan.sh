@@ -1,5 +1,5 @@
 #!/bin/bash
-sh_v="1.9.4"
+sh_v="1.9.6"
 
 list_color_init() {
     export gl_hui=$'\033[38;5;59m'
@@ -17235,11 +17235,95 @@ linux_backup() {
     done
 }
 
+# ========== SSH 连接 / Rsync 任务共享连接解析层 ==========
+# 统一数据源：SSH 工具与 Rsync 工具共用，避免认证信息重复录入
+MF_SSH_CONN_FILE="$HOME/.ssh_connections"
+MF_SSH_KEY_DIR="$HOME/.ssh/ssh_manager_keys"
+MF_RSYNC_TASK_FILE="$HOME/.remote_rsync_tasks"
+
+declare -a MF_CONN=()
+declare -a MF_TASK=()
+MF_RSYNC_RSH=""
+
+# 初始化连接文件与密钥目录，并收紧权限
+mf_ssh_connections_init() {
+    if [[ ! -f "$MF_SSH_CONN_FILE" ]]; then
+        : >"$MF_SSH_CONN_FILE" || return 1
+    fi
+    chmod 600 "$MF_SSH_CONN_FILE" 2>/dev/null
+    if [[ ! -d "$MF_SSH_KEY_DIR" ]]; then
+        mkdir -p "$MF_SSH_KEY_DIR" || return 1
+    fi
+    chmod 700 "$MF_SSH_KEY_DIR" 2>/dev/null
+}
+
+# 按名称精确查找连接，返回整行；名称含 | 时视为非法
+mf_ssh_conn_get_by_name() {
+    local name="$1" file="${2:-$MF_SSH_CONN_FILE}" line secret
+    [[ -n "$name" && "$name" != *"|"* ]] || return 1
+    [[ -f "$file" ]] || return 1
+    line=$(awk -F'|' -v n="$name" '$1 == n { print; exit }' "$file")
+    [[ -n "$line" ]] || return 1
+    printf '%s' "$line"
+}
+
+# 解析连接，结果写入全局数组 MF_CONN=(名称 IP 用户 端口 凭据 认证方式)
+mf_ssh_conn_resolve() {
+    local name="$1" file="${2:-$MF_SSH_CONN_FILE}" line secret
+    MF_CONN=()
+    line=$(mf_ssh_conn_get_by_name "$name" "$file") || return 1
+    local c_name c_ip c_user c_port
+    IFS='|' read -r c_name c_ip c_user c_port secret <<<"$line"
+    [[ -n "$c_name" ]] || return 1
+    local auth_method="password"
+    if [[ "$secret" == "$MF_SSH_KEY_DIR"* && -f "$secret" ]]; then
+        auth_method="key"
+    fi
+    MF_CONN=("$c_name" "$c_ip" "$c_user" "$c_port" "$secret" "$auth_method")
+    return 0
+}
+
+# 统计引用某连接的 Rsync 任务数（旧 8 字段任务不会计入）
+mf_rsync_ref_count() {
+    local ref="$1" file="${2:-$MF_RSYNC_TASK_FILE}" count=0 line last
+    [[ -f "$file" ]] || { echo 0; return 0; }
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        [[ -z "$line" ]] && continue
+        last="${line##*|}"
+        [[ "$last" == "@conn:$ref" ]] && ((count++))
+    done <"$file"
+    echo "$count"
+}
+
+# 以表格展示已保存的 SSH 连接（凭据脱敏）
+mf_ssh_connections_list_table() {
+    mf_ssh_connections_init
+    echo -e "${gl_huang}已保存的 SSH 连接:${gl_bai}"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    if [[ ! -s "$MF_SSH_CONN_FILE" ]]; then
+        echo -e "${gl_huang}暂无已保存的连接，请先在 SSH 远程连接工具中创建${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        return 0
+    fi
+    local line_num=1 c_name c_ip c_user c_port secret auth
+    while IFS='|' read -r c_name c_ip c_user c_port secret; do
+        [[ -z "$c_name" ]] && continue
+        if [[ "$secret" == "$MF_SSH_KEY_DIR"* && -f "$secret" ]]; then
+            auth="密钥"
+        else
+            auth="密码"
+        fi
+        printf "${gl_bufan}%3d. ${gl_bai}- ${gl_zi}%-12s${gl_bai} ( ${gl_tian}%s@%s${gl_bai}:${gl_lv}%s${gl_bai} · ${gl_huang}%s${gl_bai} )\n" \
+            "$line_num" "$c_name" "$c_user" "$c_ip" "$c_port" "$auth"
+        ((line_num++))
+    done <"$MF_SSH_CONN_FILE"
+}
+
 # 显示连接列表
 list_connections() {
     echo -e "${gl_huang}已保存的连接:${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-    awk -F'|' '{print NR " - " $1 " (" $2 ")"}' "$CONFIG_FILE"
+    awk -F'|' '{print NR " - " $1 " (" $2 ")"}' "$MF_SSH_CONN_FILE"
 }
 
 # 添加新连接
@@ -17254,6 +17338,16 @@ add_connection() {
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     read -r -e -p "$(echo -e "${gl_bai}请输入连接名称(${gl_huang}0${gl_bai}返回): ")" name
     [ "$name" = "0" ] && { cancel_return "SSH 远程连接工具"; return; }
+    if [[ -z "$name" || "$name" == *"|"* ]]; then
+        echo -e "${gl_hong}错误：连接名称不能为空，也不能包含 | 字符。${gl_bai}"
+        break_end
+        return 1
+    fi
+    if mf_ssh_conn_get_by_name "$name" >/dev/null 2>&1; then
+        echo -e "${gl_hong}错误：连接名称 ${gl_huang}$name${gl_hong} 已存在，Rsync 任务按名称引用连接，请使用唯一名称。${gl_bai}"
+        break_end
+        return 1
+    fi
 
     read -r -e -p "$(echo -e "${gl_bai}请输入IP地址(${gl_huang}0${gl_bai}返回): ")" ip
     [ "$ip" = "0" ] && { cancel_return "SSH 远程连接工具"; return; }
@@ -17292,7 +17386,8 @@ add_connection() {
         done
 
         if [[ "$password_or_key" == *"-----BEGIN"* && "$password_or_key" == *"PRIVATE KEY-----"* ]]; then
-            local key_file="$KEY_DIR/$name.key"
+            local key_file="$MF_SSH_KEY_DIR/$name.key"
+            mf_ssh_connections_init
             echo -n "$password_or_key" >"$key_file"
             chmod 600 "$key_file"
             local password_or_key="$key_file"
@@ -17300,7 +17395,8 @@ add_connection() {
         ;;
     *) handle_invalid_input ;;
     esac
-    echo "$name|$ip|$user|$port|$password_or_key" >>"$CONFIG_FILE"
+    mf_ssh_connections_init
+    echo "$name|$ip|$user|$port|$password_or_key" >>"$MF_SSH_CONN_FILE"
     echo "连接已保存!"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     break_end
@@ -17310,21 +17406,41 @@ delete_connection() {
     read -r -e -p "$(echo -e "${gl_bai}请输入要删除的连接编号(${gl_huang}0${gl_bai}返回): ")" num
     [ "$num" = "0" ] && { cancel_return "SSH 远程连接工具"; return; }
 
+    if ! [[ "$num" =~ ^[0-9]+$ ]]; then
+        echo "错误：请输入有效的连接编号。"
+        exit_animation
+        return 1
+    fi
+
     local connection
-    connection=$(sed -n "${num}p" "$CONFIG_FILE")
+    connection=$(sed -n "${num}p" "$MF_SSH_CONN_FILE")
     if [[ -z "$connection" ]]; then
         echo "错误：未找到对应的连接。"
         exit_animation
         return
     fi
 
-    IFS='|' read -r -r name ip user port password_or_key <<<"$connection"
+    IFS='|' read -r name ip user port password_or_key <<<"$connection"
 
-    if [[ "$password_or_key" == "$KEY_DIR"* ]]; then
+    local skip_key_delete=0
+    local ref_count
+    ref_count=$(mf_rsync_ref_count "$name")
+    if [[ "$ref_count" -gt 0 ]]; then
+        echo -e "${gl_huang}警告：该连接被 ${gl_hong}$ref_count${gl_huang} 个 Rsync 同步任务引用。${gl_bai}"
+        echo -e "${gl_bai}删除后这些任务将无法执行；被引用的密钥文件会保留。${gl_bai}"
+        read -r -e -p "$(echo -e "${gl_bai}仍要删除吗? (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" confirm
+        if [[ "$confirm" != "y" && "$confirm" != "Y" ]]; then
+            echo -e "${gl_huang}已取消删除${gl_bai}"
+            return 0
+        fi
+        skip_key_delete=1
+    fi
+
+    if [[ "$skip_key_delete" -eq 0 && "$password_or_key" == "$MF_SSH_KEY_DIR"* ]]; then
         rm -f "$password_or_key"
     fi
 
-    sed -i "${num}d" "$CONFIG_FILE"
+    sed -i "${num}d" "$MF_SSH_CONN_FILE"
     echo "连接已删除!"
 }
 
@@ -17332,18 +17448,24 @@ use_connection() {
     read -r -e -p "$(echo -e "${gl_bai}请输入要使用的连接编号(${gl_huang}0${gl_bai}返回): ")" num
     [ "$num" = "0" ] && { cancel_return "SSH 远程连接工具"; return; }
 
+    if ! [[ "$num" =~ ^[0-9]+$ ]]; then
+        echo "错误：请输入有效的连接编号。"
+        exit_animation
+        return 1
+    fi
+
     local connection
-    connection=$(sed -n "${num}p" "$CONFIG_FILE")
+    connection=$(sed -n "${num}p" "$MF_SSH_CONN_FILE")
     if [[ -z "$connection" ]]; then
         echo "错误：未找到对应的连接。"
         exit_animation
         return
     fi
 
-    IFS='|' read -r -r name ip user port password_or_key <<<"$connection"
+    IFS='|' read -r name ip user port password_or_key <<<"$connection"
 
     echo -e "正在连接到 $name ($ip) ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
-    if [[ -f "$password_or_key" ]]; then
+    if [[ "$password_or_key" == "$MF_SSH_KEY_DIR"* && -f "$password_or_key" ]]; then
         if ! ssh -o StrictHostKeyChecking=no -i "$password_or_key" -p "$port" "$user@$ip"; then
             echo "连接失败！请检查以下内容："
             echo -e "${gl_bufan}1. ${gl_bai}密钥文件路径是否正确：$password_or_key"
@@ -17376,24 +17498,19 @@ use_connection() {
 
 linux_ssh_manager() {
 
-    CONFIG_FILE="$HOME/.ssh_connections"
-    KEY_DIR="$HOME/.ssh/ssh_manager_keys"
-
-    if [[ ! -f "$CONFIG_FILE" ]]; then
-        touch "$CONFIG_FILE"
-    fi
-
-    if [[ ! -d "$KEY_DIR" ]]; then
-        mkdir -p "$KEY_DIR"
-        chmod 700 "$KEY_DIR"
+    CONFIG_FILE="$MF_SSH_CONN_FILE"
+    KEY_DIR="$MF_SSH_KEY_DIR"
+    if ! mf_ssh_connections_init; then
+        echo -e "${gl_hong}错误：无法初始化 SSH 连接存储。${gl_bai}"
+        return 1
     fi
 
     while true; do
         clear
         echo -e "${gl_zi}>>> SSH 远程连接工具"
+        echo "可以通过SSH连接到其他Linux系统上；保存的连接可在 Rsync 远程同步工具中直接调用"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        echo "可以通过SSH连接到其他Linux系统上"
-        list_connections
+        mf_ssh_connections_list_table
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_bufan}1.  ${gl_bai}创建新连接"
         echo -e "${gl_bufan}2.  ${gl_bai}使用连接"
@@ -18731,6 +18848,78 @@ linux_disk_manager() {
     done
 }
 
+# ========== Rsync 任务解析（兼容旧 8 字段格式） ==========
+# 新格式：名称|本地目录|user@IP|远程目录|端口|选项|认证方式|凭据|@conn:SSH连接名
+# 旧格式：前 8 字段，无 @conn: 引用，按独立任务执行
+mf_task_name=""
+mf_task_local=""
+mf_task_remote=""
+mf_task_remote_path=""
+mf_task_port=""
+mf_task_options=""
+mf_task_auth=""
+mf_task_secret=""
+mf_task_ref=""
+
+mf_rsync_parse_task() {
+    local line="$1"
+    local -a fields=()
+    IFS='|' read -r -a fields <<<"$line"
+    ((${#fields[@]} >= 8)) || return 1
+
+    local i joined=""
+    mf_task_name="${fields[0]}"
+    mf_task_local="${fields[1]}"
+    mf_task_remote="${fields[2]}"
+    mf_task_remote_path="${fields[3]}"
+    mf_task_port="${fields[4]}"
+    mf_task_options="${fields[5]}"
+    mf_task_auth="${fields[6]}"
+    mf_task_secret=""
+    mf_task_ref=""
+
+    if ((${#fields[@]} >= 9)) && [[ "${fields[${#fields[@]}-1]}" == @conn:* ]]; then
+        mf_task_ref="${fields[${#fields[@]}-1]#@conn:}"
+        for ((i = 7; i < ${#fields[@]} - 1; i++)); do
+            joined+="${fields[i]}|"
+        done
+    else
+        for ((i = 7; i < ${#fields[@]}; i++)); do
+            joined+="${fields[i]}|"
+        done
+    fi
+    mf_task_secret="${joined%|}"
+    return 0
+}
+
+# 解析任务并实时套用 SSH 连接引用；返回 2 表示引用已失效
+mf_rsync_resolve_task() {
+    local line="$1"
+    mf_rsync_parse_task "$line" || return 1
+    if [[ -n "$mf_task_ref" ]]; then
+        if mf_ssh_conn_resolve "$mf_task_ref"; then
+            mf_task_remote="${MF_CONN[2]}@${MF_CONN[1]}"
+            mf_task_port="${MF_CONN[3]}"
+            mf_task_secret="${MF_CONN[4]}"
+            mf_task_auth="${MF_CONN[5]}"
+        else
+            return 2
+        fi
+    fi
+    MF_TASK=("$mf_task_name" "$mf_task_local" "$mf_task_remote" "$mf_task_remote_path" \
+        "$mf_task_port" "$mf_task_options" "$mf_task_auth" "$mf_task_secret" "$mf_task_ref")
+    return 0
+}
+
+# 构造安全的 rsync -e 字符串（含空格的密钥路径不会被错误拆分）
+mf_rsync_build_rsh() {
+    local port="$1" auth="$2" key="$3"
+    local -a parts=(ssh -p "$port" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null)
+    [[ "$auth" == "key" ]] && parts+=(-i "$key")
+    printf -v MF_RSYNC_RSH '%q ' "${parts[@]}"
+    MF_RSYNC_RSH="${MF_RSYNC_RSH% }"
+}
+
 # 显示任务列表
 list_tasks() {
     echo "已保存的远程同步任务:"
@@ -18749,9 +18938,21 @@ list_tasks() {
     fi
 
     local line_num=1
-    while IFS='|' read -r name local_path remote remote_path port options auth_method password_or_key; do
-        printf "${gl_bufan}%3d. ${gl_bai}- ${gl_zi}%-10s${gl_bai} ( ${gl_huang}%s${gl_bai} -> ${gl_tian}%s${gl_bai}:${gl_lv}%s${gl_bai} )\n" \
-            "$line_num" "$name" "$local_path" "$remote" "$remote_path"
+    while IFS= read -r task_line || [[ -n "$task_line" ]]; do
+        [[ -z "$task_line" ]] && continue
+        local rc=0
+        mf_rsync_resolve_task "$task_line" || rc=$?
+        [[ $rc -eq 1 ]] && continue
+        local ref_tag=""
+        if [[ -n "$mf_task_ref" ]]; then
+            if [[ $rc -eq 2 ]]; then
+                ref_tag=" ${gl_hong}[连接已失效: $mf_task_ref]${gl_bai}"
+            else
+                ref_tag=" ${gl_lv}[SSH: $mf_task_ref]${gl_bai}"
+            fi
+        fi
+        printf "${gl_bufan}%3d. ${gl_bai}- ${gl_zi}%-10s${gl_bai} ( ${gl_huang}%s${gl_bai} -> ${gl_tian}%s${gl_bai}:${gl_lv}%s${gl_bai} )%s\n" \
+            "$line_num" "$mf_task_name" "$mf_task_local" "$mf_task_remote" "$mf_task_remote_path" "$ref_tag"
         ((line_num++))
     done <"$CONFIG_FILE"
 
@@ -18772,28 +18973,90 @@ remote_add_task() {
     echo -e "  ${gl_bai}- 端口号  : ${gl_huang}(默认 22)${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     read -r -e -p "$(echo -e "请输入任务名称 (${gl_huang}0${gl_bai}返回): ")" name
-    [[ -z "$name" ]] && return 1
-    [[ "$name" == "0" ]] && return 1
+    [[ -z "$name" || "$name" == "0" ]] && return 1
+    if [[ "$name" == *"|"* ]]; then
+        echo -e "${gl_hong}错误：任务名称不能包含 | 字符。${gl_bai}"
+        return 1
+    fi
+
+    echo ""
+    echo -e "${gl_huang}>>> 选择远程连接方式${gl_bai}"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    echo -e "${gl_bufan}1. ${gl_bai}使用已保存的 SSH 连接（推荐：连接变更自动生效）"
+    echo -e "${gl_bufan}2. ${gl_bai}手动输入远程地址与认证信息"
+    echo -e "${gl_bufan}0. ${gl_bai}返回"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    read -r -e -p "请输入你的选择: " conn_choice
+    [[ "$conn_choice" == "0" || -z "$conn_choice" ]] && return 1
+
+    local ssh_ref=""
+    local remote="" port="" auth_method="" password_or_key=""
+    local skip_auth_input=0
+
+    case "$conn_choice" in
+    1)
+        mf_ssh_connections_list_table
+        [[ -s "$MF_SSH_CONN_FILE" ]] || { exit_animation; return 1; }
+        read -r -e -p "$(echo -e "${gl_bai}请选择连接编号(${gl_huang}0${gl_bai}返回): ")" conn_num
+        [[ "$conn_num" == "0" || -z "$conn_num" ]] && return 1
+        if ! [[ "$conn_num" =~ ^[0-9]+$ ]]; then
+            echo -e "${gl_hong}错误：请输入有效的连接编号。${gl_bai}"
+            exit_animation
+            return 1
+        fi
+        local conn_line
+        conn_line=$(sed -n "${conn_num}p" "$MF_SSH_CONN_FILE")
+        if [[ -z "$conn_line" ]]; then
+            echo -e "${gl_hong}错误：未找到对应的连接。${gl_bai}"
+            exit_animation
+            return 1
+        fi
+        local conn_name
+        conn_name=${conn_line%%|*}
+        if ! mf_ssh_conn_resolve "$conn_name"; then
+            echo -e "${gl_hong}错误：无法解析连接 ${gl_huang}$conn_name${gl_bai}"
+            exit_animation
+            return 1
+        fi
+        remote="${MF_CONN[2]}@${MF_CONN[1]}"
+        port="${MF_CONN[3]}"
+        auth_method="${MF_CONN[5]}"
+        password_or_key="${MF_CONN[4]}"
+        ssh_ref="$conn_name"
+        skip_auth_input=1
+        echo -e "${gl_lv}已选用连接: ${gl_huang}$conn_name${gl_bai} ( ${gl_tian}$remote${gl_bai}:${gl_lv}$port${gl_bai} · ${gl_huang}$auth_method${gl_bai} )"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        ;;
+    2)
+        ;;
+    *)
+        echo -e "${gl_hong}无效的选择！${gl_bai}"
+        exit_animation
+        return 1
+        ;;
+    esac
 
     read -r -e -p "$(echo -e "请输入本地目录 (${gl_huang}0${gl_bai}返回): ")" local_path
-    [[ -z "$local_path" ]] && return 1
-    [[ "$local_path" == "0" ]] && return 1
+    [[ -z "$local_path" || "$local_path" == "0" ]] && return 1
 
-    read -r -e -p "$(echo -e "请输入远程用户@IP (${gl_huang}0${gl_bai}返回): ")" remote
-    [[ -z "$remote" ]] && return 1
-    [[ "$remote" == "0" ]] && return 1
+    if [[ "$skip_auth_input" -eq 0 ]]; then
+        read -r -e -p "$(echo -e "请输入远程用户@IP (${gl_huang}0${gl_bai}返回): ")" remote
+        [[ -z "$remote" || "$remote" == "0" ]] && return 1
+    fi
 
     read -r -e -p "$(echo -e "请输入远程目录 (${gl_huang}0${gl_bai}返回): ")" remote_path
-    [[ -z "$remote_path" ]] && return 1
-    [[ "$remote_path" == "0" ]] && return 1
+    [[ -z "$remote_path" || "$remote_path" == "0" ]] && return 1
 
-    read -r -e -p "$(echo -e "请输入 SSH 端口 (默认 22, ${gl_huang}0${gl_bai}返回): ")" port
-    [[ "$port" == "0" ]] && return 1
-    port=${port:-22}
+    if [[ "$skip_auth_input" -eq 0 ]]; then
+        read -r -e -p "$(echo -e "请输入 SSH 端口 (默认 22, ${gl_huang}0${gl_bai}返回): ")" port
+        [[ "$port" == "0" ]] && return 1
+        port=${port:-22}
+    fi
 
     local_path="${local_path%/}/"
     remote_path="${remote_path%/}/"
 
+    if [[ "$skip_auth_input" -eq 0 ]]; then
     echo ""
     echo -e "${gl_huang}>>> 请选择身份验证方式${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -18828,7 +19091,8 @@ remote_add_task() {
         done
 
         if [[ "$password_or_key" == *"-----BEGIN"* && "$password_or_key" == *"PRIVATE KEY-----"* ]]; then
-            local key_file="$KEY_DIR/${name}_sync.key"
+            local key_file="$MF_SSH_KEY_DIR/${name}_sync.key"
+            mf_ssh_connections_init
             echo -n "$password_or_key" >"$key_file"
             chmod 600 "$key_file"
             password_or_key="$key_file"
@@ -18845,6 +19109,7 @@ remote_add_task() {
         return
         ;;
     esac
+    fi
 
     echo ""
     echo -e "${gl_huang}>>> 请选择同步模式${gl_bai}"
@@ -18865,7 +19130,13 @@ remote_add_task() {
         ;;
     esac
 
-    echo "$name|$local_path|$remote|$remote_path|$port|$options|$auth_method|$password_or_key" >>"$CONFIG_FILE"
+    local ref_field=""
+    [[ -n "$ssh_ref" ]] && ref_field="@conn:$ssh_ref"
+    if [[ -n "$ref_field" ]]; then
+        echo "$name|$local_path|$remote|$remote_path|$port|$options|$auth_method|$password_or_key|$ref_field" >>"$CONFIG_FILE"
+    else
+        echo "$name|$local_path|$remote|$remote_path|$port|$options|$auth_method|$password_or_key" >>"$CONFIG_FILE"
+    fi
 
     echo -e "${gl_lv}任务已保存!${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -18881,6 +19152,11 @@ remote_delete_task() {
 
     [ "$num" = "0" ] && { cancel_return "Rsync远程同步工具"; return 1; }
     [ -z "$num" ] && return 1
+    if ! [[ "$num" =~ ^[0-9]+$ ]]; then
+        echo -e "${gl_hong}错误：请输入有效的任务编号。${gl_bai}"
+        exit_animation
+        return 1
+    fi
 
     local task
     task=$(sed -n "${num}p" "$CONFIG_FILE")
@@ -18891,10 +19167,14 @@ remote_delete_task() {
         return
     fi
 
-    IFS='|' read -r -r name local_path remote remote_path port options auth_method password_or_key <<<"$task"
+    mf_rsync_parse_task "$task" || {
+        echo -e "${gl_hong}错误：任务格式无效。${gl_bai}"
+        return 1
+    }
 
-    if [[ "$auth_method" == "key" && "$password_or_key" == "$KEY_DIR"* ]]; then
-        rm -f "$password_or_key"
+    # 引用 SSH 连接时密钥归连接所有，可能被多个任务共用，不随任务删除
+    if [[ "$mf_task_auth" == "key" && -z "$mf_task_ref" && "$mf_task_secret" == "$MF_SSH_KEY_DIR"* ]]; then
+        rm -f "$mf_task_secret"
     fi
 
     sed -i "${num}d" "$CONFIG_FILE"
@@ -18908,10 +19188,11 @@ remote_run_task() {
     echo -e "${gl_zi}>>> 执行同步任务${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
-    CONFIG_FILE="$HOME/.remote_rsync_tasks"
+    CONFIG_FILE="$MF_RSYNC_TASK_FILE"
+    KEY_DIR="$MF_SSH_KEY_DIR"
 
     local direction="push"
-    local num
+    local num=""
 
     if [[ "$1" == "push" || "$1" == "pull" ]]; then
         direction="$1"
@@ -18920,19 +19201,42 @@ remote_run_task() {
         num="$1"
     fi
 
-    read -r -e -p "$(echo -e "${gl_bai}请输入要执行的任务编号(${gl_huang}0${gl_bai}返回): ")" num
+    if [[ -z "$num" ]]; then
+        if [[ ! -t 0 ]]; then
+            echo -e "${gl_hong}错误：非交互环境必须提供任务编号，用法: m remote_rsync_run <编号>${gl_bai}"
+            return 1
+        fi
+        read -r -e -p "$(echo -e "${gl_bai}请输入要执行的任务编号(${gl_huang}0${gl_bai}返回): ")" num
+    fi
 
     [ "$num" = "0" ] && { cancel_return "Rsync远程同步工具"; return 1; }
     [ -z "$num" ] && return 1
+    if ! [[ "$num" =~ ^[0-9]+$ ]]; then
+        echo -e "${gl_hong}错误：请输入有效的任务编号。${gl_bai}"
+        return 1
+    fi
 
     local task
     task=$(sed -n "${num}p" "$CONFIG_FILE")
     if [[ -z "$task" ]]; then
         echo -e "${gl_hong}错误: 未找到该任务!${gl_bai}"
-        return
+        return 1
     fi
 
-    IFS='|' read -r name local_path remote remote_path port options auth_method password_or_key <<<"$task"
+    local resolve_rc=0
+    mf_rsync_resolve_task "$task" || resolve_rc=$?
+    if [[ $resolve_rc -eq 2 ]]; then
+        echo -e "${gl_hong}错误：该任务引用的 SSH 连接 ${gl_huang}$mf_task_ref${gl_hong} 已被删除或改名。${gl_bai}"
+        echo -e "${gl_bai}请重新创建任务，或在 SSH 远程连接工具中恢复同名连接。${gl_bai}"
+        return 1
+    fi
+    if [[ $resolve_rc -ne 0 ]]; then
+        echo -e "${gl_hong}错误：任务格式无效。${gl_bai}"
+        return 1
+    fi
+
+    local name="$mf_task_name" local_path="$mf_task_local" remote="$mf_task_remote" remote_path="$mf_task_remote_path"
+    local port="$mf_task_port" options="$mf_task_options" auth_method="$mf_task_auth" password_or_key="$mf_task_secret"
 
     if [[ "$direction" == "pull" ]]; then
         echo -e ""
@@ -18948,7 +19252,7 @@ remote_run_task() {
         destination="$remote:$remote_path"
     fi
 
-    local ssh_options="-p $port -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
+    mf_rsync_build_rsh "$port" "$auth_method" "$password_or_key"
 
     if [[ "$auth_method" == "password" ]]; then
         if ! command -v sshpass &>/dev/null; then
@@ -18959,7 +19263,7 @@ remote_run_task() {
             exit_animation
             return
         fi
-        sshpass -p "$password_or_key" rsync $options -e "ssh $ssh_options" "$source" "$destination"
+        sshpass -p "$password_or_key" rsync $options -e "$MF_RSYNC_RSH" "$source" "$destination"
     else
         if [[ ! -f "$password_or_key" ]]; then
             echo -e "${gl_hong}错误：密钥文件不存在：${gl_huang}$password_or_key${gl_bai}"
@@ -18972,13 +19276,15 @@ remote_run_task() {
             chmod 600 "$password_or_key"
         fi
 
-        rsync $options -e "ssh -i $password_or_key $ssh_options" "$source" "$destination"
+        rsync $options -e "$MF_RSYNC_RSH" "$source" "$destination"
     fi
 
-    if [[ $? -eq 0 ]]; then
+    local sync_rc=$?
+    if [[ $sync_rc -eq 0 ]]; then
         echo -e "${gl_lv}同步完成!${gl_bai}"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        break_end
+        [[ -t 0 ]] && break_end
+        return 0
     else
         echo -e ""
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -18988,7 +19294,8 @@ remote_run_task() {
         echo -e "${gl_bufan}3. ${gl_bai}认证信息是否正确"
         echo -e "${gl_bufan}4. ${gl_bai}本地和远程目录是否有正确的访问权限"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        break_end
+        [[ -t 0 ]] && break_end
+        return 1
     fi
 }
 
@@ -19281,7 +19588,19 @@ remote_show_task_details() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
         local line_num=1
-        while IFS='|' read -r name local_path remote remote_path port options auth_method password_or_key; do
+        local task_line
+        while IFS= read -r task_line || [[ -n "$task_line" ]]; do
+            [[ -z "$task_line" ]] && continue
+            local rc=0
+            mf_rsync_resolve_task "$task_line" || rc=$?
+            [[ $rc -eq 1 ]] && continue
+            local name="$mf_task_name" local_path="$mf_task_local" remote="$mf_task_remote" remote_path="$mf_task_remote_path"
+            local port="$mf_task_port" options="$mf_task_options" auth_method="$mf_task_auth" password_or_key="$mf_task_secret"
+            if [[ -n "$mf_task_ref" && $rc -eq 0 ]]; then
+                echo -e "  ${gl_bai}SSH 连接引用: ${gl_lv}$mf_task_ref${gl_bai} (实时生效)"
+            elif [[ -n "$mf_task_ref" ]]; then
+                echo -e "  ${gl_hong}SSH 连接引用已失效: $mf_task_ref${gl_bai} (当前显示创建时的快照)"
+            fi
             echo -e "${gl_bufan}任务 #${line_num}${gl_bai}"
             echo -e "  ${gl_bai}任务名称: ${gl_zi}$name${gl_bai}"
             echo -e "  ${gl_bai}本地目录: ${gl_huang}$local_path${gl_bai}"
@@ -19331,7 +19650,15 @@ remote_show_task_details() {
             return
         fi
 
-        IFS='|' read -r name local_path remote remote_path port options auth_method password_or_key <<<"$task"
+        local resolve_rc=0
+        mf_rsync_resolve_task "$task" || resolve_rc=$?
+        local name="$mf_task_name" local_path="$mf_task_local" remote="$mf_task_remote" remote_path="$mf_task_remote_path"
+        local port="$mf_task_port" options="$mf_task_options" auth_method="$mf_task_auth" password_or_key="$mf_task_secret"
+        if [[ -n "$mf_task_ref" && $resolve_rc -eq 0 ]]; then
+            echo -e "  ${gl_bai}SSH 连接引用: ${gl_lv}$mf_task_ref${gl_bai} (实时生效)"
+        elif [[ -n "$mf_task_ref" ]]; then
+            echo -e "  ${gl_hong}SSH 连接引用已失效: $mf_task_ref${gl_bai} (当前显示创建时的快照)"
+        fi
 
         echo ""
         echo -e "${gl_zi}>>> 任务 #$num 详情${gl_bai}"
@@ -19478,7 +19805,19 @@ remote_run_all_tasks_push() {
     local failed_count=0
     local current_task=0
 
-    while IFS='|' read -r name local_path remote remote_path port options auth_method password_or_key; do
+    local task_line=""
+    while IFS= read -r task_line || [[ -n "$task_line" ]]; do
+        [[ -z "$task_line" ]] && continue
+        local rc=0
+        mf_rsync_resolve_task "$task_line" || rc=$?
+        if [[ $rc -eq 2 ]]; then
+            echo -e "${gl_hong}✗ 失败: SSH 连接 ${gl_huang}$mf_task_ref${gl_hong} 已被删除或改名${gl_bai}"
+            ((failed_count++))
+            continue
+        fi
+        [[ $rc -eq 1 ]] && continue
+        local name="$mf_task_name" local_path="$mf_task_local" remote="$mf_task_remote" remote_path="$mf_task_remote_path"
+        local port="$mf_task_port" options="$mf_task_options" auth_method="$mf_task_auth" password_or_key="$mf_task_secret"
         ((current_task++))
 
         echo ""
@@ -19506,21 +19845,21 @@ remote_run_all_tasks_push() {
             continue
         fi
 
-        local ssh_options="-p $port -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
+        mf_rsync_build_rsh "$port" "$auth_method" "$password_or_key"
 
         local output_file
         output_file=$(mktemp)
         local sync_result=0
 
         if [[ "$auth_method" == "password" ]]; then
-            sshpass -p "$password_or_key" rsync $options -e "ssh $ssh_options" "$local_path" "$remote:$remote_path" >"$output_file" 2>&1
+            sshpass -p "$password_or_key" rsync $options -e "$MF_RSYNC_RSH" "$local_path" "$remote:$remote_path" >"$output_file" 2>&1
             sync_result=$?
         else
             if [[ "$(stat -c %a "$password_or_key")" != "600" ]]; then
                 chmod 600 "$password_or_key" 2>/dev/null
             fi
 
-            rsync $options -e "ssh -i $password_or_key $ssh_options" "$local_path" "$remote:$remote_path" >"$output_file" 2>&1
+            rsync $options -e "$MF_RSYNC_RSH" "$local_path" "$remote:$remote_path" >"$output_file" 2>&1
             sync_result=$?
         fi
 
@@ -19645,7 +19984,12 @@ remote-rsync-task-edit() {
 # 任务管理主菜单
 remote_rsync_manager() {
     local menu_name="${1:-上一级选单}"
-    CONFIG_FILE="$HOME/.remote_rsync_tasks"
+    CONFIG_FILE="$MF_RSYNC_TASK_FILE"
+    KEY_DIR="$MF_SSH_KEY_DIR"
+    if ! mf_ssh_connections_init; then
+        echo -e "${gl_hong}错误：无法初始化 SSH 连接存储。${gl_bai}"
+        return 1
+    fi
     mf_pkg_install sshpass rsync
     while true; do
         clear
@@ -19655,6 +19999,8 @@ remote_rsync_manager() {
         echo -e ""
         echo -e "${gl_zi}>>> Rsync远程同步工具${gl_bai}"
         echo "远程目录之间同步，支持增量同步，高效稳定。"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        mf_ssh_connections_list_table
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_bufan}1.  ${gl_bai}创建新任务            ${gl_bufan}2.  ${gl_bai}查看任务详情"
         echo -e "${gl_bufan}3.  ${gl_bai}执行本地同步到远端    ${gl_bufan}4.  ${gl_bai}执行远端同步到本地"
@@ -61822,7 +62168,7 @@ else
         ;;
     remote_rsync_run)
         shift
-        run_task "$@"
+        remote_run_task "$@"
         ;;
     disk | 硬盘管理)
         linux_disk_manager
