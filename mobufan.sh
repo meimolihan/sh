@@ -1,5 +1,5 @@
 #!/bin/bash
-sh_v="1.9.8"
+sh_v="1.9.8.1"
 
 list_color_init() {
     export gl_hui=$'\033[38;5;59m'
@@ -56775,16 +56775,16 @@ linux_git_menu() {
 
         case $choice in
         1) enter_directory "Git管理" ;;                                     # 进入指定目录
-        2) go_parent_directory ;;                                           # 返回上一级目录
-        3 | push | 推送) git_safe_push || return 1 ;;                      # 推送当前项目更新
-        4 | pull | 拉取) git_safe_pull "$@" || return 1 ;;                 # 拉取当前项目更新
-        5) push_all_repos "." "日常更新" "HD-Icons hd-Icons" ;;          # 推送当前所有仓库
-        6) pull_all_repos "." ".排除文件" ;;                             # 拉取当前所有仓库
+        2) go_parent_directory ;;                                          # 返回上一级目录
+        3 | push | 推送) git_safe_push "$@" ;;                              # 推送当前项目更新
+        4 | pull | 拉取) git_safe_pull "$@" ;;                              # 拉取当前项目更新
+        5) push_all_repos "." "日常更新" "HD-Icons hd-Icons" ;;             # 推送当前所有仓库
+        6) pull_all_repos "." ".排除文件" ;;                                # 拉取当前所有仓库
         7) push_all_repos "/vol1/1000/compose" "日常更新" "HD-Icons" ;;    # 推送所有compose仓库更改
-        8) pull_all_repos "/vol1/1000/compose" ".排除文件" ;;            # 拉取所有compose仓库更新
+        8) pull_all_repos "/vol1/1000/compose" ".排除文件" ;;              # 拉取所有compose仓库更新
         9 | gitee-ssh) configure_gitee_ssh || continue ;;                 # Gitee配置SSH
-        10 | github-ssh) configure_github_ssh || continue ;;             # GitHub配置SSH
-        11 | gitee-new) init_gitee_new_repo || continue ;;               # Gitee新仓库初始化
+        10 | github-ssh) configure_github_ssh || continue ;;              # GitHub配置SSH
+        11 | gitee-new) init_gitee_new_repo || continue ;;                # Gitee新仓库初始化
         12 | github-new) init_github_new_repo || continue ;;              # GitHub新仓库初始化
         13) configure_git_ssh || continue ;;                              # 修改为ssh连接
         14) configure_git_https || continue ;;                            # 修改为https连接
