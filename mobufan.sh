@@ -1,5 +1,5 @@
 #!/bin/bash
-sh_v="1.9.0"
+sh_v="1.9.1"
 
 list_color_init() {
     export gl_hui=$'\033[38;5;59m'
@@ -28844,6 +28844,7 @@ local_mount_win11d_menu() {
     echo -e ""
     echo -e "${gl_zi}>>> 挂载Win11-D${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    umount /vol2/1000/mydisk/win11-D 2>/dev/null || true
     mkdir -pm 777 /vol2/1000/mydisk/Win11-D
     smb_cifs_cred_file "10.10.10.248"
     mount -t cifs //10.10.10.248/D /vol2/1000/mydisk/Win11-D -o "credentials=$SMB_CRED_FILE,rw,file_mode=0777,dir_mode=0777,uid=$(id -u),gid=$(id -g),noperm"
@@ -28861,6 +28862,34 @@ local_umount_win11d_menu() {
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     umount /vol2/1000/mydisk/Win11-D
     rm -rf /vol2/1000/mydisk/Win11-D
+    ls /vol2/1000/mydisk
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    break_end
+}
+
+# 挂载Win11-R菜单函数
+local_mount_win11r_menu() {
+    echo -e ""
+    echo -e "${gl_zi}>>> 挂载Win11-R${gl_bai}"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    umount /vol2/1000/mydisk/win11-R 2>/dev/null || true
+    mkdir -pm 777 /vol2/1000/mydisk/Win11-R
+    smb_cifs_cred_file "10.10.10.248"
+    mount -t cifs //10.10.10.248/R /vol2/1000/mydisk/Win11-R -o "credentials=$SMB_CRED_FILE,rw,file_mode=0777,dir_mode=0777,uid=$(id -u),gid=$(id -g),noperm"
+    rm -f "$SMB_CRED_FILE"
+    trap - INT TERM
+    ls /vol2/1000/mydisk/Win11-R
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    break_end
+}
+
+# 卸载Win11-R菜单函数
+local_umount_win11r_menu() {
+    echo -e ""
+    echo -e "${gl_zi}>>> 卸载Win11-R${gl_bai}"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    umount /vol2/1000/mydisk/Win11-R
+    rm -rf /vol2/1000/mydisk/Win11-R
     ls /vol2/1000/mydisk
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     break_end
@@ -29066,6 +29095,7 @@ samba_mount_pve() {
     echo -e ""
     echo -e "${gl_zi}>>> 挂载SMB_PVE${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    umount /vol2/1000/mydisk/SMB_PVE 2>/dev/null || true
     mkdir -pm 777 /vol2/1000/mydisk/SMB_PVE
     smb_cifs_cred_file "10.10.10.254"
     mount -t cifs //10.10.10.254/PVE-VZ /vol2/1000/mydisk/SMB_PVE -o "credentials=$SMB_CRED_FILE,rw,file_mode=0777,dir_mode=0777,uid=$(id -u),gid=$(id -g),noperm"
@@ -29093,6 +29123,7 @@ samba_mount_win11_r() {
     echo -e ""
     echo -e "${gl_zi}>>> 挂载Win11-R${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    umount /vol2/1000/mydisk/win11-R 2>/dev/null || true
     mkdir -pm 777 /vol2/1000/mydisk/Win11-R
     smb_cifs_cred_file "10.10.10.248"
     mount -t cifs //10.10.10.248/R /vol2/1000/mydisk/Win11-R -o "credentials=$SMB_CRED_FILE,rw,file_mode=0777,dir_mode=0777,uid=$(id -u),gid=$(id -g),noperm"
@@ -32823,6 +32854,7 @@ local_rsync_manager() {
         echo -e "${gl_bufan}9.  ${gl_bai}编辑cron文件         ${gl_bufan}10. ${gl_bai}查看cron文件"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_bufan}11. ${gl_bai}挂载Win11-D          ${gl_bufan}12. ${gl_bai}卸载Win11-D"
+        echo -e "${gl_bufan}13. ${gl_bai}挂载Win11-R          ${gl_bufan}14. ${gl_bai}卸载Win11-R"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单       ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -32841,6 +32873,8 @@ local_rsync_manager() {
         10) view_raw_crontab ;;                     # 查看cron文件
         11) local_mount_win11d_menu ;;              # 挂载Win11-D
         12) local_umount_win11d_menu ;;             # 卸载Win11-D
+        13) local_mount_win11r_menu ;;              # 挂载Win11-R
+        14) local_umount_win11r_menu ;;             # 卸载Win11-R
         0)  cancel_return "$menu_name"; break ;;
         00 | 000 | 0000) exit_script ;;
         *) handle_invalid_input ;;
