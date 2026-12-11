@@ -130,4 +130,8 @@
 - 补全 main 命令分派：g/u/up、tool/工具箱、gitee-ssh、github-ssh、gitee-new、github-new、删除文件、open/close/allowip/blockip、cron、smbtarget、backupdir
 - 补全 linux_m_info：修正 Gitgub 拼写与 GitHub SSH 命令笔误、urlload 颜色标记未闭合，补充新增命令示例
 - 验证：bash -n 通过；文档 122 个命令 token 全部被 main 识别；三轮隔离测试全通过，非交互定时任务回归正常
+------------------------[ 2026-12-11  v1.9.8.1 ]------------------------
+- 修复 Git 管理菜单推送/拉取未透传参数：菜单 3、4 改为 git_safe_push "$@" / git_safe_pull "$@"，支持带参调用
+- 调整 Git 管理菜单部分条目注释对齐
+- 同步刷新官方校验和 mobufan.sh.sha256 以匹配 v1.9.8.1
 -----------------------------------------------------------------------
