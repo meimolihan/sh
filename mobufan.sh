@@ -1,5 +1,5 @@
 #!/bin/bash
-sh_v="1.9.2.1"
+sh_v="1.9.3"
 
 list_color_init() {
     export gl_hui=$'\033[38;5;59m'
@@ -19562,6 +19562,101 @@ remote_run_all_tasks_push() {
     return 0
 }
 
+remote-rsync-task-list() {
+    local src="/root/.remote_rsync_tasks"
+    local dst="$HOME/.remote_rsync_tasks"
+
+    echo ""
+    echo -e "${gl_zi}>>> 查看远程同步任务${gl_bai}"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+
+    if [[ ! -f "$src" ]]; then
+        echo -e "${gl_hong}提示：任务文件 $src 不存在！${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        break_end
+        return 1
+    fi
+
+    if [[ $EUID -eq 0 ]]; then
+        if ! cp "$src" "$dst"; then
+            echo -e "${gl_hong}提示：复制任务文件失败！${gl_bai}"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            break_end
+            return 1
+        fi
+    else
+        if ! sudo cp "$src" "$dst"; then
+            echo -e "${gl_hong}提示：sudo 复制任务文件失败！${gl_bai}"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            break_end
+            return 1
+        fi
+    fi
+
+    echo ""
+    echo -e "${gl_huang}>>> 远程同步任务列表${gl_bai}"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    cat "$dst"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    break_end
+}
+
+remote-rsync-task-edit() {
+    local src="/root/.remote_rsync_tasks"
+    local dst="$HOME/.remote_rsync_tasks"
+
+    echo ""
+    echo -e "${gl_zi}>>> 编辑远程同步任务${gl_bai}"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+
+    if [[ ! -f "$src" ]]; then
+        echo -e "${gl_hong}提示：任务文件 $src 不存在！${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        break_end
+        return 1
+    fi
+
+    # 复制到当前用户目录
+    if [[ $EUID -eq 0 ]]; then
+        if ! cp "$src" "$dst"; then
+            echo -e "${gl_hong}提示：复制任务文件到本地失败！${gl_bai}"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            break_end
+            return 1
+        fi
+    else
+        if ! sudo cp "$src" "$dst"; then
+            echo -e "${gl_hong}提示：sudo 复制任务文件到本地失败！${gl_bai}"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            break_end
+            return 1
+        fi
+    fi
+
+    nano "$dst"
+
+    # 写回 root 文件
+    if [[ $EUID -eq 0 ]]; then
+        if ! cp "$dst" "$src"; then
+            echo -e "${gl_hong}提示：保存修改回源文件失败！${gl_bai}"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            break_end
+            return 1
+        fi
+    else
+        if ! sudo cp "$dst" "$src"; then
+            echo -e "${gl_hong}提示：sudo 写回源文件失败！${gl_bai}"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            break_end
+            return 1
+        fi
+    fi
+
+    echo -e "${gl_lv}已将修改同步至 root 的任务文件${gl_bai}"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    break_end
+}
+
 # 任务管理主菜单
 remote_rsync_manager() {
     local menu_name="${1:-上一级选单}"
@@ -19579,9 +19674,10 @@ remote_rsync_manager() {
         echo -e "${gl_bufan}1.  ${gl_bai}创建新任务            ${gl_bufan}2.  ${gl_bai}查看任务详情"
         echo -e "${gl_bufan}3.  ${gl_bai}执行本地同步到远端    ${gl_bufan}4.  ${gl_bai}执行远端同步到本地"
         echo -e "${gl_bufan}5.  ${gl_bai}批量推送所有任务      ${gl_bufan}6.  ${gl_bai}删除同步任务"
+        echo -e "${gl_bufan}7.  ${gl_bai}查看远程任务文件     ${gl_bufan}8.  ${gl_bai}编辑远程任务文件"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        echo -e "${gl_bufan}7.  ${gl_bai}创建定时任务          ${gl_bufan}8.  ${gl_bai}删除定时任务"
-        echo -e "${gl_bufan}9.  ${gl_bai}编辑cron文件          ${gl_bufan}10. ${gl_bai}查看cron文件"
+        echo -e "${gl_bufan}11. ${gl_bai}创建定时任务          ${gl_bufan}12. ${gl_bai}删除定时任务"
+        echo -e "${gl_bufan}13. ${gl_bai}编辑cron文件          ${gl_bufan}14. ${gl_bai}查看cron文件"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单        ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -19593,10 +19689,12 @@ remote_rsync_manager() {
         4)  remote_run_task pull ;;                 # 执行远端同步到本地
         5)  remote_run_all_tasks_push ;;            # 批量推送所有任务
         6)  remote_delete_task ;;                   # 删除任务
-        7)  remote_schedule_task ;;                 # 创建定时任务
-        8)  remote_delete_task_schedule ;;          # 删除定时任务
-        9)  edit_crontab; continue ;;               # 编辑cron文件
-        10) view_raw_crontab ;;                     # 查看cron文件
+        7)  remote-rsync-task-list ;;               # 查看远程任务文件
+        8)  remote-rsync-task-edit ;;               # 编辑远程任务文件
+        11) remote_schedule_task ;;                 # 创建定时任务
+        12) remote_delete_task_schedule ;;          # 删除定时任务
+        13) edit_crontab; continue ;;               # 编辑cron文件
+        14) view_raw_crontab ;;                     # 查看cron文件
         0)  cancel_return "$menu_name"; break ;;
         00 | 000 | 0000) exit_script ;;
         *) handle_invalid_input ;;
@@ -32831,6 +32929,99 @@ local_show_task_details() {
     break_end
 }
 
+local-rsync-task-list() {
+    local src="/root/.local_rsync_tasks"
+    local dst="$HOME/.local_rsync_tasks"
+
+    echo ""
+    echo -e "${gl_zi}>>> 查看本地同步任务${gl_bai}"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+
+    if [[ ! -f "$src" ]]; then
+        echo -e "${gl_hong}提示：任务文件 $src 不存在！${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        break_end
+        return 1
+    fi
+
+    if [[ $EUID -eq 0 ]]; then
+        if ! cp "$src" "$dst"; then
+            echo -e "${gl_hong}提示：复制任务文件失败！${gl_bai}"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            break_end
+            return 1
+        fi
+    else
+        if ! sudo cp "$src" "$dst"; then
+            echo -e "${gl_hong}提示：sudo 复制任务文件失败！${gl_bai}"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            break_end
+            return 1
+        fi
+    fi
+
+    echo ""
+    echo -e "${gl_huang}>>> 同步任务列表${gl_bai}"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    cat "$dst"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    break_end
+}
+
+local-rsync-task-edit() {
+    local src="/root/.local_rsync_tasks"
+    local dst="$HOME/.local_rsync_tasks"
+
+    echo ""
+    echo -e "${gl_zi}>>> 编辑本地同步任务${gl_bai}"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+
+    if [[ ! -f "$src" ]]; then
+        echo -e "${gl_hong}提示：任务文件 $src 不存在！${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        break_end
+        return 1
+    fi
+
+    if [[ $EUID -eq 0 ]]; then
+        if ! cp "$src" "$dst"; then
+            echo -e "${gl_hong}提示：复制任务文件到本地失败！${gl_bai}"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            break_end
+            return 1
+        fi
+    else
+        if ! sudo cp "$src" "$dst"; then
+            echo -e "${gl_hong}提示：sudo 复制任务文件到本地失败！${gl_bai}"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            break_end
+            return 1
+        fi
+    fi
+
+    nano "$dst"
+
+    if [[ $EUID -eq 0 ]]; then
+        if ! cp "$dst" "$src"; then
+            echo -e "${gl_hong}提示：保存修改回源文件失败！${gl_bai}"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            break_end
+            return 1
+        fi
+    else
+        if ! sudo cp "$dst" "$src"; then
+            echo -e "${gl_hong}提示：sudo 写回源文件失败！${gl_bai}"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            break_end
+            return 1
+        fi
+    fi
+
+    echo -e "${gl_lv}已将修改同步至 root 的任务文件${gl_bai}"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    break_end
+}
+
 # 本地同步任务管理主菜单 - 优化版 (已添加反向同步选项)
 local_rsync_manager() {
     local menu_name="${1:-上一级选单}"
@@ -32851,12 +33042,13 @@ local_rsync_manager() {
         echo -e "${gl_bufan}1.  ${gl_bai}创建新任务           ${gl_bufan}2.  ${gl_bai}查看任务详情"
         echo -e "${gl_bufan}3.  ${gl_bai}执行正向同步         ${gl_bufan}4.  ${gl_bai}执行反向同步"
         echo -e "${gl_bufan}5.  ${gl_bai}批量执行所有任务     ${gl_bufan}6.  ${gl_bai}删除同步任务"
+        echo -e "${gl_bufan}7.  ${gl_bai}查看本地任务文件     ${gl_bufan}8.  ${gl_bai}编辑本地任务文件"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        echo -e "${gl_bufan}7.  ${gl_bai}创建定时任务         ${gl_bufan}8.  ${gl_bai}删除定时任务"
-        echo -e "${gl_bufan}9.  ${gl_bai}编辑cron文件         ${gl_bufan}10. ${gl_bai}查看cron文件"
+        echo -e "${gl_bufan}11. ${gl_bai}创建定时任务         ${gl_bufan}12. ${gl_bai}删除定时任务"
+        echo -e "${gl_bufan}13. ${gl_bai}编辑cron文件         ${gl_bufan}14. ${gl_bai}查看cron文件"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        echo -e "${gl_bufan}11. ${gl_bai}挂载Win11-D          ${gl_bufan}12. ${gl_bai}卸载Win11-D"
-        echo -e "${gl_bufan}13. ${gl_bai}挂载Win11-R          ${gl_bufan}14. ${gl_bai}卸载Win11-R"
+        echo -e "${gl_bufan}21. ${gl_bai}挂载Win11-D          ${gl_bufan}22. ${gl_bai}卸载Win11-D"
+        echo -e "${gl_bufan}23. ${gl_bai}挂载Win11-R          ${gl_bufan}24. ${gl_bai}卸载Win11-R"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单       ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -32869,14 +33061,16 @@ local_rsync_manager() {
         4)  local_reverse_sync_menu ;;              # 执行反向同步
         5)  local_run_all_tasks ;;                  # 批量执行所有任务
         6)  local_delete_task ;;                    # 删除同步任务
-        7)  local_schedule_task ;;                  # 创建定时任务
-        8)  local_delete_schedule ;;                # 删除定时任务
-        9)  edit_crontab; continue ;;               # 编辑cron文件
-        10) view_raw_crontab ;;                     # 查看cron文件
-        11) local_mount_win11d_menu ;;              # 挂载Win11-D
-        12) local_umount_win11d_menu ;;             # 卸载Win11-D
-        13) local_mount_win11r_menu ;;              # 挂载Win11-R
-        14) local_umount_win11r_menu ;;             # 卸载Win11-R
+        7)  local-rsync-task-list ;;                # 查看本地任务文件
+        8)  local-rsync-task-edit ;;                # 编辑本地任务文件
+        11) local_schedule_task ;;                  # 创建定时任务
+        12) local_delete_schedule ;;                # 删除定时任务
+        13) edit_crontab; continue ;;               # 编辑cron文件
+        14) view_raw_crontab ;;                     # 查看cron文件
+        21) local_mount_win11d_menu ;;              # 挂载Win11-D
+        22) local_umount_win11d_menu ;;             # 卸载Win11-D
+        23) local_mount_win11r_menu ;;              # 挂载Win11-R
+        24) local_umount_win11r_menu ;;             # 卸载Win11-R
         0)  cancel_return "$menu_name"; break ;;
         00 | 000 | 0000) exit_script ;;
         *) handle_invalid_input ;;
