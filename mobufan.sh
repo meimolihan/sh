@@ -1,5 +1,5 @@
 #!/bin/bash
-sh_v="1.9.3"
+sh_v="1.9.4"
 
 list_color_init() {
     export gl_hui=$'\033[38;5;59m'
@@ -19577,20 +19577,16 @@ remote-rsync-task-list() {
         return 1
     fi
 
-    if [[ $EUID -eq 0 ]]; then
-        if ! cp "$src" "$dst"; then
-            echo -e "${gl_hong}提示：复制任务文件失败！${gl_bai}"
-            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            break_end
-            return 1
-        fi
-    else
+    # root 直接使用源文件，跳过复制
+    if [[ $EUID -ne 0 ]]; then
         if ! sudo cp "$src" "$dst"; then
             echo -e "${gl_hong}提示：sudo 复制任务文件失败！${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
             return 1
         fi
+    else
+        dst="$src"
     fi
 
     echo ""
@@ -19616,43 +19612,32 @@ remote-rsync-task-edit() {
         return 1
     fi
 
-    # 复制到当前用户目录
-    if [[ $EUID -eq 0 ]]; then
-        if ! cp "$src" "$dst"; then
-            echo -e "${gl_hong}提示：复制任务文件到本地失败！${gl_bai}"
-            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            break_end
-            return 1
-        fi
-    else
+    # root 直接使用源文件，跳过复制
+    if [[ $EUID -ne 0 ]]; then
         if ! sudo cp "$src" "$dst"; then
             echo -e "${gl_hong}提示：sudo 复制任务文件到本地失败！${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
             return 1
         fi
+    else
+        dst="$src"
     fi
 
     nano "$dst"
 
-    # 写回 root 文件
-    if [[ $EUID -eq 0 ]]; then
-        if ! cp "$dst" "$src"; then
-            echo -e "${gl_hong}提示：保存修改回源文件失败！${gl_bai}"
-            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            break_end
-            return 1
-        fi
-    else
+    # 普通用户才需要写回；root 直接修改原文件无需同步
+    if [[ $EUID -ne 0 ]]; then
         if ! sudo cp "$dst" "$src"; then
             echo -e "${gl_hong}提示：sudo 写回源文件失败！${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
             return 1
         fi
+        echo -e "${gl_lv}已将修改同步至 root 的任务文件${gl_bai}"
+    else
+        echo -e "${gl_lv}已完成编辑${gl_bai}"
     fi
-
-    echo -e "${gl_lv}已将修改同步至 root 的任务文件${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     break_end
 }
@@ -19674,7 +19659,7 @@ remote_rsync_manager() {
         echo -e "${gl_bufan}1.  ${gl_bai}创建新任务            ${gl_bufan}2.  ${gl_bai}查看任务详情"
         echo -e "${gl_bufan}3.  ${gl_bai}执行本地同步到远端    ${gl_bufan}4.  ${gl_bai}执行远端同步到本地"
         echo -e "${gl_bufan}5.  ${gl_bai}批量推送所有任务      ${gl_bufan}6.  ${gl_bai}删除同步任务"
-        echo -e "${gl_bufan}7.  ${gl_bai}查看远程任务文件     ${gl_bufan}8.  ${gl_bai}编辑远程任务文件"
+        echo -e "${gl_bufan}7.  ${gl_bai}查看远程任务文件      ${gl_bufan}8.  ${gl_bai}编辑远程任务文件"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_bufan}11. ${gl_bai}创建定时任务          ${gl_bufan}12. ${gl_bai}删除定时任务"
         echo -e "${gl_bufan}13. ${gl_bai}编辑cron文件          ${gl_bufan}14. ${gl_bai}查看cron文件"
@@ -32944,20 +32929,16 @@ local-rsync-task-list() {
         return 1
     fi
 
-    if [[ $EUID -eq 0 ]]; then
-        if ! cp "$src" "$dst"; then
-            echo -e "${gl_hong}提示：复制任务文件失败！${gl_bai}"
-            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            break_end
-            return 1
-        fi
-    else
+    # root 用户直接用源文件，跳过复制
+    if [[ $EUID -ne 0 ]]; then
         if ! sudo cp "$src" "$dst"; then
             echo -e "${gl_hong}提示：sudo 复制任务文件失败！${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
             return 1
         fi
+    else
+        dst="$src"
     fi
 
     echo ""
@@ -32983,41 +32964,31 @@ local-rsync-task-edit() {
         return 1
     fi
 
-    if [[ $EUID -eq 0 ]]; then
-        if ! cp "$src" "$dst"; then
-            echo -e "${gl_hong}提示：复制任务文件到本地失败！${gl_bai}"
-            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            break_end
-            return 1
-        fi
-    else
+    if [[ $EUID -ne 0 ]]; then
         if ! sudo cp "$src" "$dst"; then
             echo -e "${gl_hong}提示：sudo 复制任务文件到本地失败！${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
             return 1
         fi
+    else
+        dst="$src"
     fi
 
     nano "$dst"
 
-    if [[ $EUID -eq 0 ]]; then
-        if ! cp "$dst" "$src"; then
-            echo -e "${gl_hong}提示：保存修改回源文件失败！${gl_bai}"
-            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            break_end
-            return 1
-        fi
-    else
+    # root 不需要再写回，普通用户才同步回去
+    if [[ $EUID -ne 0 ]]; then
         if ! sudo cp "$dst" "$src"; then
             echo -e "${gl_hong}提示：sudo 写回源文件失败！${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
             return 1
         fi
+        echo -e "${gl_lv}已将修改同步至 root 的任务文件${gl_bai}"
+    else
+        echo -e "${gl_lv}已完成编辑${gl_bai}"
     fi
-
-    echo -e "${gl_lv}已将修改同步至 root 的任务文件${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     break_end
 }
