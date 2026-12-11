@@ -1,5 +1,5 @@
 #!/bin/bash
-sh_v="1.9.1"
+sh_v="1.9.2"
 
 list_color_init() {
     export gl_hui=$'\033[38;5;59m'
@@ -31655,22 +31655,24 @@ local_add_task() {
     echo -e "${gl_huang}>>> 请选择同步模式"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     echo -e "${gl_bufan}1. ${gl_bai}标准模式 (-avhz --progress) - 增量同步，保留文件属性"
-    echo -e "${gl_bufan}2. ${gl_bai}安全模式 (-avhz --progress --delete-delay) - 删除目标中多余文件"
-    echo -e "${gl_bufan}3. ${gl_bai}严格模式 (-avhz --progress --delete --checksum) - 校验文件内容"
-    echo -e "${gl_bufan}4. ${gl_bai}快速模式 (-avh) - 基本同步，不压缩"
-    echo -e "${gl_bufan}5. ${gl_bai}权限友好模式 (-avh --no-perms --no-owner --no-group) - 忽略权限问题"
+    echo -e "${gl_bufan}2. ${gl_bai}延后删除模式 (-avhz --progress --delete-delay) - 全部传输完成后再删除多余文件"
+    echo -e "${gl_bufan}3. ${gl_bai}完全同步模式 (-avhz --progress --delete) - 先删除目标多余文件再同步"
+    echo -e "${gl_bufan}4. ${gl_bai}严格模式 (-avhz --progress --delete --checksum) - 校验文件内容，内容不一致才更新"
+    echo -e "${gl_bufan}5. ${gl_bai}快速模式 (-avh) - 基本同步，不压缩"
+    echo -e "${gl_bufan}6. ${gl_bai}权限友好模式 (-avh --no-perms --no-owner --no-group) - 忽略权限问题"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     read -r -e -p "请输入你的选择: " mode
 
     case $mode in
     1) options="-avhz --progress" ;;
     2) options="-avhz --progress --delete-delay" ;;
-    3) options="-avhz --progress --delete --checksum" ;;
-    4) options="-avh" ;;
-    5) options="-avh --no-perms --no-owner --no-group" ;;
+    3) options="-avhz --progress --delete" ;;
+    4) options="-avhz --progress --delete --checksum" ;;
+    5) options="-avh" ;;
+    6) options="-avh --no-perms --no-owner --no-group" ;;
     *)
-        echo "无效选择，使用标准模式 -avhz --progress"
-        options="-avhz --progress"
+        echo -e "${gl_hong}无效选择${gl_bai}"
+        return 1
         ;;
     esac
 
