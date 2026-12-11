@@ -1,5 +1,5 @@
 #!/bin/bash
-sh_v="1.9.7"
+sh_v="1.9.8"
 
 list_color_init() {
     export gl_hui=$'\033[38;5;59m'
@@ -37,9 +37,21 @@ sleep_fractional() {
 smb_load_cred() {
     local server="$1"
     local cred_file="$HOME/.mobufan_smb_${server//./_}"
+    local conn_line c_name c_user c_port secret
     SMB_USER=""
     SMB_PASS=""
-    if [[ -f "$cred_file" ]]; then
+    # 优先复用同 IP 的已保存 SSH 连接（仅密码认证）
+    conn_line=$(mf_ssh_conn_get_by_ip "$server" 2>/dev/null) || conn_line=""
+    if [[ -n "$conn_line" ]]; then
+        IFS='|' read -r c_name c_ip c_user c_port secret <<<"$conn_line"
+        # 字段顺序: 名称|IP|用户|端口|凭据
+        if [[ -n "$c_user" && -n "$secret" && "$secret" != "$MF_SSH_KEY_DIR"* && "$secret" != *"PRIVATE KEY"* ]]; then
+            SMB_USER="$c_user"
+            SMB_PASS="$secret"
+            log_ok "SMB 凭据已从 SSH 连接 ${c_name} 复用"
+        fi
+    fi
+    if [[ -z "$SMB_USER" || -z "$SMB_PASS" ]] && [[ -f "$cred_file" ]]; then
         SMB_USER=$(sed -n 's/^username=//p' "$cred_file" | head -1)
         SMB_PASS=$(sed -n 's/^password=//p' "$cred_file" | head -1)
     fi
@@ -13277,9 +13289,18 @@ fail2ban_backup_config() {
         case "$choice" in
         [Yy])
             while true; do
-                read -r -e -p "请输入远端服务器IP: " remote_ip
-                read -r -e -p "目标SSH端口 [默认22]: " TARGET_PORT
-                TARGET_PORT=${TARGET_PORT:-22}
+                local remote_user="root" mf_conn_chosen=0
+                if mf_conn_pick_defaults; then
+                    remote_ip="$MF_PICK_IP"
+                    TARGET_PORT="${MF_PICK_PORT:-22}"
+                    remote_user="${MF_PICK_USER:-root}"
+                    mf_conn_chosen=1
+                fi
+                if [[ $mf_conn_chosen -eq 0 ]]; then
+                    read -r -e -p "请输入远端服务器IP: " remote_ip
+                    read -r -e -p "目标SSH端口 [默认22]: " TARGET_PORT
+                    TARGET_PORT=${TARGET_PORT:-22}
+                fi
 
                 if [[ -z "$remote_ip" ]]; then
                     echo -e "${gl_hong}错误: 请输入远端服务器IP${gl_bai}"
@@ -13293,7 +13314,7 @@ fail2ban_backup_config() {
                 echo -e ""
                 echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                 ssh-keygen -f "/root/.ssh/known_hosts" -R "$remote_ip" 2>/dev/null
-                scp -P "$TARGET_PORT" -o StrictHostKeyChecking=no "/$backup_filename" "root@$remote_ip:/"
+                scp -P "$TARGET_PORT" -o StrictHostKeyChecking=no "/$backup_filename" "${remote_user}@$remote_ip:/"
                 echo -e "${gl_lv}文件已传送至远程服务器根目录${gl_bai}"
                 echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                 echo -e ""
@@ -16906,10 +16927,10 @@ shell_bianse_profile() {
 
     if command -v dnf &>/dev/null || command -v yum &>/dev/null; then
         sed -i '/^PS1=/d' ~/.bashrc
-        echo "${bianse}" >>~/.bashrc
+        mf_bashrc_append ~/.bashrc "$bianse" "$bianse"
     else
         sed -i '/^PS1=/d' ~/.profile
-        echo "${bianse}" >>~/.profile
+        mf_bashrc_append ~/.profile "$bianse" "$bianse"
     fi
     echo -e "${gl_lv}变更完成。重新连接SSH后可查看变化！${gl_bai}"
 
@@ -17005,7 +17026,7 @@ linux_trash() {
         1)
             mf_pkg_install trash-cli
             sed -i '/alias rm/d' "$bashrc_profile"
-            echo "alias rm='trash-put'" >>"$bashrc_profile"
+            mf_bashrc_append "$bashrc_profile" "alias rm=" "alias rm='trash-put'"
             source "$bashrc_profile"
             echo "回收站已启用，删除的文件将移至回收站。"
             exit_animation
@@ -17013,7 +17034,7 @@ linux_trash() {
         2)
             remove trash-cli
             sed -i '/alias rm/d' "$bashrc_profile"
-            echo "alias rm='rm -i'" >>"$bashrc_profile"
+            mf_bashrc_append "$bashrc_profile" "alias rm=" "alias rm='rm -i'"
             source "$bashrc_profile"
             echo "回收站已关闭，文件将直接删除。"
             exit_animation
@@ -17317,6 +17338,365 @@ mf_ssh_connections_list_table() {
             "$line_num" "$c_name" "$c_user" "$c_ip" "$c_port" "$auth"
         ((line_num++))
     done <"$MF_SSH_CONN_FILE"
+}
+
+# 统一的 rsync 同步模式选择：结果写入全局 MF_SYNC_OPTIONS。
+# 返回 0 表示已选模式，返回 1 表示取消(0)或无效选择。
+mf_pick_sync_mode() {
+    MF_SYNC_OPTIONS=""
+    echo ""
+    echo -e "${gl_huang}>>> 请选择同步模式${gl_bai}"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    echo -e "${gl_bufan}1. ${gl_bai}标准模式 (-avhz --progress) - 增量同步，保留文件属性"
+    echo -e "${gl_bufan}2. ${gl_bai}延后删除模式 (-avhz --progress --delete-delay) - 传输完成后再删除多余文件"
+    echo -e "${gl_bufan}3. ${gl_bai}完全同步模式 (-avhz --progress --delete) - 先删多余文件再同步"
+    echo -e "${gl_bufan}4. ${gl_bai}严格模式 (-avhz --progress --delete --checksum) - 校验内容不一致才更新"
+    echo -e "${gl_bufan}5. ${gl_bai}快速模式 (-avh) - 基本同步，不压缩"
+    echo -e "${gl_bufan}6. ${gl_bai}权限友好模式 (-avh --no-perms --no-owner --no-group) - 忽略权限问题"
+    echo -e "${gl_bufan}0. ${gl_bai}返回"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    local mode
+    read -r -e -p "请输入你的选择: " mode
+    case $mode in
+    0) return 1 ;;
+    1) MF_SYNC_OPTIONS="-avhz --progress" ;;
+    2) MF_SYNC_OPTIONS="-avhz --progress --delete-delay" ;;
+    3) MF_SYNC_OPTIONS="-avhz --progress --delete" ;;
+    4) MF_SYNC_OPTIONS="-avhz --progress --delete --checksum" ;;
+    5) MF_SYNC_OPTIONS="-avh" ;;
+    6) MF_SYNC_OPTIONS="-avh --no-perms --no-owner --no-group" ;;
+    *)
+        echo -e "${gl_hong}无效选择${gl_bai}"
+        return 1
+        ;;
+    esac
+    return 0
+}
+
+# 定时任务总览：一处汇总系统 crontab 与 Rsync 同步任务（远程/本地）
+mf_schedule_overview() {
+    echo -e "${gl_zi}>>> 定时任务总览${gl_bai}"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+
+    local cron_content=""
+    if crontab -l >/dev/null 2>&1; then
+        cron_content=$(crontab -l 2>/dev/null)
+    fi
+
+    # 1) Rsync 定时任务（带任务名注释）
+    local rsync_count=0 line task_num task_name source_kind
+    while IFS= read -r line; do
+        [[ -z "$line" ]] && continue
+        if [[ "$line" =~ m\ (remote_rsync_run|local_rsync_run)\ [0-9]+ ]]; then
+            source_kind="${BASH_REMATCH[1]}"
+            task_num=$(echo "$line" | grep -oE '(remote_rsync_run|local_rsync_run) [0-9]+' | awk '{print $2}')
+            task_name=""
+            if [[ "$source_kind" == "remote_rsync_run" ]]; then
+                task_name=$(echo "$cron_content" | grep -E "#.*远程Rsync定时任务:.*任务编号: *${task_num}$" | head -1 | sed -E 's/.*任务名: *([^,，]*).*/\1/')
+            else
+                task_name=$(echo "$cron_content" | grep -E "#.*本地Rsync定时任务:.*任务编号: *${task_num}$" | head -1 | sed -E 's/.*任务名: *([^,，]*).*/\1/')
+            fi
+            # 纯 bash 去除首尾空白（避免 xargs 在大环境下 exec 失败）
+            task_name="${task_name#"${task_name%%[![:space:]]*}"}"
+            task_name="${task_name%"${task_name##*[![:space:]]}"}"
+            [[ -z "$task_name" ]] && task_name="任务 #${task_num}"
+            ((rsync_count++))
+            local label="Rsync远程"
+            [[ "$source_kind" == "local_rsync_run" ]] && label="Rsync本地"
+            echo -e "  ${gl_lv}${rsync_count}.${gl_bai} ${gl_huang}[${label}]${gl_bai} ${task_name}"
+            echo -e "      ${gl_hui}计划: ${line%% #*}   (编号 ${task_num})${gl_bai}"
+        fi
+    done <<<"$cron_content"
+    if [[ $rsync_count -eq 0 ]]; then
+        echo -e "  ${gl_huang}暂无 Rsync 同步定时任务${gl_bai}"
+    fi
+
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+
+    # 2) 其余系统 crontab 条目（排除已展示的 rsync 任务与其注释）
+    echo -e "${gl_zi}其他系统 cron 任务:${gl_bai}"
+    local other_count=0 job_cmd script_name
+    while IFS= read -r line; do
+        [[ -z "$line" ]] && continue
+        [[ "$line" == \#* ]] && continue
+        [[ "$line" =~ m\ (remote_rsync_run|local_rsync_run)\ [0-9]+ ]] && continue
+        ((other_count++))
+        job_cmd=$(printf '%s\n' "$line" | cut -d' ' -f6-)
+        if [[ "$job_cmd" == *.sh* ]]; then
+            script_name="${job_cmd##*/}"
+            script_name="${script_name%% *}"
+            echo -e "  ${gl_lv}${other_count}.${gl_bai} ${gl_huang}[脚本任务]${gl_bai} ${script_name}"
+            echo -e "      ${gl_hui}计划: ${line% "$job_cmd"}   (命令: ${job_cmd})${gl_bai}"
+        else
+            echo -e "  ${gl_lv}${other_count}.${gl_bai} ${gl_huang}[系统cron]${gl_bai} ${gl_hui}${line}${gl_bai}"
+        fi
+    done <<<"$cron_content"
+    if [[ $other_count -eq 0 ]]; then
+        echo -e "  ${gl_huang}暂无其他系统 cron 任务${gl_bai}"
+    fi
+
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    echo -e "${gl_hui}提示: 远程/本地任务的管理请在对应 Rsync 工具中进行，本页只读${gl_bai}"
+    break_end
+}
+
+# 交互式选用 SSH 连接作为连接参数默认值。
+# 选中返回 0，并设置全局 MF_PICK_NAME/IP/USER/PORT/SECRET/AUTH；未选或取消返回 1。
+mf_conn_pick_defaults() {
+    MF_PICK_NAME=""; MF_PICK_IP=""; MF_PICK_USER=""; MF_PICK_PORT=""; MF_PICK_SECRET=""; MF_PICK_AUTH=""
+    mf_ssh_connections_init || return 1
+    [[ -s "$MF_SSH_CONN_FILE" ]] || return 1
+
+    echo ""
+    echo -e "${gl_huang}>>> 使用已保存的 SSH 连接${gl_bai}"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    read -r -e -p "是否从已保存连接填充? (y/${gl_huang}N${gl_bai}): " use_saved
+    [[ "$use_saved" =~ ^[Yy]$ ]] || return 1
+
+    mf_ssh_connections_list_table
+    read -r -e -p "请选择连接序号 (${gl_huang}0${gl_bai} 手动输入): " pick
+    [[ "$pick" == "0" || -z "$pick" ]] && return 1
+
+    local line c_name c_ip c_user c_port secret auth="password"
+    line=$(awk -F'|' -v n="$pick" '$1 != "" { c++; if (c == n) { print; exit } }' "$MF_SSH_CONN_FILE")
+    if [[ -z "$line" ]]; then
+        echo -e "${gl_hong}无效的连接序号${gl_bai}"
+        return 1
+    fi
+    IFS='|' read -r c_name c_ip c_user c_port secret <<<"$line"
+    [[ -n "$c_ip" ]] || return 1
+    if [[ "$secret" == "$MF_SSH_KEY_DIR"* && -f "$secret" ]]; then
+        auth="key"
+    fi
+    MF_PICK_NAME="$c_name"
+    MF_PICK_IP="$c_ip"
+    MF_PICK_USER="$c_user"
+    MF_PICK_PORT="$c_port"
+    MF_PICK_SECRET="$secret"
+    MF_PICK_AUTH="$auth"
+    echo -e "${gl_lv}已选择: ${c_name} (${c_user}@${c_ip}:${c_port})${gl_bai}"
+    return 0
+}
+
+# 按 IP 精确查找 SSH 连接，返回整行
+mf_ssh_conn_get_by_ip() {
+    local ip="$1" file="${2:-$MF_SSH_CONN_FILE}" line
+    [[ -n "$ip" && "$ip" != *"|"* ]] || return 1
+    [[ -f "$file" ]] || return 1
+    line=$(awk -F'|' -v ip="$ip" '$2 == ip { print; exit }' "$file")
+    [[ -n "$line" ]] || return 1
+    printf '%s' "$line"
+}
+
+# 固定 SMB 挂载目标表（label|ip），避免四处写死服务器 IP
+MF_SMB_TARGET_FILE="$HOME/.mobufan_smb_targets"
+mf_smb_targets_init() {
+    [[ -f "$MF_SMB_TARGET_FILE" ]] || : >"$MF_SMB_TARGET_FILE" 2>/dev/null || return 1
+    chmod 600 "$MF_SMB_TARGET_FILE" 2>/dev/null
+    return 0
+}
+mf_smb_target_ip() {
+    local label="$1" fallback="$2" line ip
+    if mf_smb_targets_init && [[ -s "$MF_SMB_TARGET_FILE" ]]; then
+        line=$(awk -F'|' -v k="$label" '$1 == k { print; exit }' "$MF_SMB_TARGET_FILE")
+        ip="${line#*|}"
+        [[ -n "$ip" && "$ip" != "$line" ]] && { printf '%s' "$ip"; return 0; }
+    fi
+    printf '%s' "$fallback"
+}
+mf_smb_targets_edit() {
+    mf_smb_targets_init || return 1
+    echo -e "${gl_huang}>>> SMB 目标表${gl_bai}"
+    echo -e "${gl_hui}格式: 标签|服务器IP  (标签: win11 / pve)${gl_bai}"
+    cat "$MF_SMB_TARGET_FILE"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    nano "$MF_SMB_TARGET_FILE"
+    chmod 600 "$MF_SMB_TARGET_FILE" 2>/dev/null
+    break_end
+}
+
+# 默认备份根目录（ ~/.mobufan_paths 中 BACKUP_ROOT=... ）
+MF_BACKUP_PATHS_FILE="$HOME/.mobufan_paths"
+mf_backup_root() {
+    local root=""
+    if [[ -r "$MF_BACKUP_PATHS_FILE" ]]; then
+        root=$(sed -n 's/^BACKUP_ROOT=//p' "$MF_BACKUP_PATHS_FILE" | head -1)
+        root="${root%\"}"; root="${root#\"}"
+        root="${root%\'}"; root="${root#\'}"
+    fi
+    printf '%s' "${root:-/mnt/backup}"
+}
+mf_backup_root_set() {
+    local current root
+    current=$(mf_backup_root)
+    echo -e "${gl_huang}>>> 设置默认备份根目录${gl_bai}"
+    echo -e "${gl_bai}当前: ${gl_huang}$current${gl_bai}"
+    read -r -e -p "新目录 (回车保持当前, 0 返回): " root
+    [[ "$root" == "0" ]] && { cancel_return "系统设置"; return 0; }
+    root="${root:-$current}"
+    printf 'BACKUP_ROOT=%s\n' "$root" >"$MF_BACKUP_PATHS_FILE" || {
+        echo -e "${gl_hong}保存失败${gl_bai}"; return 1;
+    }
+    chmod 600 "$MF_BACKUP_PATHS_FILE" 2>/dev/null
+    echo -e "${gl_lv}默认备份根目录已设为: $root${gl_bai}"
+    break_end
+}
+
+# 按本机 IP 返回 compose 默认目录（单一来源）
+mf_compose_default_dir() {
+    case $(get_internal_ip | tr -d '[:space:]') in
+    10.10.10.251 | 10.10.10.16) printf '%s' "/vol1/1000/compose" ;;
+    10.10.10.246 | 10.10.10.239 | 10.10.10.238) printf '%s' "/mnt/compose" ;;
+    *) [[ "$1" == "strict" ]] || printf '%s' "/mnt/compose" ;;
+    esac
+}
+
+# 幂等追加一行到 shell 配置文件
+mf_bashrc_append() {
+    local file="$1" marker="$2" content="$3"
+    [[ -n "$file" && -n "$marker" ]] || return 1
+    mkdir -p "$(dirname "$file")" 2>/dev/null
+    touch "$file" 2>/dev/null || return 1
+    grep -Fq -- "$marker" "$file" 2>/dev/null && return 0
+    printf '%s\n' "$content" >>"$file" 2>/dev/null || return 1
+    return 0
+}
+
+# 删除任务后同步修正 crontab 中的任务编号，避免指向错位任务
+mf_cron_resync_after_delete() {
+    local kind="$1" deleted="$2" content num line changed=0 i last
+    [[ "$kind" =~ ^(remote_rsync_run|local_rsync_run)$ && "$deleted" =~ ^[0-9]+$ ]] || return 0
+    content=$(crontab -l 2>/dev/null) || return 0
+    [[ -n "$content" ]] || return 0
+    local -a src=() out=()
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        src+=("$line")
+    done <<<"$content"
+    for ((i = 0; i < ${#src[@]}; i++)); do
+        line="${src[i]}"
+        if [[ "$line" != \#* && "$line" == *"m $kind "* ]]; then
+            num=$(printf '%s\n' "$line" | grep -oE "m ${kind} [0-9]+" | awk '{print $3}' | head -1)
+            if [[ "$num" == "$deleted" ]]; then
+                # 注释行写在任务行之前，删除任务时一并移除
+                if (( ${#out[@]} > 0 )); then
+                    last=$((${#out[@]} - 1))
+                    [[ "${out[last]}" == \#* ]] && unset 'out[last]'
+                fi
+                changed=1
+                continue
+            fi
+            if [[ -n "$num" ]] && (( num > deleted )); then
+                line="${line/m ${kind} ${num}/m ${kind} $((num-1))}"
+                changed=1
+            fi
+        fi
+        out+=("$line")
+    done
+    if [[ $changed -eq 1 ]]; then
+        printf '%s\n' "${out[@]}" | crontab - 2>/dev/null || return 1
+    fi
+    return 0
+}
+
+# root 任务文件的通用读取路径（普通用户复制到家目录）
+mf_task_access_path() {
+    local src="$1" dst
+    if [[ $EUID -eq 0 ]]; then
+        printf '%s' "$src"
+        return 0
+    fi
+    dst="$HOME/.${src##*/}"
+    sudo cp "$src" "$dst" >/dev/null 2>&1 || return 1
+    printf '%s' "$dst"
+}
+
+# 查看任务文件（公共实现）
+mf_task_file_view() {
+    local label="$1" src="$2" path
+    echo ""
+    echo -e "${gl_zi}>>> 查看${label}任务${gl_bai}"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    if [[ ! -f "$src" ]]; then
+        echo -e "${gl_hong}提示：任务文件 $src 不存在！${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        break_end
+        return 1
+    fi
+    path=$(mf_task_access_path "$src") || {
+        echo -e "${gl_hong}提示：读取任务文件失败！${gl_bai}"
+        break_end
+        return 1
+    }
+    echo ""
+    echo -e "${gl_huang}>>> ${label}任务列表${gl_bai}"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    cat "$path"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    break_end
+}
+
+# 编辑任务文件（公共实现）
+mf_task_file_edit() {
+    local label="$1" src="$2" path
+    echo ""
+    echo -e "${gl_zi}>>> 编辑${label}任务${gl_bai}"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    if [[ ! -f "$src" ]]; then
+        echo -e "${gl_hong}提示：任务文件 $src 不存在！${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        break_end
+        return 1
+    fi
+    path=$(mf_task_access_path "$src") || {
+        echo -e "${gl_hong}提示：复制任务文件到本地失败！${gl_bai}"
+        break_end
+        return 1
+    }
+    nano "$path"
+    if [[ $EUID -ne 0 ]]; then
+        if ! sudo cp "$path" "$src" >/dev/null 2>&1; then
+            echo -e "${gl_hong}提示：写回任务文件失败！${gl_bai}"
+            break_end
+            return 1
+        fi
+        echo -e "${gl_lv}已将修改同步至 root 的任务文件${gl_bai}"
+    else
+        echo -e "${gl_lv}已完成编辑${gl_bai}"
+    fi
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    break_end
+}
+
+# 远程/本地任务详情共用的同步选项解析
+mf_sync_options_explain() {
+    local options="$1"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    echo -e "  ${gl_bai}同步选项解析:${gl_bai}"
+    [[ "$options" == *"-a"* ]] && echo -e "  ${gl_bai}  - archive: 归档模式，保留所有文件属性${gl_bai}"
+    [[ "$options" == *"-v"* ]] && echo -e "  ${gl_bai}  - verbose: 详细输出模式${gl_bai}"
+    [[ "$options" == *"-h"* ]] && echo -e "  ${gl_bai}  - human-readable: 人类可读的文件大小${gl_bai}"
+    [[ "$options" == *"-z"* ]] && echo -e "  ${gl_bai}  - compress: 传输时压缩数据${gl_bai}"
+    [[ "$options" == *"--progress"* ]] && echo -e "  ${gl_bai}  - progress: 显示传输进度${gl_bai}"
+    [[ "$options" == *"--delete-delay"* ]] && echo -e "  ${gl_bai}  - delete-delay: 延迟删除文件，传输完成后删除${gl_bai}"
+    [[ "$options" == *"--delete"* && "$options" != *"--delete-delay"* ]] && echo -e "  ${gl_bai}  - delete: 先删除目标目录中多余的文件再同步${gl_bai}"
+    [[ "$options" == *"--checksum"* ]] && echo -e "  ${gl_bai}  - checksum: 基于校验和而非大小和时间决定是否跳过${gl_bai}"
+    [[ "$options" == *"--no-perms"* ]] && echo -e "  ${gl_bai}  - no-perms: 不保留权限${gl_bai}"
+    [[ "$options" == *"--no-owner"* ]] && echo -e "  ${gl_bai}  - no-owner: 不保留所有者${gl_bai}"
+    [[ "$options" == *"--no-group"* ]] && echo -e "  ${gl_bai}  - no-group: 不保留组${gl_bai}"
+    if [[ "$options" == *"--bwlimit"* ]]; then
+        local bwlimit
+        bwlimit=$(printf '%s\n' "$options" | grep -o -- "--bwlimit=[0-9]*" | cut -d= -f2 | head -1)
+        echo -e "  ${gl_bai}  - bwlimit: 限速 ${bwlimit}KB/s${gl_bai}"
+    fi
+    if [[ "$options" == *"--exclude"* ]]; then
+        local excludes exclude pattern
+        excludes=$(printf '%s\n' "$options" | grep -o -- "--exclude='[^']*'" || printf '%s\n' "$options" | grep -o -- '--exclude=[^[:space:]]*')
+        echo -e "  ${gl_bai}  - exclude: 排除以下文件:${gl_bai}"
+        for exclude in $excludes; do
+            pattern=$(printf '%s' "$exclude" | sed "s/--exclude='//" | sed "s/'$//" | sed "s/--exclude=//")
+            echo -e "    ${gl_bai}    * $pattern${gl_bai}"
+        done
+    fi
 }
 
 # 显示连接列表
@@ -19111,24 +19491,8 @@ remote_add_task() {
     esac
     fi
 
-    echo ""
-    echo -e "${gl_huang}>>> 请选择同步模式${gl_bai}"
-    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-    echo -e "${gl_bufan}1. ${gl_bai}标准模式 (-avz)"
-    echo -e "${gl_bufan}2. ${gl_bai}删除目标文件 (-avz --progress --delete-delay)"
-    echo -e "${gl_bufan}0. ${gl_bai}返回"
-    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-    read -r -e -p "请输入你的选择: " mode
-    if [[ "$mode" == "0" ]]; then return; fi
-    case $mode in
-    1) options="-avz" ;;
-    2) options="-avz --progress --delete-delay" ;;
-    *)
-        echo "无效选择，使用默认 -avz"
-        exit_animation
-        options="-avz"
-        ;;
-    esac
+    mf_pick_sync_mode || return
+    options="$MF_SYNC_OPTIONS"
 
     local ref_field=""
     [[ -n "$ssh_ref" ]] && ref_field="@conn:$ssh_ref"
@@ -19178,6 +19542,7 @@ remote_delete_task() {
     fi
 
     sed -i "${num}d" "$CONFIG_FILE"
+    mf_cron_resync_after_delete remote_rsync_run "$num"
     echo -e "${gl_lv}任务已删除!${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     break_end
@@ -19608,6 +19973,7 @@ remote_show_task_details() {
             echo -e "  ${gl_bai}远程目录: ${gl_lv}$remote_path${gl_bai}"
             echo -e "  ${gl_bai}SSH 端口: ${gl_bai}$port"
             echo -e "  ${gl_bai}同步选项: ${gl_zi}$options${gl_bai}"
+            mf_sync_options_explain "$options"
             echo -e "  ${gl_bai}认证方式: ${gl_huang}$auth_method${gl_bai}"
 
             if [[ "$auth_method" == "password" ]]; then
@@ -19669,6 +20035,7 @@ remote_show_task_details() {
         echo -e "  ${gl_bai}远程目录: ${gl_lv}$remote_path${gl_bai}"
         echo -e "  ${gl_bai}SSH 端口: ${gl_bai}$port"
         echo -e "  ${gl_bai}同步选项: ${gl_zi}$options${gl_bai}"
+        mf_sync_options_explain "$options"
         echo -e "  ${gl_bai}认证方式: ${gl_huang}$auth_method${gl_bai}"
 
         if [[ "$auth_method" == "password" ]]; then
@@ -19902,83 +20269,11 @@ remote_run_all_tasks_push() {
 }
 
 remote-rsync-task-list() {
-    local src="/root/.remote_rsync_tasks"
-    local dst="$HOME/.remote_rsync_tasks"
-
-    echo ""
-    echo -e "${gl_zi}>>> 查看远程同步任务${gl_bai}"
-    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-
-    if [[ ! -f "$src" ]]; then
-        echo -e "${gl_hong}提示：任务文件 $src 不存在！${gl_bai}"
-        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        break_end
-        return 1
-    fi
-
-    # root 直接使用源文件，跳过复制
-    if [[ $EUID -ne 0 ]]; then
-        if ! sudo cp "$src" "$dst"; then
-            echo -e "${gl_hong}提示：sudo 复制任务文件失败！${gl_bai}"
-            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            break_end
-            return 1
-        fi
-    else
-        dst="$src"
-    fi
-
-    echo ""
-    echo -e "${gl_huang}>>> 远程同步任务列表${gl_bai}"
-    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-    cat "$dst"
-    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-    break_end
+    mf_task_file_view "远程同步" "/root/.remote_rsync_tasks"
 }
 
 remote-rsync-task-edit() {
-    local src="/root/.remote_rsync_tasks"
-    local dst="$HOME/.remote_rsync_tasks"
-
-    echo ""
-    echo -e "${gl_zi}>>> 编辑远程同步任务${gl_bai}"
-    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-
-    if [[ ! -f "$src" ]]; then
-        echo -e "${gl_hong}提示：任务文件 $src 不存在！${gl_bai}"
-        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        break_end
-        return 1
-    fi
-
-    # root 直接使用源文件，跳过复制
-    if [[ $EUID -ne 0 ]]; then
-        if ! sudo cp "$src" "$dst"; then
-            echo -e "${gl_hong}提示：sudo 复制任务文件到本地失败！${gl_bai}"
-            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            break_end
-            return 1
-        fi
-    else
-        dst="$src"
-    fi
-
-    nano "$dst"
-
-    # 普通用户才需要写回；root 直接修改原文件无需同步
-    if [[ $EUID -ne 0 ]]; then
-        if ! sudo cp "$dst" "$src"; then
-            echo -e "${gl_hong}提示：sudo 写回源文件失败！${gl_bai}"
-            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            break_end
-            return 1
-        fi
-        echo -e "${gl_lv}已将修改同步至 root 的任务文件${gl_bai}"
-    else
-        echo -e "${gl_lv}已完成编辑${gl_bai}"
-    fi
-    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-    break_end
+    mf_task_file_edit "远程同步" "/root/.remote_rsync_tasks"
 }
 
 # 任务管理主菜单
@@ -20001,7 +20296,7 @@ remote_rsync_manager() {
         echo "远程目录之间同步，支持增量同步，高效稳定。"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         mf_ssh_connections_list_table
-        echo -e "${gl_huang}输入 ${gl_bufan}9 ${gl_huang}可以修改SSH连接信息${gl_bai}"
+        echo -e "${gl_huang}  输入 ${gl_bufan}9 ${gl_huang}可以修改SSH连接信息${gl_bai}"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_bufan}1.  ${gl_bai}创建新任务            ${gl_bufan}2.  ${gl_bai}查看任务详情"
         echo -e "${gl_bufan}3.  ${gl_bai}执行本地同步到远端    ${gl_bufan}4.  ${gl_bai}执行远端同步到本地"
@@ -20086,29 +20381,10 @@ fix_nano_config() {
     sed -i '/^export LC_ALL=.*/d' ~/.bashrc 2>/dev/null
     sed -i '/^# Nano.*/d' ~/.bashrc 2>/dev/null
 
-    {
-        echo -e ""
-        echo -e "# Nano 中文环境设置（由 fix_nano_config 添加）"
-        echo 'export LANG=zh_CN.UTF-8'
-        echo 'export LANGUAGE=zh_CN:zh'
-        echo 'export LC_ALL=zh_CN.UTF-8'
-    } >> ~/.profile
-
-    {
-        echo -e ""
-        echo -e "# Nano 中文环境设置（由 fix_nano_config 添加）"
-        echo 'export LANG=zh_CN.UTF-8'
-        echo 'export LANGUAGE=zh_CN:zh'
-        echo 'export LC_ALL=zh_CN.UTF-8'
-    } >> ~/.bash_profile
-
-    {
-        echo -e ""
-        echo -e "# Nano 中文环境设置（由 fix_nano_config 添加）"
-        echo 'export LANG=zh_CN.UTF-8'
-        echo 'export LANGUAGE=zh_CN:zh'
-        echo 'export LC_ALL=zh_CN.UTF-8'
-    } >> ~/.bashrc
+    local locale_block=$'\n# Nano 中文环境设置（由 fix_nano_config 添加）\nexport LANG=zh_CN.UTF-8\nexport LANGUAGE=zh_CN:zh\nexport LC_ALL=zh_CN.UTF-8'
+    mf_bashrc_append ~/.profile "# Nano 中文环境设置" "$locale_block"
+    mf_bashrc_append ~/.bash_profile "# Nano 中文环境设置" "$locale_block"
+    mf_bashrc_append ~/.bashrc "# Nano 中文环境设置" "$locale_block"
 
     if ! grep -q "\. ~/.bashrc" ~/.profile 2>/dev/null && ! grep -q "source ~/.bashrc" ~/.profile 2>/dev/null; then
         {
@@ -20250,16 +20526,7 @@ EOF
     sed -i '/^# 中文环境测试命令/d' ~/.bashrc 2>/dev/null
     sed -i '/^alias nano-zh=/d' ~/.bashrc 2>/dev/null
 
-    cat >>~/.bashrc <<'EOF'
-
-# Nano 别名（由 fix_nano_config 添加）
-alias nano='nano -i'  # 默认关闭自动缩进
-alias nanopaste='nano -i -w'  # 适合粘贴的模式
-alias nanoraw='nano -I'  # 忽略所有配置文件
-
-# 中文环境测试命令
-alias nano-zh='LANG=zh_CN.UTF-8 LANGUAGE=zh_CN:zh LC_ALL=zh_CN.UTF-8 nano'
-EOF
+    mf_bashrc_append ~/.bashrc "# Nano 别名（由 fix_nano_config 添加）" $'\n# Nano 别名（由 fix_nano_config 添加）\nalias nano=\'nano -i\'  # 默认关闭自动缩进\nalias nanopaste=\'nano -i -w\'  # 适合粘贴的模式\nalias nanoraw=\'nano -I\'  # 忽略所有配置文件\n\n# 中文环境测试命令\nalias nano-zh=\'LANG=zh_CN.UTF-8 LANGUAGE=zh_CN:zh LC_ALL=zh_CN.UTF-8 nano\''
 
     echo -e "${gl_lv}✓ Nano 别名已添加到 ~/.bashrc${gl_bai}"
     echo -e "${gl_lv}✓ 中文测试命令已添加：nano-zh${gl_bai}"
@@ -21250,10 +21517,16 @@ docker_ssh_migration() {
             return
         }
 
-        read -r -e -p "目标服务器IP: " TARGET_IP
-        read -r -e -p "目标服务器SSH用户名: " TARGET_USER
-        read -r -e -p "目标服务器SSH端口 [默认22]: " TARGET_PORT
-        local TARGET_PORT=${TARGET_PORT:-22}
+        if mf_conn_pick_defaults; then
+            TARGET_IP="$MF_PICK_IP"
+            TARGET_USER="${MF_PICK_USER:-root}"
+            TARGET_PORT="${MF_PICK_PORT:-22}"
+        else
+            read -r -e -p "目标服务器IP: " TARGET_IP
+            read -r -e -p "目标服务器SSH用户名: " TARGET_USER
+            read -r -e -p "目标服务器SSH端口 [默认22]: " TARGET_PORT
+            TARGET_PORT=${TARGET_PORT:-22}
+        fi
 
         local LATEST_TAR="$BACKUP_DIR"
 
@@ -25590,8 +25863,17 @@ backup_app_data() {
         read -r -e -p "$(echo -e "${gl_bai}要传送备份数据到远程服务器吗？ (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" choice
         case "$choice" in
         [Yy])
-            read -r -e -p "请输入远端服务器IP:  " remote_ip
-            read -r -e -p "目标服务器SSH端口 [默认22]: " TARGET_PORT
+            local remote_user="root" mf_conn_chosen=0
+            if mf_conn_pick_defaults; then
+                remote_ip="$MF_PICK_IP"
+                TARGET_PORT="${MF_PICK_PORT:-22}"
+                remote_user="${MF_PICK_USER:-root}"
+                mf_conn_chosen=1
+            fi
+            if [[ $mf_conn_chosen -eq 0 ]]; then
+                read -r -e -p "请输入远端服务器IP:  " remote_ip
+                read -r -e -p "目标服务器SSH端口 [默认22]: " TARGET_PORT
+            fi
             local TARGET_PORT=${TARGET_PORT:-22}
             if [ -z "$remote_ip" ]; then
                 echo "错误: 请输入远端服务器IP。"
@@ -25602,7 +25884,7 @@ backup_app_data() {
             if [ -n "$latest_tar" ]; then
                 ssh-keygen -f "/root/.ssh/known_hosts" -R "$remote_ip"
                 sleep_fractional 2
-                scp -P "$TARGET_PORT" -o StrictHostKeyChecking=no "$latest_tar" "root@$remote_ip:/"
+                scp -P "$TARGET_PORT" -o StrictHostKeyChecking=no "$latest_tar" "${remote_user}@$remote_ip:/"
                 echo "文件已传送至远程服务器/根目录。"
             else
                 echo "未找到要传送的文件。"
@@ -26494,8 +26776,17 @@ linux_ldnmp() {
                 read -r -e -p "$(echo -e "${gl_bai}要传送备份数据到远程服务器吗？ (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" choice
                 case "$choice" in
                 [Yy])
-                    read -r -e -p "请输入远端服务器IP:  " remote_ip
-                    read -r -e -p "目标服务器SSH端口 [默认22]: " TARGET_PORT
+                    local remote_user="root" mf_conn_chosen=0
+                    if mf_conn_pick_defaults; then
+                        remote_ip="$MF_PICK_IP"
+                        TARGET_PORT="${MF_PICK_PORT:-22}"
+                        remote_user="${MF_PICK_USER:-root}"
+                        mf_conn_chosen=1
+                    fi
+                    if [[ $mf_conn_chosen -eq 0 ]]; then
+                        read -r -e -p "请输入远端服务器IP:  " remote_ip
+                        read -r -e -p "目标服务器SSH端口 [默认22]: " TARGET_PORT
+                    fi
                     local TARGET_PORT=${TARGET_PORT:-22}
                     if [ -z "$remote_ip" ]; then
                         echo "错误: 请输入远端服务器IP。"
@@ -26507,7 +26798,7 @@ linux_ldnmp() {
                     if [ -n "$latest_tar" ]; then
                         ssh-keygen -f "/root/.ssh/known_hosts" -R "$remote_ip"
                         sleep_fractional 2
-                        scp -P "$TARGET_PORT" -o StrictHostKeyChecking=no "$latest_tar" "root@$remote_ip:/home/"
+                        scp -P "$TARGET_PORT" -o StrictHostKeyChecking=no "$latest_tar" "${remote_user}@$remote_ip:/home/"
                         echo "文件已传送至远程服务器home目录。"
                     else
                         echo "未找到要传送的文件。"
@@ -26524,8 +26815,22 @@ linux_ldnmp() {
 
         33)
             clear
-            read -r -e -p "输入远程服务器IP: " useip
-            read -r -e -p "输入远程服务器密码: " usepasswd
+            useip=""
+            usepasswd=""
+            if mf_conn_pick_defaults; then
+                useip="$MF_PICK_IP"
+                [[ "$MF_PICK_AUTH" == "password" ]] && usepasswd="$MF_PICK_SECRET"
+            fi
+            [[ -z "$useip" ]] && read -r -e -p "输入远程服务器IP: " useip
+            [ "$useip" = "0" ] && { cancel_return "LDNMP 运维工具"; return 1; }
+            if [[ -z "$useip" ]]; then
+                echo -e "${gl_hong}错误: 远程服务器IP不能为空${gl_bai}"
+                return 1
+            fi
+            if [[ -z "$usepasswd" ]]; then
+                read -r -e -p "输入远程服务器密码: " usepasswd
+                [ "$usepasswd" = "0" ] && { cancel_return "LDNMP 运维工具"; return 1; }
+            fi
 
             cd ~ || return
             wget -O "${useip}_beifen.sh" "${gh_proxy}raw.githubusercontent.com/kejilion/sh/main/beifen.sh" >/dev/null 2>&1
@@ -27509,9 +27814,25 @@ add_cifs_mount() {
     [[ "$SHARE" == "0" ]] && return
     read -r -e -p "$(echo -e "${gl_bai}创建本地挂载点   (如:${gl_huang}/mnt/smb_fnos${gl_bai})(${gl_huang}0 ${gl_bai}返回): ")" MOUNT
     [[ "$MOUNT" == "0" ]] && return
-    read -r -e -p "$(echo -e "${gl_bai}SMB 用户名   (如:${gl_huang}admin${gl_bai})(${gl_huang}0 ${gl_bai}返回): ")" USER
-    [[ "$USER" == "0" ]] && return
-    read -r -s -p "$(echo -e "${gl_bai}SMB 密码     (屏幕不回显)(${gl_huang}0 ${gl_bai}返回): ")" PASS
+    local mf_conn_chosen=0
+    if mf_conn_pick_defaults; then
+        USER="$MF_PICK_USER"
+        mf_conn_chosen=1
+    fi
+
+    if [[ $mf_conn_chosen -eq 0 ]]; then
+        read -r -e -p "$(echo -e "${gl_bai}SMB 用户名   (如:${gl_huang}admin${gl_bai})(${gl_huang}0 ${gl_bai}返回): ")" USER
+        [[ "$USER" == "0" ]] && return
+    fi
+
+    if [[ $mf_conn_chosen -eq 1 && "$MF_PICK_AUTH" == "password" && -n "$MF_PICK_SECRET" ]]; then
+        PASS="$MF_PICK_SECRET"
+    else
+        if [[ $mf_conn_chosen -eq 1 && "$MF_PICK_AUTH" == "key" ]]; then
+            echo -e "${gl_huang}该连接使用密钥认证，SMB 需密码，请手动输入密码${gl_bai}"
+        fi
+        read -r -s -p "$(echo -e "${gl_bai}SMB 密码     (屏幕不回显)(${gl_huang}0 ${gl_bai}返回): ")" PASS
+    fi
 
     echo ""
     [[ "$PASS" == "0" ]] && return
@@ -27964,7 +28285,16 @@ connect_and_select_share() {
     echo -e ""
     echo -e "${gl_huang}>>> 输入服务器信息${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-    while true; do
+    local mf_conn_chosen=0 mf_conn_user="" mf_conn_pass="" mf_conn_auth="password"
+    if mf_conn_pick_defaults; then
+        server_ip="$MF_PICK_IP"
+        mf_conn_user="$MF_PICK_USER"
+        mf_conn_pass="$MF_PICK_SECRET"
+        mf_conn_auth="$MF_PICK_AUTH"
+        mf_conn_chosen=1
+    fi
+
+    while [[ $mf_conn_chosen -eq 0 ]]; do
         read -r -p "$(echo -e "${gl_bai}请输入 Samba 服务器 IP 地址 (${gl_huang}0 ${gl_bai}返回) : ")" server_ip
         server_ip=$(echo "$server_ip" | xargs)
 
@@ -28012,37 +28342,45 @@ connect_and_select_share() {
     echo -e ""
     echo -e "${gl_huang}>>> 输入认证信息${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-    read -r -p "$(echo -e "${gl_bai}请输入 Samba 用户名 (${gl_huang}0 ${gl_bai}返回) : ")" samba_user
-    samba_user=$(echo "$samba_user" | xargs)
-
-    if [ "$samba_user" = "0" ]; then
-        return 0
-    fi
-
-    if [[ -z "$samba_user" ]]; then
-        read -r -p "$(echo -e "${gl_huang}是否使用匿名访问? (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" use_guest
-        if [[ $use_guest =~ ^[Yy]$ ]]; then
-            samba_user=""
-            samba_pass=""
-            log_ok "将使用匿名访问"
-        else
-            log_info "操作已取消"
-            return 1
-        fi
+    if [[ $mf_conn_chosen -eq 1 && "$mf_conn_auth" == "password" && -n "$mf_conn_pass" ]]; then
+        samba_user="$mf_conn_user"
+        samba_pass="$mf_conn_pass"
     else
-        read -r -p "$(echo -e "${gl_bai}请输入 Samba 密  码 (${gl_huang}0 ${gl_bai}返回) : ")" samba_pass
-        echo
+        if [[ $mf_conn_chosen -eq 1 ]]; then
+            echo -e "${gl_huang}连接未提供可用密码，请手动输入 Samba 认证信息${gl_bai}"
+        fi
+        read -r -p "$(echo -e "${gl_bai}请输入 Samba 用户名 (${gl_huang}0 ${gl_bai}返回) : ")" samba_user
+        samba_user=$(echo "$samba_user" | xargs)
 
-        if [ "$samba_pass" = "0" ]; then
+        if [ "$samba_user" = "0" ]; then
             return 0
         fi
 
-        if [[ -z "$samba_pass" ]]; then
-            read -r -p "$(echo -e "${gl_huang}密码为空，是否继续? (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" empty_pass
-            [[ ! $empty_pass =~ ^[Yy]$ ]] && {
+        if [[ -z "$samba_user" ]]; then
+            read -r -p "$(echo -e "${gl_huang}是否使用匿名访问? (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" use_guest
+            if [[ $use_guest =~ ^[Yy]$ ]]; then
+                samba_user=""
+                samba_pass=""
+                log_ok "将使用匿名访问"
+            else
                 log_info "操作已取消"
                 return 1
-            }
+            fi
+        else
+            read -r -p "$(echo -e "${gl_bai}请输入 Samba 密  码 (${gl_huang}0 ${gl_bai}返回) : ")" samba_pass
+            echo
+
+            if [ "$samba_pass" = "0" ]; then
+                return 0
+            fi
+
+            if [[ -z "$samba_pass" ]]; then
+                read -r -p "$(echo -e "${gl_huang}密码为空，是否继续? (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" empty_pass
+                [[ ! $empty_pass =~ ^[Yy]$ ]] && {
+                    log_info "操作已取消"
+                    return 1
+                }
+            fi
         fi
     fi
 
@@ -28183,6 +28521,16 @@ mount_cifs_share() {
         echo -e ""
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}>>> 输入认证信息${gl_bai}"
+
+        if [[ "${MF_SAMBASHARE_CONN_CHOSEN:-0}" -eq 1 && "$MF_SAMBASHARE_CONN_AUTH" == "password" && -n "$MF_SAMBASHARE_CONN_PASS" ]]; then
+            samba_user="$MF_SAMBASHARE_CONN_USER"
+            samba_pass="$MF_SAMBASHARE_CONN_PASS"
+            return 0
+        fi
+
+        if [[ "${MF_SAMBASHARE_CONN_CHOSEN:-0}" -eq 1 ]]; then
+            echo -e "${gl_huang}连接未提供可用密码，请手动输入 Samba 认证信息${gl_bai}"
+        fi
 
         read -r -p "$(echo -e "${gl_bai}请输入 Samba 用户名 (${gl_huang}0 ${gl_bai}返回) : ")" samba_user
         samba_user=$(echo "$samba_user" | xargs) # 去除首尾空格
@@ -28377,7 +28725,19 @@ mount_cifs_share() {
     echo -e ""
     echo -e "${gl_huang}>>> 输入服务器信息${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-    while true; do
+    MF_SAMBASHARE_CONN_CHOSEN=0
+    MF_SAMBASHARE_CONN_USER=""
+    MF_SAMBASHARE_CONN_PASS=""
+    MF_SAMBASHARE_CONN_AUTH="password"
+    if mf_conn_pick_defaults; then
+        server_ip="$MF_PICK_IP"
+        MF_SAMBASHARE_CONN_USER="$MF_PICK_USER"
+        MF_SAMBASHARE_CONN_PASS="$MF_PICK_SECRET"
+        MF_SAMBASHARE_CONN_AUTH="$MF_PICK_AUTH"
+        MF_SAMBASHARE_CONN_CHOSEN=1
+    fi
+
+    while [[ $MF_SAMBASHARE_CONN_CHOSEN -eq 0 ]]; do
         read -r -e -p "$(echo -e "${gl_bai}请输入 Samba 服务器 IP 地址 (${gl_huang}0 ${gl_bai}返回) : ")" server_ip
         server_ip=$(echo "$server_ip" | xargs) # 去除首尾空格
 
@@ -29276,10 +29636,12 @@ local_mount_win11d_menu() {
     echo -e ""
     echo -e "${gl_zi}>>> 挂载Win11-D${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    local smb_host
+    smb_host=$(mf_smb_target_ip win11 10.10.10.248)
     umount /vol2/1000/mydisk/win11-D 2>/dev/null || true
     mkdir -pm 777 /vol2/1000/mydisk/Win11-D
-    smb_cifs_cred_file "10.10.10.248"
-    mount -t cifs //10.10.10.248/D /vol2/1000/mydisk/Win11-D -o "credentials=$SMB_CRED_FILE,rw,file_mode=0777,dir_mode=0777,uid=$(id -u),gid=$(id -g),noperm"
+    smb_cifs_cred_file "$smb_host"
+    mount -t cifs //$smb_host/D /vol2/1000/mydisk/Win11-D -o "credentials=$SMB_CRED_FILE,rw,file_mode=0777,dir_mode=0777,uid=$(id -u),gid=$(id -g),noperm"
     rm -f "$SMB_CRED_FILE"
     trap - INT TERM
     ls /vol2/1000/mydisk/Win11-D
@@ -29304,10 +29666,12 @@ local_mount_win11r_menu() {
     echo -e ""
     echo -e "${gl_zi}>>> 挂载Win11-R${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    local smb_host
+    smb_host=$(mf_smb_target_ip win11 10.10.10.248)
     umount /vol2/1000/mydisk/win11-R 2>/dev/null || true
     mkdir -pm 777 /vol2/1000/mydisk/Win11-R
-    smb_cifs_cred_file "10.10.10.248"
-    mount -t cifs //10.10.10.248/R /vol2/1000/mydisk/Win11-R -o "credentials=$SMB_CRED_FILE,rw,file_mode=0777,dir_mode=0777,uid=$(id -u),gid=$(id -g),noperm"
+    smb_cifs_cred_file "$smb_host"
+    mount -t cifs //$smb_host/R /vol2/1000/mydisk/Win11-R -o "credentials=$SMB_CRED_FILE,rw,file_mode=0777,dir_mode=0777,uid=$(id -u),gid=$(id -g),noperm"
     rm -f "$SMB_CRED_FILE"
     trap - INT TERM
     ls /vol2/1000/mydisk/Win11-R
@@ -29527,10 +29891,12 @@ samba_mount_pve() {
     echo -e ""
     echo -e "${gl_zi}>>> 挂载SMB_PVE${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    local smb_host
+    smb_host=$(mf_smb_target_ip pve 10.10.10.254)
     umount /vol2/1000/mydisk/SMB_PVE 2>/dev/null || true
     mkdir -pm 777 /vol2/1000/mydisk/SMB_PVE
-    smb_cifs_cred_file "10.10.10.254"
-    mount -t cifs //10.10.10.254/PVE-VZ /vol2/1000/mydisk/SMB_PVE -o "credentials=$SMB_CRED_FILE,rw,file_mode=0777,dir_mode=0777,uid=$(id -u),gid=$(id -g),noperm"
+    smb_cifs_cred_file "$smb_host"
+    mount -t cifs //$smb_host/PVE-VZ /vol2/1000/mydisk/SMB_PVE -o "credentials=$SMB_CRED_FILE,rw,file_mode=0777,dir_mode=0777,uid=$(id -u),gid=$(id -g),noperm"
     rm -f "$SMB_CRED_FILE"
     trap - INT TERM
     ls /vol2/1000/mydisk/SMB_PVE
@@ -29555,10 +29921,12 @@ samba_mount_win11_r() {
     echo -e ""
     echo -e "${gl_zi}>>> 挂载Win11-R${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    local smb_host
+    smb_host=$(mf_smb_target_ip win11 10.10.10.248)
     umount /vol2/1000/mydisk/win11-R 2>/dev/null || true
     mkdir -pm 777 /vol2/1000/mydisk/Win11-R
-    smb_cifs_cred_file "10.10.10.248"
-    mount -t cifs //10.10.10.248/R /vol2/1000/mydisk/Win11-R -o "credentials=$SMB_CRED_FILE,rw,file_mode=0777,dir_mode=0777,uid=$(id -u),gid=$(id -g),noperm"
+    smb_cifs_cred_file "$smb_host"
+    mount -t cifs //$smb_host/R /vol2/1000/mydisk/Win11-R -o "credentials=$SMB_CRED_FILE,rw,file_mode=0777,dir_mode=0777,uid=$(id -u),gid=$(id -g),noperm"
     rm -f "$SMB_CRED_FILE"
     trap - INT TERM
     ls /vol2/1000/mydisk/Win11-R
@@ -29631,6 +29999,7 @@ linux_cifs_mgr_menu() {
         echo -e "${gl_bufan}25. ${gl_bai}查看CIFS日志       ${gl_bufan}26. ${gl_bai}查看CIFS所有挂载"
         echo -e "${gl_bufan}27. ${gl_bai}卸载CIFS挂载       ${gl_bufan}28. ${gl_bai}列出CIFS所有服务"
         echo -e "${gl_bufan}29. ${gl_bai}清理CIFS无效服务   ${gl_zi}30. ${gl_bai}强制清理所有"
+        echo -e "${gl_bufan}31. ${gl_bai}管理SMB目标表 (固定挂载IP)"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回主菜单         ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -29664,6 +30033,7 @@ linux_cifs_mgr_menu() {
         28) samba_list_all_cifs_services ;;     # 列出所有CIFS服务
         29) cleanup_services ;;                 # 清理无效CIFS服务
         30) force_clean_all ;;                  # 强制清理所有 CIFS 相关
+        31) mf_smb_targets_edit ;;              # 管理SMB目标表
         0) cancel_return "系统工具"; break ;;
         00 | 000 | 0000) exit_script ;;
         *) handle_invalid_input ;;
@@ -31198,8 +31568,9 @@ menu_linux_ipv4() {
 # 查看本地SSH密钥自动分发
 scan_key_done() {
     local net="${1:-10.10.10}"  # 不传参则默认扫描 10.10.10.0/24
-    local output_file
+    local output_file found_file
     output_file=$(mktemp) # 创建一个临时文件来存放结果
+    found_file=$(mktemp)  # 仅保存发现的 IP，供回写连接表
 
     echo -e "正在扫描 ${gl_huang}${net}.0/24 ${gl_bai}网段 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
     echo -e ""
@@ -31214,6 +31585,7 @@ scan_key_done() {
                     echo -e "测试命令：${gl_lv}ssh root@$ip${gl_bai}"
                 } >> "$output_file"
                 echo >>"$output_file" # 添加空行
+                printf '%s\n' "$ip" >> "$found_file"
             fi
         ) &
     done
@@ -31225,7 +31597,26 @@ scan_key_done() {
         echo "未发现已分发密钥的主机。"
     fi
 
-    rm -f "$output_file"
+    # 扫描结果一键回写 SSH 连接表（复用 mf_ssh_connections_init 的 600 权限）
+    if [[ -s "$found_file" ]]; then
+        read -r -e -p "是否将发现的主机保存到 SSH 连接表? (y/${gl_huang}N${gl_bai}): " save_found
+        if [[ "$save_found" =~ ^[Yy]$ ]] && mf_ssh_connections_init; then
+            local key_path found_ip saved=0
+            read -r -e -p "密钥路径 [默认 ~/.ssh/sshkey]: " key_path
+            key_path="${key_path:-$HOME/.ssh/sshkey}"
+            while IFS= read -r found_ip; do
+                [[ -z "$found_ip" ]] && continue
+                if mf_ssh_conn_get_by_ip "$found_ip" >/dev/null 2>&1; then
+                    continue
+                fi
+                printf '%s|%s|root|22|%s\n' "host-${found_ip//./_}" "$found_ip" "$key_path" >>"$MF_SSH_CONN_FILE"
+                ((saved++))
+            done <"$found_file"
+            echo -e "${gl_lv}已保存 ${saved} 个主机到 SSH 连接表${gl_bai}"
+        fi
+    fi
+
+    rm -f "$output_file" "$found_file"
 }
 
 get_root_login_status() {
@@ -31912,8 +32303,13 @@ linux_interactive_ping() {
             name="Google"
             ;;
         4)
+            custom_target=""
+            if mf_conn_pick_defaults; then
+                custom_target="$MF_PICK_IP"
+                name="${MF_PICK_NAME}(${MF_PICK_IP})"
+            fi
             while true; do
-                read -r -e -p "$(echo -e "${gl_bai}请输入要ping的网址或IP地址 (${gl_huang}0${gl_bai}返回): ${gl_bai}")" custom_target
+                [[ -z "$custom_target" ]] && read -r -e -p "$(echo -e "${gl_bai}请输入要ping的网址或IP地址 (${gl_huang}0${gl_bai}返回): ${gl_bai}")" custom_target
 
                 case "$custom_target" in
                 0) cancel_return; continue 2 ;;
@@ -32083,30 +32479,8 @@ local_add_task() {
     source_path="${source_path%/}/"
     target_path="${target_path%/}/"
 
-    echo ""
-    echo -e "${gl_huang}>>> 请选择同步模式"
-    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-    echo -e "${gl_bufan}1. ${gl_bai}标准模式 (-avhz --progress) - 增量同步，保留文件属性"
-    echo -e "${gl_bufan}2. ${gl_bai}延后删除模式 (-avhz --progress --delete-delay) - 全部传输完成后再删除多余文件"
-    echo -e "${gl_bufan}3. ${gl_bai}完全同步模式 (-avhz --progress --delete) - 先删除目标多余文件再同步"
-    echo -e "${gl_bufan}4. ${gl_bai}严格模式 (-avhz --progress --delete --checksum) - 校验文件内容，内容不一致才更新"
-    echo -e "${gl_bufan}5. ${gl_bai}快速模式 (-avh) - 基本同步，不压缩"
-    echo -e "${gl_bufan}6. ${gl_bai}权限友好模式 (-avh --no-perms --no-owner --no-group) - 忽略权限问题"
-    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-    read -r -e -p "请输入你的选择: " mode
-
-    case $mode in
-    1) options="-avhz --progress" ;;
-    2) options="-avhz --progress --delete-delay" ;;
-    3) options="-avhz --progress --delete" ;;
-    4) options="-avhz --progress --delete --checksum" ;;
-    5) options="-avh" ;;
-    6) options="-avh --no-perms --no-owner --no-group" ;;
-    *)
-        echo -e "${gl_hong}无效选择${gl_bai}"
-        return 1
-        ;;
-    esac
+    mf_pick_sync_mode || return 1
+    options="$MF_SYNC_OPTIONS"
 
     echo ""
     echo -e "${gl_huang}>>> 高级选项"
@@ -32214,6 +32588,7 @@ local_delete_task() {
         temp_file=$(mktemp)
         sed "${num}d" "$LOCAL_SYNC_CONFIG" >"$temp_file"
         if mv "$temp_file" "$LOCAL_SYNC_CONFIG" 2>/dev/null; then
+            mf_cron_resync_after_delete local_rsync_run "$num"
             echo -e "${gl_lv}✓ 任务已删除!${gl_bai}"
         else
             echo -e "${gl_hong}错误: 删除任务失败${gl_bai}"
@@ -33055,57 +33430,7 @@ local_show_task_details() {
         echo -e "  ${gl_bai}目标目录: ${gl_lv}$target_path${gl_bai}"
         echo -e "  ${gl_bai}同步选项: ${gl_zi}$options${gl_bai}"
 
-        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        echo -e "  ${gl_bai}同步选项解析:${gl_bai}"
-
-        if [[ "$options" == *"-a"* ]]; then
-            echo -e "  ${gl_bai}  - archive: 归档模式，保留所有文件属性${gl_bai}"
-        fi
-        if [[ "$options" == *"-v"* ]]; then
-            echo -e "  ${gl_bai}  - verbose: 详细输出模式${gl_bai}"
-        fi
-        if [[ "$options" == *"-h"* ]]; then
-            echo -e "  ${gl_bai}  - human-readable: 人类可读的文件大小${gl_bai}"
-        fi
-        if [[ "$options" == *"-z"* ]]; then
-            echo -e "  ${gl_bai}  - compress: 传输时压缩数据${gl_bai}"
-        fi
-        if [[ "$options" == *"--progress"* ]]; then
-            echo -e "  ${gl_bai}  - progress: 显示传输进度${gl_bai}"
-        fi
-        if [[ "$options" == *"--delete"* ]]; then
-            echo -e "  ${gl_bai}  - delete: 先删除目标目录中多余的文件再同步${gl_bai}"
-        fi
-        if [[ "$options" == *"--delete-delay"* ]]; then
-            echo -e "  ${gl_bai}  - delete-delay: 延迟删除文件，传输完成后删除${gl_bai}"
-        fi
-        if [[ "$options" == *"--checksum"* ]]; then
-            echo -e "  ${gl_bai}  - checksum: 基于校验和而非大小和时间决定是否跳过${gl_bai}"
-        fi
-        if [[ "$options" == *"--no-perms"* ]]; then
-            echo -e "  ${gl_bai}  - no-perms: 不保留权限${gl_bai}"
-        fi
-        if [[ "$options" == *"--no-owner"* ]]; then
-            echo -e "  ${gl_bai}  - no-owner: 不保留所有者${gl_bai}"
-        fi
-        if [[ "$options" == *"--no-group"* ]]; then
-            echo -e "  ${gl_bai}  - no-group: 不保留组${gl_bai}"
-        fi
-        if [[ "$options" == *"--bwlimit"* ]]; then
-            local bwlimit
-            bwlimit=$(echo "$options" | grep -o -- "--bwlimit=[0-9]*" | cut -d= -f2)
-            echo -e "  ${gl_bai}  - bwlimit: 限速 ${bwlimit}KB/s${gl_bai}"
-        fi
-        if [[ "$options" == *"--exclude"* ]]; then
-            local excludes
-            excludes=$(echo "$options" | grep -o -- "--exclude='[^']*'" || echo "$options" | grep -o -- '--exclude=[^[:space:]]*')
-            echo -e "  ${gl_bai}  - exclude: 排除以下文件:${gl_bai}"
-            for exclude in $excludes; do
-                local pattern
-                pattern=$(echo "$exclude" | sed "s/--exclude='//" | sed "s/'$//" | sed "s/--exclude=//")
-                echo -e "    ${gl_bai}    * $pattern${gl_bai}"
-            done
-        fi
+        mf_sync_options_explain "$options"
 
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "  ${gl_bai}源目录状态检查:${gl_bai}"
@@ -33264,82 +33589,11 @@ local_show_task_details() {
 }
 
 local-rsync-task-list() {
-    local src="/root/.local_rsync_tasks"
-    local dst="$HOME/.local_rsync_tasks"
-
-    echo ""
-    echo -e "${gl_zi}>>> 查看本地同步任务${gl_bai}"
-    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-
-    if [[ ! -f "$src" ]]; then
-        echo -e "${gl_hong}提示：任务文件 $src 不存在！${gl_bai}"
-        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        break_end
-        return 1
-    fi
-
-    # root 用户直接用源文件，跳过复制
-    if [[ $EUID -ne 0 ]]; then
-        if ! sudo cp "$src" "$dst"; then
-            echo -e "${gl_hong}提示：sudo 复制任务文件失败！${gl_bai}"
-            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            break_end
-            return 1
-        fi
-    else
-        dst="$src"
-    fi
-
-    echo ""
-    echo -e "${gl_huang}>>> 同步任务列表${gl_bai}"
-    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-    cat "$dst"
-    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-    break_end
+    mf_task_file_view "本地同步" "/root/.local_rsync_tasks"
 }
 
 local-rsync-task-edit() {
-    local src="/root/.local_rsync_tasks"
-    local dst="$HOME/.local_rsync_tasks"
-
-    echo ""
-    echo -e "${gl_zi}>>> 编辑本地同步任务${gl_bai}"
-    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-
-    if [[ ! -f "$src" ]]; then
-        echo -e "${gl_hong}提示：任务文件 $src 不存在！${gl_bai}"
-        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        break_end
-        return 1
-    fi
-
-    if [[ $EUID -ne 0 ]]; then
-        if ! sudo cp "$src" "$dst"; then
-            echo -e "${gl_hong}提示：sudo 复制任务文件到本地失败！${gl_bai}"
-            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            break_end
-            return 1
-        fi
-    else
-        dst="$src"
-    fi
-
-    nano "$dst"
-
-    # root 不需要再写回，普通用户才同步回去
-    if [[ $EUID -ne 0 ]]; then
-        if ! sudo cp "$dst" "$src"; then
-            echo -e "${gl_hong}提示：sudo 写回源文件失败！${gl_bai}"
-            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            break_end
-            return 1
-        fi
-        echo -e "${gl_lv}已将修改同步至 root 的任务文件${gl_bai}"
-    else
-        echo -e "${gl_lv}已完成编辑${gl_bai}"
-    fi
-    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-    break_end
+    mf_task_file_edit "本地同步" "/root/.local_rsync_tasks"
 }
 
 # 本地同步任务管理主菜单 - 优化版 (已添加反向同步选项)
@@ -34333,6 +34587,7 @@ linux_crontab_management() {
         echo -e "${gl_bufan}7.  ${gl_bai}添加cron任务            ${gl_bufan}8.  ${gl_bai}删除cron任务"
         echo -e "${gl_bufan}9.  ${gl_bai}编辑cron文件            ${gl_bufan}10. ${gl_bai}查看cron文件"
         echo -e "${gl_bufan}11. ${gl_bai}刷新任务列表            ${gl_bufan}12. ${gl_bai}清空cron任务"
+        echo -e "${gl_bufan}13. ${gl_bai}定时任务总览(含Rsync)"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单          ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -34352,6 +34607,7 @@ linux_crontab_management() {
         10) view_raw_crontab ;;                         # 查看cron文件
         11) continue ;;                                 # 刷新任务列表
         12) clear_crontab; continue ;;                  # 清空cron任务
+        13) mf_schedule_overview ;;                     # 定时任务总览
         0)  cancel_return "系统工具"; break ;;
         00 | 000 | 0000) exit_script ;;
         *) handle_invalid_input ;;
@@ -34868,7 +35124,7 @@ uninstall_1panel() {
 # 功能：提供完整的磁盘/系统备份和恢复功能
 # ============================================
 dd_backup_restore_tool() {
-    local DEFAULT_BACKUP_DIR="/mnt/backup"
+    local DEFAULT_BACKUP_DIR="$(mf_backup_root)"
     local BACKUP_DIR="$DEFAULT_BACKUP_DIR"
     local HOSTNAME
     HOSTNAME=$(hostname -s 2>/dev/null || echo "unknown")
@@ -37320,6 +37576,7 @@ linux_cron_management() {
         echo -e "${gl_bufan}1.  ${gl_bai}添加定时任务"
         echo -e "${gl_bufan}2.  ${gl_bai}删除定时任务"
         echo -e "${gl_bufan}3.  ${gl_bai}编辑定时任务"
+        echo -e "${gl_bufan}4.  ${gl_bai}定时任务总览(含Rsync)"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单"
         echo -e "${gl_hong}00. ${gl_bai}退出脚本"
@@ -37383,6 +37640,7 @@ linux_cron_management() {
             crontab -l | grep -v "$kquest" | crontab -
             ;;
         3) crontab -e ;;
+        4) mf_schedule_overview ;;
         0) cancel_return "系统工具"; return 0 ;;
         00 | 000 | 0000) exit_script ;;
         *) handle_invalid_input ;;
@@ -37519,17 +37777,7 @@ linux_python_version_management() {
         fi
 
         mf_run_remote "https://pyenv.run"
-        cat <<EOF >>~/.bashrc
-
-export PYENV_ROOT="\$HOME/.pyenv"
-if [[ -d "\$PYENV_ROOT/bin" ]]; then
-  export PATH="\$PYENV_ROOT/bin:\$PATH"
-fi
-eval "\$(pyenv init --path)"
-eval "\$(pyenv init -)"
-eval "\$(pyenv virtualenv-init -)"
-
-EOF
+        mf_bashrc_append ~/.bashrc 'export PYENV_ROOT="$HOME/.pyenv"' $'\nexport PYENV_ROOT="$HOME/.pyenv"\nif [[ -d "$PYENV_ROOT/bin" ]]; then\n  export PATH="$PYENV_ROOT/bin:$PATH"\nfi\neval "$(pyenv init --path)"\neval "$(pyenv init -)"\neval "$(pyenv virtualenv-init -)"\n'
 
     fi
 
@@ -37694,9 +37942,9 @@ linux_tg_bot_monitor() {
         chmod +x ~/TG-SSH-check-notify.sh
 
         if ! grep -q 'bash ~/TG-SSH-check-notify.sh' ~/.profile >/dev/null 2>&1; then
-            echo 'bash ~/TG-SSH-check-notify.sh' >>~/.profile
+            mf_bashrc_append ~/.profile "bash ~/TG-SSH-check-notify.sh" "bash ~/TG-SSH-check-notify.sh"
             if command -v dnf &>/dev/null || command -v yum &>/dev/null; then
-                echo 'source ~/.profile' >>~/.bashrc
+                mf_bashrc_append ~/.bashrc "source ~/.profile" "source ~/.profile"
             fi
         fi
 
@@ -38268,6 +38516,7 @@ linux_Settings() {
         echo -e "${gl_bufan}69. ${gl_bai}CPU详细信息显示     ${gl_bufan}70. ${gl_bai}PCI设备信息显示"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_bufan}71. ${gl_bai}展示所有系统信息    ${gl_bufan}72. ${gl_bai}磁盘测试工具"
+        echo -e "${gl_bufan}73. ${gl_bai}设置默认备份根目录"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回主菜单          ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -38346,6 +38595,7 @@ linux_Settings() {
         70) linux_pci_particulars ;;            # PCI设备信息显示
         71) list_beautify_all ;;                # 展示所有系统信息
         72) disk_dd_test ;;                     # 磁盘测速工具
+        73) mf_backup_root_set ;;               # 设置默认备份根目录
         0) cancel_return "主菜单"; mobufan ;;
         00 | 000 | 0000) exit_script ;;
         *) handle_invalid_input ;;
@@ -39623,19 +39873,39 @@ transfer_file_to_remote() {
     echo -e "${gl_bai}文件大小: ${gl_huang}$file_size${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
-    read -r -e -p "$(echo -e "${gl_bai}请输入远端服务器IP: ")" remote_ip
-    [ "$remote_ip" = "0" ] && return 1
+    local mf_conn_chosen=0 mf_conn_secret=""
+    if mf_conn_pick_defaults; then
+        remote_ip="$MF_PICK_IP"
+        remote_user="${MF_PICK_USER:-root}"
+        remote_port="${MF_PICK_PORT:-22}"
+        mf_conn_secret="$MF_PICK_SECRET"
+        mf_conn_chosen=1
+    fi
+
+    if [[ $mf_conn_chosen -eq 0 ]]; then
+        read -r -e -p "$(echo -e "${gl_bai}请输入远端服务器IP: ")" remote_ip
+        [ "$remote_ip" = "0" ] && return 1
+    fi
     if [[ -z "$remote_ip" ]]; then
         log_error "远端服务器IP不能为空"
         exit_animation
         return 1
     fi
 
-    read -r -e -p "$(echo -e "${gl_bai}请输入远端服务器用户名 (${gl_lv}默认root${gl_bai}): ")" remote_user
-    [ "$remote_user" = "0" ] && return 1
-    remote_user=${remote_user:-root}
+    if [[ $mf_conn_chosen -eq 0 ]]; then
+        read -r -e -p "$(echo -e "${gl_bai}请输入远端服务器用户名 (${gl_lv}默认root${gl_bai}): ")" remote_user
+        [ "$remote_user" = "0" ] && return 1
+        remote_user=${remote_user:-root}
+    fi
 
-    read -r -e -p "$(echo -e "${gl_bai}请输入远端服务器密码: ")" -s remote_password
+    if [[ $mf_conn_chosen -eq 1 && "$MF_PICK_AUTH" == "password" && -n "$mf_conn_secret" ]]; then
+        remote_password="$mf_conn_secret"
+    else
+        if [[ $mf_conn_chosen -eq 1 && "$MF_PICK_AUTH" == "key" ]]; then
+            echo -e "${gl_huang}该连接使用密钥认证，本工具需密码，请手动输入密码${gl_bai}"
+        fi
+        read -r -e -p "$(echo -e "${gl_bai}请输入远端服务器密码: ")" -s remote_password
+    fi
     [ "$remote_password" = "0" ] && return 1
     echo ""
     if [[ -z "$remote_password" ]]; then
@@ -39644,9 +39914,11 @@ transfer_file_to_remote() {
         return 1
     fi
 
-    read -r -e -p "$(echo -e "${gl_bai}请输入登录端口 (${gl_lv}默认22${gl_bai}): ")" remote_port
-    [ "$remote_port" = "0" ] && return 1
-    remote_port=${remote_port:-22}
+    if [[ $mf_conn_chosen -eq 0 ]]; then
+        read -r -e -p "$(echo -e "${gl_bai}请输入登录端口 (${gl_lv}默认22${gl_bai}): ")" remote_port
+        [ "$remote_port" = "0" ] && return 1
+        remote_port=${remote_port:-22}
+    fi
 
     echo ""
     echo -e "${gl_huang}传送信息确认:${gl_bai}"
@@ -46877,7 +47149,11 @@ docker_mirror_menu() {
             echo -e ""
             echo -e "${gl_zi}>>> 解析到KSpeeder服务器${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            read -r -e -p "$(echo -e "请输入KSpeeder服务器 ${gl_huang}IP${gl_bai} [${gl_huang}0${gl_bai}=返回]：")" ip
+            ip=""
+            if mf_conn_pick_defaults; then
+                ip="$MF_PICK_IP"
+            fi
+            [[ -z "$ip" ]] && read -r -e -p "$(echo -e "请输入KSpeeder服务器 ${gl_huang}IP${gl_bai} [${gl_huang}0${gl_bai}=返回]：")" ip
 
             [ "$ip" = "0" ] && { cancel_return "Docker 镜像加速"; return 1; }
 
@@ -47128,15 +47404,8 @@ enter_compose_dir() {
         "/vol2/1000/compose"
     )
 
-    local default_dir=""
-    case $(get_internal_ip | tr -d '[:space:]') in
-    10.10.10.251) default_dir="/vol1/1000/compose" ;;
-    10.10.10.16) default_dir="/vol1/1000/compose" ;;
-    10.10.10.246) default_dir="/mnt/compose" ;;
-    10.10.10.239) default_dir="/mnt/compose" ;;
-    10.10.10.238) default_dir="/mnt/compose" ;;
-    *) default_dir="/mnt/compose" ;;
-    esac
+    local default_dir
+    default_dir=$(mf_compose_default_dir)
 
     echo -e "${gl_bai}当前目录: ${gl_lv}$current_dir${gl_bai}"
     echo -e "${gl_bai}根据当前IP自动选择的默认目录: ${gl_huang}$default_dir${gl_bai}"
@@ -47682,20 +47951,41 @@ EOF
             return 1
         }
 
-        read -r -e -p "$(echo -e "${gl_bai}目标服务器 IP: ")" TARGET_IP
+        local mf_conn_chosen=0
+        if mf_conn_pick_defaults; then
+            TARGET_IP="$MF_PICK_IP"
+            TARGET_USER="${MF_PICK_USER:-root}"
+            TARGET_PORT="${MF_PICK_PORT:-22}"
+            mf_conn_chosen=1
+        fi
+
+        if [[ $mf_conn_chosen -eq 0 ]]; then
+            read -r -e -p "$(echo -e "${gl_bai}目标服务器 IP: ")" TARGET_IP
+        fi
         [[ -z "$TARGET_IP" ]] && {
             log_error "目标服务器 IP 不能为空"
             exit_animation
             return 1
         }
 
-        read -r -e -p "$(echo -e "${gl_bai}目标服务器 SSH 用户名 [默认 ${gl_huang}root${gl_bai}]: ")" TARGET_USER
-        TARGET_USER=${TARGET_USER:-root}
+        if [[ $mf_conn_chosen -eq 0 ]]; then
+            read -r -e -p "$(echo -e "${gl_bai}目标服务器 SSH 用户名 [默认 ${gl_huang}root${gl_bai}]: ")" TARGET_USER
+            TARGET_USER=${TARGET_USER:-root}
+        fi
 
-        read -r -e -p "$(echo -e "${gl_bai}目标服务器 SSH 端口 [默认 ${gl_huang}22${gl_bai}]: ")" TARGET_PORT
-        TARGET_PORT=${TARGET_PORT:-22}
+        if [[ $mf_conn_chosen -eq 0 ]]; then
+            read -r -e -p "$(echo -e "${gl_bai}目标服务器 SSH 端口 [默认 ${gl_huang}22${gl_bai}]: ")" TARGET_PORT
+            TARGET_PORT=${TARGET_PORT:-22}
+        fi
 
-        read -r -s -p "$(echo -e "${gl_bai}目标服务器 ${gl_huang}${TARGET_USER} ${gl_bai}密码: ")" SSHPASS
+        if [[ $mf_conn_chosen -eq 1 && "$MF_PICK_AUTH" == "password" && -n "$MF_PICK_SECRET" ]]; then
+            SSHPASS="$MF_PICK_SECRET"
+        else
+            if [[ $mf_conn_chosen -eq 1 && "$MF_PICK_AUTH" == "key" ]]; then
+                echo -e "${gl_huang}该连接使用密钥认证，本工具需密码，请手动输入密码${gl_bai}"
+            fi
+            read -r -s -p "$(echo -e "${gl_bai}目标服务器 ${gl_huang}${TARGET_USER} ${gl_bai}密码: ")" SSHPASS
+        fi
         echo
         export SSHPASS
 
@@ -48215,20 +48505,41 @@ EOF
         echo -e "${gl_bai}  大小: ${gl_huang}${backup_size}${gl_bai}"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
-        read -r -e -p "$(echo -e "${gl_bai}目标服务器 IP: ")" TARGET_IP
+        local mf_conn_chosen=0
+        if mf_conn_pick_defaults; then
+            TARGET_IP="$MF_PICK_IP"
+            TARGET_USER="${MF_PICK_USER:-root}"
+            TARGET_PORT="${MF_PICK_PORT:-22}"
+            mf_conn_chosen=1
+        fi
+
+        if [[ $mf_conn_chosen -eq 0 ]]; then
+            read -r -e -p "$(echo -e "${gl_bai}目标服务器 IP: ")" TARGET_IP
+        fi
         [[ -z "$TARGET_IP" ]] && {
             log_error "目标服务器 IP 不能为空"
             exit_animation
             return 1
         }
 
-        read -r -e -p "$(echo -e "${gl_bai}目标服务器 SSH 用户名 [默认 ${gl_huang}root${gl_bai}]: ")" TARGET_USER
-        TARGET_USER=${TARGET_USER:-root}
+        if [[ $mf_conn_chosen -eq 0 ]]; then
+            read -r -e -p "$(echo -e "${gl_bai}目标服务器 SSH 用户名 [默认 ${gl_huang}root${gl_bai}]: ")" TARGET_USER
+            TARGET_USER=${TARGET_USER:-root}
+        fi
 
-        read -r -e -p "$(echo -e "${gl_bai}目标服务器 SSH 端口 [默认 ${gl_huang}22${gl_bai}]: ")" TARGET_PORT
-        TARGET_PORT=${TARGET_PORT:-22}
+        if [[ $mf_conn_chosen -eq 0 ]]; then
+            read -r -e -p "$(echo -e "${gl_bai}目标服务器 SSH 端口 [默认 ${gl_huang}22${gl_bai}]: ")" TARGET_PORT
+            TARGET_PORT=${TARGET_PORT:-22}
+        fi
 
-        read -r -s -p "$(echo -e "${gl_bai}目标服务器 ${TARGET_USER} 密码: ")" SSHPASS
+        if [[ $mf_conn_chosen -eq 1 && "$MF_PICK_AUTH" == "password" && -n "$MF_PICK_SECRET" ]]; then
+            SSHPASS="$MF_PICK_SECRET"
+        else
+            if [[ $mf_conn_chosen -eq 1 && "$MF_PICK_AUTH" == "key" ]]; then
+                echo -e "${gl_huang}该连接使用密钥认证，本工具需密码，请手动输入密码${gl_bai}"
+            fi
+            read -r -s -p "$(echo -e "${gl_bai}目标服务器 ${TARGET_USER} 密码: ")" SSHPASS
+        fi
         echo
         export SSHPASS
 
@@ -52513,12 +52824,11 @@ docker_compose_manager() {
 
     clear
 
-    case $(get_internal_ip | tr -d '[:space:]') in
-        10.10.10.251) cd /vol1/1000/compose || return ;;
-        10.10.10.246) cd /mnt/compose || return ;;
-        10.10.10.239) cd /mnt/compose || return ;;
-        *) : ;;
-    esac
+    local compose_dir
+    compose_dir=$(mf_compose_default_dir strict)
+    if [[ -n "$compose_dir" && -d "$compose_dir" ]]; then
+        cd "$compose_dir" || return
+    fi
 
     if linux_file; then
         :
@@ -59135,7 +59445,7 @@ linux_work() {
                 1)
                     mf_pkg_install tmux
                     local SESSION_NAME="sshd"
-                    grep -q "tmux attach-session -t sshd" ~/.bashrc || echo -e "\n# 自动进入 tmux 会话\nif [[ -z \"\$TMUX\" ]]; then\n    tmux attach-session -t sshd || tmux new-session -s sshd\nfi" >>~/.bashrc
+                    mf_bashrc_append ~/.bashrc "tmux attach-session -t sshd" $'\n# 自动进入 tmux 会话\nif [[ -z "$TMUX" ]]; then\n    tmux attach-session -t sshd || tmux new-session -s sshd\nfi'
                     source ~/.bashrc
                     tmux_run
                     ;;
@@ -59916,7 +60226,7 @@ istoreos_network_mode() {
 # 用法: wukongdaily_backup_system [备份目录]
 # 参数: 备份目录(可选)，不传参则进入交互模式
 wukongdaily_backup_system() {
-    local DEFAULT_BACKUP_DIR="/mnt/backup/istoreos/wukong_backup"
+    local DEFAULT_BACKUP_DIR="$(mf_backup_root)/istoreos/wukong_backup"
     local backup_path
 
     if [ $# -gt 0 ]; then
@@ -60000,7 +60310,7 @@ wukongdaily_backup_system() {
 # 参数: 备份文件路径(可选)，不传参则进入交互模式
 wukongdaily_restore_system() {
     is_istoreos_system || return 1
-    local DEFAULT_BACKUP_DIR="/mnt/backup/istoreos/wukong_backup"
+    local DEFAULT_BACKUP_DIR="$(mf_backup_root)/istoreos/wukong_backup"
     local DEFAULT_RESTORE_FILE="/tmp/upload/backup.tar.gz"
     local file_path
     local restore_list=()
@@ -60230,7 +60540,7 @@ wukongdaily_restore_system() {
 # 参数: 备份目录(可选)，不传参则进入交互模式
 wukongdaily_manage_backup_files() {
     is_istoreos_system || return 1
-    local DEFAULT_BACKUP_DIR="/mnt/backup/istoreos/wukong_backup"
+    local DEFAULT_BACKUP_DIR="$(mf_backup_root)/istoreos/wukong_backup"
     local backup_dir
 
     clear
@@ -60609,7 +60919,7 @@ wukongdaily_backup_restore_menu() {
 # 用法: istoreos_backup_system [备份目录]
 # 参数: 备份目录(可选)，不传参则进入交互模式
 istoreos_backup_system() {
-    local DEFAULT_BACKUP_DIR="/mnt/backup/istoreos/istoreos_backup"
+    local DEFAULT_BACKUP_DIR="$(mf_backup_root)/istoreos/istoreos_backup"
     local backup_path
 
     if [ $# -gt 0 ]; then
@@ -60741,7 +61051,7 @@ EOF
 # 用法: istoreos_restore_system [备份文件路径]
 # 参数: 备份文件路径(可选)，不传参则进入交互模式
 istoreos_restore_system() {
-    local DEFAULT_BACKUP_DIR="/mnt/backup/istoreos/istoreos_backup"
+    local DEFAULT_BACKUP_DIR="$(mf_backup_root)/istoreos/istoreos_backup"
     local DEFAULT_RESTORE_FILE="/tmp/upload/backup.tar.gz"
     local file_path
     local restore_list=()
@@ -61014,7 +61324,7 @@ istoreos_restore_system() {
 # 用法: istoreos_manage_backup_files [备份目录]
 # 参数: 备份目录(可选)，不传参则进入交互模式
 istoreos_manage_backup_files() {
-    local DEFAULT_BACKUP_DIR="/mnt/backup/istoreos/istoreos_backup"
+    local DEFAULT_BACKUP_DIR="$(mf_backup_root)/istoreos/istoreos_backup"
     local backup_dir
 
     clear
@@ -61702,9 +62012,7 @@ istoreos_system_update() {
 # 编辑计划任务
 istoreos_configure_editor() {
     is_istoreos_system || return 1
-    if ! grep -q "EDITOR=nano" ~/.bashrc; then
-        echo 'export EDITOR=nano' >> ~/.bashrc
-    fi
+    mf_bashrc_append ~/.bashrc "EDITOR=nano" "export EDITOR=nano"
     source ~/.bashrc
     crontab -e
 }
@@ -61980,10 +62288,11 @@ linux_m_info() {
     echo -e "${gl_bufan}安装软件${gl_bai}            ${gl_huang}m install ${gl_lv}nano wget ${gl_hong}| ${gl_huang}m add ${gl_lv}nano wget ${gl_hong}| ${gl_huang}m 安装 ${gl_lv}nano wget${gl_bai}"
     echo -e "${gl_bufan}卸载软件${gl_bai}            ${gl_huang}m remove ${gl_lv}nano wget ${gl_hong}| ${gl_huang}m del ${gl_lv}nano wget ${gl_hong}| ${gl_huang}m uninstall ${gl_lv}nano wget ${gl_hong}| ${gl_huang}m 卸载 ${gl_lv}nano wget${gl_bai}"
     echo -e "${gl_bufan}更新系统${gl_bai}            ${gl_huang}m update ${gl_hong}| ${gl_huang}m 更新${gl_bai}"
-    echo -e "${gl_bufan}更新脚本${gl_bai}            ${gl_huang}m g ${gl_hong}| ${gl_huang}m up${gl_bai}"
+    echo -e "${gl_bufan}更新脚本${gl_bai}            ${gl_huang}m g ${gl_hong}| ${gl_huang}m u ${gl_hong}| ${gl_huang}m up${gl_bai}"
     echo -e "${gl_bufan}安全防御${gl_bai}            ${gl_huang}m fy ${gl_hong}| ${gl_huang}m f2b ${gl_hong}| ${gl_huang}m 安全防御${gl_bai}"
     echo -e "${gl_bufan}FnOS容器${gl_bai}            ${gl_huang}m fnos ${gl_hong}| ${gl_huang}m 飞牛${gl_bai}"
-    echo -e "${gl_bufan}私钥登录${gl_bai}            ${gl_huang}m sshkey${gl_hong}| ${gl_huang}m sshkey ${gl_lv}<url>${gl_bai} (导入公钥链接：m sshkey https://example.com/ssh/your_ssh_key.txt)"
+    echo -e "${gl_bufan}私钥登录${gl_bai}            ${gl_huang}m sshkey ${gl_hong}| ${gl_huang}m sshkey ${gl_lv}<url>${gl_hong}| ${gl_huang}m sshkey github ${gl_lv}<用户>${gl_bai}"
+    echo -e "${gl_bufan}导入公钥链接示例${gl_bai}    ${gl_huang}m sshkey https://example.com/ssh/your_ssh_key.txt${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     echo -e "${gl_bufan}压缩解压${gl_bai}            ${gl_huang}m zip ${gl_hong}| ${gl_huang}m gz ${gl_hong}| ${gl_huang}m rar${gl_bai}"
     echo -e "${gl_bufan}文件压缩${gl_bai}            ${gl_huang}m ys ${gl_hong}| ${gl_huang}m 压缩${gl_bai}"
@@ -62000,9 +62309,9 @@ linux_m_info() {
     echo -e "${gl_bufan}Git拉取更新${gl_bai}         ${gl_huang}m pull ${gl_hong}|${gl_huang} m 拉取${gl_bai}"
     echo -e "${gl_bufan}Git管理工具${gl_bai}         ${gl_huang}m tool ${gl_hong}|${gl_huang} m 工具箱${gl_bai}"
     echo -e "${gl_bufan}Gitee配置SSH${gl_bai}        ${gl_huang}m gitee-ssh${gl_bai}"
-    echo -e "${gl_bufan}Gitgub配置SSH${gl_bai}       ${gl_huang}m gitee-ssh${gl_bai}"
-    echo -e "${gl_bufan}Gitee仓库初始化${gl_bai}     ${gl_huang}m gitee-new"
-    echo -e "${gl_bufan}Github仓库初始化${gl_bai}    ${gl_huang}m github-new"
+    echo -e "${gl_bufan}GitHub配置SSH${gl_bai}       ${gl_huang}m github-ssh${gl_bai}"
+    echo -e "${gl_bufan}Gitee仓库初始化${gl_bai}     ${gl_huang}m gitee-new${gl_bai}"
+    echo -e "${gl_bufan}Github仓库初始化${gl_bai}    ${gl_huang}m github-new${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     echo -e "${gl_bufan}修改文件权限${gl_bai}        ${gl_huang}m qx ${gl_hong}| ${gl_huang}m 文件权限${gl_bai}"
     echo -e "${gl_bufan}清理系统垃圾${gl_bai}        ${gl_huang}m clean ${gl_hong}| ${gl_huang}m 清理${gl_bai}"
@@ -62030,9 +62339,10 @@ linux_m_info() {
     echo -e "${gl_bufan}Docker环境安装${gl_bai}      ${gl_huang}m docker ${gl_lv}install ${gl_hong}| ${gl_huang}m docker ${gl_lv}安装${gl_bai}"
     echo -e "${gl_bufan}Docker容器管理${gl_bai}      ${gl_huang}m docker ps ${gl_hong}| ${gl_huang}m docker 容器${gl_bai}"
     echo -e "${gl_bufan}Docker镜像管理${gl_bai}      ${gl_huang}m docker img ${gl_hong}| ${gl_huang}m docker 镜像${gl_bai}"
-    echo -e "${gl_bufan}Docker加载URL镜像${gl_bai}   ${gl_huang}m urlload -i ${gl_hong}| ${gl_huang}m urlload -y https://test.com.test.tar${gl_bai}| ${gl_huang}m urlload -h ${gl_hong}"
+    echo -e "${gl_bufan}Docker加载URL镜像${gl_bai}   ${gl_huang}m urlload -i ${gl_hong}| ${gl_huang}m urlload -y https://test.com.test.tar${gl_bai}| ${gl_huang}m urlload -h ${gl_bai}"
     echo -e "${gl_bufan}LDNMP站点管理${gl_bai}       ${gl_huang}m web${gl_bai}"
     echo -e "${gl_bufan}LDNMP缓存清理${gl_bai}       ${gl_huang}m web ${gl_lv}cache${gl_bai}"
+    echo -e "${gl_bufan}Web安全/优化${gl_bai}        ${gl_huang}m web ${gl_lv}sec ${gl_hong}| ${gl_huang}m web ${gl_lv}opt${gl_bai}"
     echo -e "${gl_bufan}安装WordPress${gl_bai}       ${gl_huang}m wp ${gl_hong}| ${gl_huang}m wordpress ${gl_hong}| ${gl_huang}m wp ${gl_lv}<域名>${gl_bai}"
     echo -e "${gl_bufan}安装反向代理${gl_bai}        ${gl_huang}m fd ${gl_hong}| ${gl_huang}m rp ${gl_hong}| ${gl_huang}m 反代 ${gl_hong}| ${gl_huang}m fd ${gl_lv}<域名>${gl_bai}"
     echo -e "${gl_bufan}安装负载均衡${gl_bai}        ${gl_huang}m loadbalance ${gl_hong}| ${gl_huang}m 负载均衡${gl_bai}"
@@ -62046,6 +62356,10 @@ linux_m_info() {
     echo -e "${gl_bufan}应用市场管理${gl_bai}        ${gl_huang}m app${gl_bai}"
     echo -e "${gl_bufan}应用编号快捷管理${gl_bai}    ${gl_huang}m app ${gl_lv}26 ${gl_hong}| ${gl_huang}m app ${gl_lv}1panel ${gl_hong}| ${gl_huang}m app ${gl_lv}npm${gl_bai}"
     echo -e "${gl_bufan}显示系统信息${gl_bai}        ${gl_huang}m info${gl_bai}"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    echo -e "${gl_bufan}定时任务总览${gl_bai}        ${gl_huang}m cron ${gl_hong}| ${gl_huang}m 定时任务${gl_bai}"
+    echo -e "${gl_bufan}SMB目标表管理${gl_bai}       ${gl_huang}m smbtarget ${gl_hong}| ${gl_huang}m SMB目标表${gl_bai}"
+    echo -e "${gl_bufan}默认备份根目录${gl_bai}      ${gl_huang}m backupdir ${gl_hong}| ${gl_huang}m 备份目录${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     break_end
 }
@@ -62066,7 +62380,7 @@ else
         shift
         check_and_install "$@"
         ;;
-    u | up)
+    g | u | up)
         echo -e "${gl_bai}正在强制更新 ${gl_bufan}mobufan.sh${gl_bai} 脚本 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
         if install_downloaded_script; then
             log_ok "更新完成，正在启动新版本"
@@ -62097,7 +62411,7 @@ else
         clear
         compress_tool
         ;;
-    sc | 删除 | 安全删除)
+    sc | 删除 | 安全删除 | 删除文件)
         interactive_delete
         ;;
     fnos | 飞牛)
@@ -62109,8 +62423,20 @@ else
             break_end
         fi
         ;;
-    git)
+    git | tool | 工具箱)
         linux_git_menu "${@:2}"
+        ;;
+    gitee-ssh)
+        configure_gitee_ssh
+        ;;
+    github-ssh)
+        configure_github_ssh
+        ;;
+    gitee-new)
+        init_gitee_new_repo
+        ;;
+    github-new)
+        init_github_new_repo
         ;;
     push | 推送)
         linux_git_menu 3
@@ -62215,19 +62541,19 @@ else
     frpc)
         frpc_panel
         ;;
-    打开端口 | dkdk)
+    打开端口 | dkdk | open)
         shift
         open_port "$@"
         ;;
-    关闭端口 | gbdk)
+    关闭端口 | gbdk | close)
         shift
         close_port "$@"
         ;;
-    放行IP | fxip)
+    放行IP | fxip | allowip)
         shift
         allow_ip "$@"
         ;;
-    阻止IP | zzip)
+    阻止IP | zzip | blockip)
         shift
         block_ip "$@"
         ;;
@@ -62334,6 +62660,15 @@ else
             echo "  m sshkey github <user>    从 GitHub 导入 SSH 公钥"
             ;;
         esac
+        ;;
+    cron | 定时任务 | 定时任务总览)
+        mf_schedule_overview
+        ;;
+    smbtarget | SMB目标表 | 管理SMB目标表)
+        mf_smb_targets_edit
+        ;;
+    backupdir | 备份目录)
+        mf_backup_root_set
         ;;
     info)
         linux_info
