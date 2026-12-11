@@ -1,5 +1,5 @@
 #!/bin/bash
-sh_v="1.9.6"
+sh_v="1.9.7"
 
 list_color_init() {
     export gl_hui=$'\033[38;5;59m'
@@ -17507,8 +17507,8 @@ linux_ssh_manager() {
 
     while true; do
         clear
-        echo -e "${gl_zi}>>> SSH 远程连接工具"
-        echo "可以通过SSH连接到其他Linux系统上；保存的连接可在 Rsync 远程同步工具中直接调用"
+        echo -e "${gl_zi}>>> SSH 远程连接工具${gl_bai}"
+        echo -e "${gl_huang}可以通过SSH连接到其他Linux系统上；保存的连接可在 Rsync 远程同步工具中直接调用${gl_bai}"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         mf_ssh_connections_list_table
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -20001,11 +20001,13 @@ remote_rsync_manager() {
         echo "远程目录之间同步，支持增量同步，高效稳定。"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         mf_ssh_connections_list_table
+        echo -e "${gl_huang}输入 ${gl_bufan}9 ${gl_huang}可以修改SSH连接信息${gl_bai}"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_bufan}1.  ${gl_bai}创建新任务            ${gl_bufan}2.  ${gl_bai}查看任务详情"
         echo -e "${gl_bufan}3.  ${gl_bai}执行本地同步到远端    ${gl_bufan}4.  ${gl_bai}执行远端同步到本地"
         echo -e "${gl_bufan}5.  ${gl_bai}批量推送所有任务      ${gl_bufan}6.  ${gl_bai}删除同步任务"
         echo -e "${gl_bufan}7.  ${gl_bai}查看远程任务文件      ${gl_bufan}8.  ${gl_bai}编辑远程任务文件"
+        echo -e "${gl_bufan}9.  ${gl_bai}SSH连接工具"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_bufan}11. ${gl_bai}创建定时任务          ${gl_bufan}12. ${gl_bai}删除定时任务"
         echo -e "${gl_bufan}13. ${gl_bai}编辑cron文件          ${gl_bufan}14. ${gl_bai}查看cron文件"
@@ -20022,6 +20024,7 @@ remote_rsync_manager() {
         6)  remote_delete_task ;;                   # 删除任务
         7)  remote-rsync-task-list ;;               # 查看远程任务文件
         8)  remote-rsync-task-edit ;;               # 编辑远程任务文件
+        9)  linux_ssh_manager ;;                    # SSH连接工具
         11) remote_schedule_task ;;                 # 创建定时任务
         12) remote_delete_task_schedule ;;          # 删除定时任务
         13) edit_crontab; continue ;;               # 编辑cron文件
