@@ -1,5 +1,5 @@
 #!/bin/bash
-sh_v="1.9.8.1"
+sh_v="1.9.9"
 
 list_color_init() {
     export gl_hui=$'\033[38;5;59m'
@@ -44519,18 +44519,6 @@ list_vm_lxc_disk_files() {
     break_end
 }
 
-
-# 执行FastPVE安装配置脚本
-install_fastpve() {
-    is_pve_system || return 1
-    echo -e ""
-    echo -e "${gl_zi}>>> 正在安装 FastPVE 配置脚本${gl_bai}"
-    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-    mf_run_remote "https://fastpve.linkease.com/"
-    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-    break_end
-}
-
 # 查看核显使用率
 show_gpu_usage() {
     is_pve_system || return 1
@@ -45712,14 +45700,14 @@ linux_pve_menu() {
 
         echo -e "${gl_bufan}13. ${gl_bai}编辑虚拟机配置      ${gl_bufan}14. ${gl_bai}编辑LXC容器配置"
         echo -e "${gl_bufan}15. ${gl_bai}编辑软件源配置      ${gl_bufan}16. ${gl_bai}查看磁盘分配详情"
-        echo -e "${gl_bufan}17. ${gl_bai}管理备份目录        ${gl_bufan}18. ${gl_bai}管理固件目录"
+        echo -e "${gl_bufan}17. ${gl_bai}备份目录文件管理    ${gl_bufan}18. ${gl_bai}固件目录文件管理"
         echo -e "${gl_bufan}19. ${gl_bai}销毁虚拟机          ${gl_bufan}20. ${gl_bai}清除迁移/备份锁"
-        echo -e "${gl_bufan}21. ${gl_bai}列出VM/LXC磁盘文件  ${gl_bufan}22. ${gl_bai}常用目录管理"
+        echo -e "${gl_bufan}21. ${gl_bai}列出VM/LXC磁盘文件  ${gl_bufan}22. ${gl_bai}PVE常用目录管理"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
         echo -e "${gl_bufan}23. ${gl_bai}所有虚拟机状态      ${gl_bufan}24. ${gl_bai}查看核显使用率"
         echo -e "${gl_bufan}25. ${gl_bai}备份虚拟机          ${gl_bufan}26. ${gl_bai}恢复虚拟机"
-        echo -e "${gl_bufan}27. ${gl_bai}管理虚拟机备份      ${gl_bufan}28. ${gl_bai}FastPVE安装配置脚本"
+        echo -e "${gl_bufan}27. ${gl_bai}管理虚拟机备份      "
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
         echo -e "${gl_bufan}29. ${gl_bai}PVE 优化脚本        ${gl_bufan}30. ${gl_bai}PVE 安装 iStoreOS"
@@ -45758,7 +45746,6 @@ linux_pve_menu() {
         25) backup_vm ;;                                                        # 备份虚拟机
         26) restore_vm ;;                                                       # 恢复虚拟机
         27) is_pve_system || continue && manage_backup_files ;;                 # 管理虚拟机备份
-        28) install_fastpve ;;                                                  # FastPVE安装配置脚本
         29) pve_optimize_script ;;                                              # PVE优化脚本
         30) pve_install_istoreos ;;                                             # PVE安装iStoreOS
         31) pve_change_vmid_interactive ;;                                      # 虚拟机ID和名称修改
