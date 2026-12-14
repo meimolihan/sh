@@ -1,5 +1,5 @@
 #!/bin/bash
-sh_v="1.9.9"
+sh_v="2.0.0"
 
 list_color_init() {
     export gl_hui=$'\033[38;5;59m'
@@ -56740,16 +56740,17 @@ linux_git_menu() {
             echo -e "${gl_bufan}7.  ${gl_bai}推送所有compose仓库  ${gl_bufan}8.  ${gl_bai}拉取所有compose仓库"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
-            echo -e "${gl_bufan}9.  ${gl_bai}Gitee配置SSH ${gl_huang}★${gl_bai}       ${gl_bufan}10. ${gl_bai}GitHub配置SSH ${gl_huang}★${gl_bai}"
-            echo -e "${gl_bufan}11. ${gl_bai}Gitee新仓库初始化    ${gl_bufan}12. ${gl_bai}GitHub新仓库初始化"
-            echo -e "${gl_bufan}13. ${gl_bai}修改为ssh连接        ${gl_bufan}14. ${gl_bai}修改为https连接"
+            echo -e "${gl_bufan}11. ${gl_bai}Gitee配置SSH ${gl_huang}★${gl_bai}       ${gl_bufan}12. ${gl_bai}GitHub配置SSH ${gl_huang}★${gl_bai}"
+            echo -e "${gl_bufan}13. ${gl_bai}Gitee仓库初始化      ${gl_bufan}14. ${gl_bai}GitHub仓库初始化"
+            echo -e "${gl_bufan}15. ${gl_bai}Gitee仓库管理        ${gl_bufan}16. ${gl_bai}GitHub仓库管理"
+            echo -e "${gl_bufan}17. ${gl_bai}修改为ssh连接        ${gl_bufan}18. ${gl_bai}修改为https连接"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
-            echo -e "${gl_bufan}15. ${gl_bai}更改当前仓库标签     ${gl_bufan}16. ${gl_bai}个人Docker项目管理"
-            echo -e "${gl_bufan}17. ${gl_bai}Git克隆仓库          ${gl_bufan}18. ${gl_bai}克隆compose仓库"
-            echo -e "${gl_bufan}19. ${gl_bai}飞牛修复Git安全目录  ${gl_bufan}20. ${gl_bai}Git 代理配置开关"
-            echo -e "${gl_bufan}21. ${gl_bai}Git历史彻底清理工具  ${gl_bufan}22. ${gl_bai}Git缓存清理工具"
-            echo -e "${gl_bufan}23. ${gl_bai}查看当前Git仓库状态  ${gl_bufan}24. ${gl_bai}查看当前仓库远程地址"
+            echo -e "${gl_bufan}21. ${gl_bai}更改当前仓库标签     ${gl_bufan}22. ${gl_bai}个人Docker项目管理"
+            echo -e "${gl_bufan}23. ${gl_bai}Git克隆仓库          ${gl_bufan}24. ${gl_bai}克隆compose仓库"
+            echo -e "${gl_bufan}25. ${gl_bai}飞牛修复Git安全目录  ${gl_bufan}26. ${gl_bai}Git 代理配置开关"
+            echo -e "${gl_bufan}27. ${gl_bai}Git历史彻底清理工具  ${gl_bufan}28. ${gl_bai}Git缓存清理工具"
+            echo -e "${gl_bufan}29. ${gl_bai}查看当前Git仓库状态  ${gl_bufan}30. ${gl_bai}查看当前仓库远程地址"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             echo -e "${gl_lv}66. ${gl_bai}安装 Git             ${gl_hong}99. ${gl_bai}卸载 Git"
             echo -e "${gl_huang}0.  ${gl_bai}返回主菜单           ${gl_hong}00. ${gl_bai}退出脚本"
@@ -56769,23 +56770,25 @@ linux_git_menu() {
         6) pull_all_repos "." ".排除文件" ;;                                # 拉取当前所有仓库
         7) push_all_repos "/vol1/1000/compose" "日常更新" "HD-Icons" ;;    # 推送所有compose仓库更改
         8) pull_all_repos "/vol1/1000/compose" ".排除文件" ;;              # 拉取所有compose仓库更新
-        9 | gitee-ssh) configure_gitee_ssh || continue ;;                 # Gitee配置SSH
-        10 | github-ssh) configure_github_ssh || continue ;;              # GitHub配置SSH
-        11 | gitee-new) init_gitee_new_repo || continue ;;                # Gitee新仓库初始化
-        12 | github-new) init_github_new_repo || continue ;;              # GitHub新仓库初始化
-        13) configure_git_ssh || continue ;;                              # 修改为ssh连接
-        14) configure_git_https || continue ;;                            # 修改为https连接
-        15) update_git_tag "$@" || continue ;;                             # 更改当前仓库标签
-        16) show_git_project_menu /vol1/1000/compose "个人Docker项目管理" || continue ;;  # 个人Docker项目管理
-        17) clone_repository || continue ;;                               # Git克隆仓库
-        18) clone_compose_repositories || continue ;;                     # 克隆compose仓库
-        19) fix_git_safe_directories ;;                                   # 修复Git安全目录权限
-        20) func_git_proxy ;;                                             # Git代理配置开关
-        21) git_nuke_history ;;                                           # Git历史彻底清理工具
-        22) git_clean_cache ;;                                            # Git缓存清理工具
-        23) func_git_status ;;
-        24) func_git_remote ;;
-        66) mf_pkg_install git ;;                                                # 安装 Git
+        11 | gitee-ssh) configure_gitee_ssh || continue ;;                 # Gitee配置SSH
+        12 | github-ssh) configure_github_ssh || continue ;;              # GitHub配置SSH
+        13 | gitee-new) init_gitee_new_repo || continue ;;                # Gitee新仓库初始化
+        14 | github-new) init_github_new_repo || continue ;;              # GitHub新仓库初始化
+        15) show_git_project_menu /vol1/1000/Gitee "Gitee仓库管理" || continue ;;  # Gitee仓库管理
+        16) show_git_project_menu /vol1/1000/GitHub "GitHub仓库管理" || continue ;;  # GitHub仓库管理
+        17) configure_git_ssh || continue ;;                              # 修改为ssh连接
+        18) configure_git_https || continue ;;                            # 修改为https连接
+        21) update_git_tag "$@" || continue ;;                             # 更改当前仓库标签
+        22) show_git_project_menu /vol1/1000/compose "个人Docker项目管理" || continue ;;  # 个人Docker项目管理
+        23) clone_repository || continue ;;                               # Git克隆仓库
+        24) clone_compose_repositories || continue ;;                     # 克隆compose仓库
+        25) fix_git_safe_directories ;;                                   # 修复Git安全目录权限
+        26) func_git_proxy ;;                                             # Git代理配置开关
+        27) git_nuke_history ;;                                           # Git历史彻底清理工具
+        28) git_clean_cache ;;                                            # Git缓存清理工具
+        29) func_git_status ;;
+        30) func_git_remote ;;
+        66) mf_pkg_install git ;;                                         # 安装 Git
         99) remove git ;;                                                 # 卸载 Git
         0) cancel_return "主菜单"; mobufan ;;
         00 | 000 | 0000) exit_script ;;
