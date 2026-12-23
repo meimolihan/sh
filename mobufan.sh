@@ -1,5 +1,5 @@
 #!/bin/bash
-sh_v="2.0.0"
+sh_v="2.0.1"
 
 list_color_init() {
     export gl_hui=$'\033[38;5;59m'
@@ -2914,6 +2914,7 @@ select_and_display_file_info() {
             select_and_display_file_info "$target_dir" "$show_hidden" "$custom_cols"
             ;;
         0) cancel_return; return 0 ;;
+        00 | 000 | 0000) exit_script ;;
         *)
             echo -e "${gl_hong}无效的选择${gl_bai}"
             read -n1 -rp "$(echo -e ${gl_huang}"按任意键继续{gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"${gl_bai})"
@@ -4004,7 +4005,8 @@ clone_custom_repo() {
         echo -e "${gl_huang}警告：仓库目录 ${gl_lv}'$repoName' ${gl_huang}已存在${gl_bai}"
         echo -e "${gl_bai}输入${gl_huang}0 ${gl_bai}返回，${gl_bai}输入${gl_lv}y ${gl_bai}强制重新克隆，输入其他任意键跳过${gl_bai}"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ${gl_bai}")" overwrite
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择(${gl_huang}0${gl_bai}返回): ${gl_bai}")" overwrite
+        [[ "$overwrite" == "00" || "$overwrite" == "000" || "$overwrite" == "0000" ]] && exit_script
 
         if [ "$overwrite" = "0" ]; then
             cancel_return
@@ -4164,6 +4166,7 @@ rz_download_files_to_local() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
         read -r -e -p "$(echo -e "${gl_bai}请输入目录路径(${gl_huang}0${gl_bai}返回): ")" user_input
+        [[ "$user_input" == "00" || "$user_input" == "000" || "$user_input" == "0000" ]] && exit_script
 
         [ "$user_input" = "0" ] && return 1
 
@@ -4199,6 +4202,7 @@ rz_download_files_to_local() {
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
     read -r -e -p "$(echo -e "${gl_bai}请输入文件选择(${gl_huang}0${gl_bai}返回): ")" user_input
+    [[ "$user_input" == "00" || "$user_input" == "000" || "$user_input" == "0000" ]] && exit_script
 
     [ "$user_input" = "0" ] && return 1
 
@@ -4416,6 +4420,7 @@ manual_file_search_and_process() {
 
     case "$pattern" in
     0) cancel_return; return 1 ;;
+    00 | 000 | 0000) exit_script ;;
     esac
 
     if [[ -z "$pattern" ]]; then
@@ -4512,7 +4517,7 @@ manual_file_search_and_process() {
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单      ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
-        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" choice
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
 
         case $choice in
         1) # 复制独立文件
@@ -4523,9 +4528,10 @@ manual_file_search_and_process() {
 
             case "$indices" in
             0) cancel_return "处理搜索到的文件"; continue ;;
+            00 | 000 | 0000) exit_script ;;
             esac
 
-            read -r -e -p "$(echo -e "${gl_bai}请输入目标目录: ")" target_dir
+            read -r -e -p "$(echo -e "${gl_bai}请输入目标目录(${gl_huang}0${gl_bai}返回): ")" target_dir
 
             if [[ ! -d "$target_dir" ]]; then
                 read -r -e -p "$(echo -e "${gl_bai}目标目录不存在，是否创建? (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" create_dir
@@ -4545,6 +4551,7 @@ manual_file_search_and_process() {
                     continue
                     ;;
                 0) cancel_return "处理搜索到的文件"; continue ;;
+                00 | 000 | 0000) exit_script ;;
                 *) handle_y_n; continue ;;
                 esac
             fi
@@ -4579,6 +4586,7 @@ manual_file_search_and_process() {
 
             case "$target_dir" in
             0) cancel_return "处理搜索到的文件"; continue ;;
+            00 | 000 | 0000) exit_script ;;
             esac
 
             if [[ ! -d "$target_dir" ]]; then
@@ -4632,9 +4640,12 @@ manual_file_search_and_process() {
 
             case "$indices" in
             0) cancel_return "处理搜索到的文件"; continue ;;
+            00 | 000 | 0000) exit_script ;;
             esac
 
-            read -r -e -p "$(echo -e "${gl_bai}请输入目标目录: ")" target_dir
+            read -r -e -p "$(echo -e "${gl_bai}请输入目标目录(${gl_huang}0${gl_bai}返回): ")" target_dir
+            [[ "$target_dir" == "00" || "$target_dir" == "000" || "$target_dir" == "0000" ]] && exit_script
+            [ "$target_dir" == "0" ] && { cancel_return; return 1; }
 
             if [[ ! -d "$target_dir" ]]; then
                 read -r -e -p "$(echo -e "${gl_bai}目标目录不存在，是否创建? (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" create_dir
@@ -4704,6 +4715,7 @@ manual_file_search_and_process() {
 
             case "$target_dir" in
             0) cancel_return "处理搜索到的文件"; continue ;;
+            00 | 000 | 0000) exit_script ;;
             esac
 
             if [[ ! -d "$target_dir" ]]; then
@@ -4756,6 +4768,7 @@ manual_file_search_and_process() {
 
             case "$indices" in
             0) cancel_return "处理搜索到的文件"; continue ;;
+            00 | 000 | 0000) exit_script ;;
             esac
 
             echo -e "${gl_bai}${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -4874,6 +4887,7 @@ manual_file_search_and_process() {
 
             case "$idx" in
             0) cancel_return "处理搜索到的文件"; continue ;;
+            00 | 000 | 0000) exit_script ;;
             esac
 
             local file_idx=$((idx - 1))
@@ -4915,6 +4929,7 @@ manual_file_search_and_process() {
 
             case "$idx" in
             0) cancel_return "处理搜索到的文件"; continue ;;
+            00 | 000 | 0000) exit_script ;;
             esac
 
             local file_idx=$((idx - 1))
@@ -4966,8 +4981,11 @@ manual_file_search_and_process() {
 
             case "$rename_mode" in
             0) cancel_return "处理搜索到的文件"; continue ;;
+            00 | 000 | 0000) exit_script ;;
             1) # 添加前缀
-                read -r -e -p "$(echo -e "${gl_bai}请输入要添加的前缀: ")" prefix
+                read -r -e -p "$(echo -e "${gl_bai}请输入要添加的前缀(${gl_huang}0${gl_bai}返回): ")" prefix
+                [[ "$prefix" == "00" || "$prefix" == "000" || "$prefix" == "0000" ]] && exit_script
+                [ "$prefix" == "0" ] && { cancel_return; return 1; }
                 local rename_count=0
                 for file in "${files[@]}"; do
                     local filename
@@ -4982,7 +5000,9 @@ manual_file_search_and_process() {
                 done
                 ;;
             2) # 添加后缀
-                read -r -e -p "$(echo -e "${gl_bai}请输入要添加的后缀 (不含扩展名): ")" suffix
+                read -r -e -p "$(echo -e "${gl_bai}请输入要添加的后缀 (不含扩展名)(${gl_huang}0${gl_bai}返回): ")" suffix
+                [[ "$suffix" == "00" || "$suffix" == "000" || "$suffix" == "0000" ]] && exit_script
+                [ "$suffix" == "0" ] && { cancel_return; return 1; }
                 local rename_count=0
                 for file in "${files[@]}"; do
                     local filename
@@ -5002,8 +5022,12 @@ manual_file_search_and_process() {
                 done
                 ;;
             3) # 替换字符串
-                read -r -e -p "$(echo -e "${gl_bai}请输入要替换的字符串: ")" old_str
-                read -r -e -p "$(echo -e "${gl_bai}请输入替换为的字符串: ")" new_str
+                read -r -e -p "$(echo -e "${gl_bai}请输入要替换的字符串(${gl_huang}0${gl_bai}返回): ")" old_str
+                [[ "$old_str" == "00" || "$old_str" == "000" || "$old_str" == "0000" ]] && exit_script
+                [ "$old_str" == "0" ] && { cancel_return; return 1; }
+                read -r -e -p "$(echo -e "${gl_bai}请输入替换为的字符串(${gl_huang}0${gl_bai}返回): ")" new_str
+                [[ "$new_str" == "00" || "$new_str" == "000" || "$new_str" == "0000" ]] && exit_script
+                [ "$new_str" == "0" ] && { cancel_return; return 1; }
                 local rename_count=0
                 for file in "${files[@]}"; do
                     local filename
@@ -5020,7 +5044,9 @@ manual_file_search_and_process() {
                 done
                 ;;
             4) # 序号重命名
-                read -r -e -p "$(echo -e "${gl_bai}请输入文件名模板 (如: file-###.txt, ### 将被替换为序号): ")" template
+                read -r -e -p "$(echo -e "${gl_bai}请输入文件名模板 (如: file-###.txt, ### 将被替换为序号)(${gl_huang}0${gl_bai}返回): ")" template
+                [[ "$template" == "00" || "$template" == "000" || "$template" == "0000" ]] && exit_script
+                [ "$template" == "0" ] && { cancel_return; return 1; }
                 local rename_count=0
                 local idx=1
                 for file in "${files[@]}"; do
@@ -5070,6 +5096,7 @@ manual_file_search_and_process() {
             local chmod_val=""
             case "$perm_mode" in
             0) cancel_return "处理搜索到的文件"; continue ;;
+            00 | 000 | 0000) exit_script ;;
             1) chmod_val="755" ;;
             2) chmod_val="644" ;;
             3) chmod_val="600" ;;
@@ -5109,6 +5136,7 @@ manual_file_search_and_process() {
 
             case "$idx" in
             0) cancel_return "处理搜索到的文件"; continue ;;
+            00 | 000 | 0000) exit_script ;;
             esac
 
             local file_idx=$((idx - 1))
@@ -5175,7 +5203,7 @@ remove_duplicate_files() {
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单    ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
-        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" choice
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
 
         case $choice in
         1) scan_duplicate_files ;;
@@ -5338,7 +5366,7 @@ interactive_remove_duplicates() {
                 echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单          ${gl_hong}00. ${gl_bai}退出脚本"
                 echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
-                read -r -e -p "$(echo -e "${gl_bai}请选择操作: ")" action
+                read -r -e -p "$(echo -e "${gl_bai}请选择操作(${gl_huang}0${gl_bai}返回): ")" action
 
                 case $action in
                 1) # 保留第一个，删除其他
@@ -5384,7 +5412,9 @@ interactive_remove_duplicates() {
                         fi
                     done
 
-                    read -r -e -p "$(echo -e "${gl_bai}你的选择: ")" keep_index
+                    read -r -e -p "$(echo -e "${gl_bai}你的选择(${gl_huang}0${gl_bai}返回): ")" keep_index
+                    [[ "$keep_index" == "00" || "$keep_index" == "000" || "$keep_index" == "0000" ]] && exit_script
+                    [ "$keep_index" == "0" ] && { cancel_return; return 1; }
 
                     if [[ $keep_index =~ ^[0-9]+$ ]] && [[ $keep_index -ge 1 ]] && [[ $keep_index -le ${#valid_files[@]} ]]; then
                         local keep_file="${valid_files[$((keep_index - 1))]}"
@@ -5489,6 +5519,7 @@ auto_remove_duplicates() {
 
     case "$strategy" in
     0) cancel_return; return ;;
+    00 | 000 | 0000) exit_script ;;
     1 | 2) ;;
     *)
         handle_invalid_input
@@ -5664,7 +5695,7 @@ switch_duplicate_method() {
         echo -e "${gl_hong}0.  ${gl_bai}退出脚本${gl_bai}"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
-        read -r -e -p "$(echo -e "${gl_bai}请选择去重方法: ")" method_choice
+        read -r -e -p "$(echo -e "${gl_bai}请选择去重方法(${gl_huang}0${gl_bai}返回): ")" method_choice
 
         case $method_choice in
         1)
@@ -5695,6 +5726,7 @@ set_duplicate_search_path() {
 
     case "$new_path" in
     0) cancel_return; return ;;
+    00 | 000 | 0000) exit_script ;;
     "") cancel_empty; return ;;
     *)
         if [[ -d "$new_path" ]]; then
@@ -5898,6 +5930,7 @@ preview_file_content() {
         fi
 
         read -r -e -p "$(echo -e "${gl_bai}请选择 (${gl_lv}1${gl_bai}-${gl_huang}$file_count${gl_bai}) 或操作键(${gl_huang}0${gl_bai}返回): ")" input
+        [[ "$input" == "00" || "$input" == "000" || "$input" == "0000" ]] && exit_script
 
         case "$input" in
         n | N)
@@ -6044,6 +6077,7 @@ preview_file_content() {
                     fi
 
                     read -r -e -p "$(echo -e "${gl_bai}请输入你的选择 (${gl_huang}0${gl_bai}返回): ")" content_input
+                    [[ "$content_input" == "00" || "$content_input" == "000" || "$content_input" == "0000" ]] && exit_script
 
                     case "$content_input" in
                     n | N)
@@ -6071,7 +6105,9 @@ preview_file_content() {
                         fi
                         ;;
                     j | J)
-                        read -r -e -p "$(echo -e "${gl_bai}请输入要跳转的行号 (1-$total_lines): ")" jump_line
+                        read -r -e -p "$(echo -e "${gl_bai}请输入要跳转的行号 (1-$total_lines)(${gl_huang}0${gl_bai}返回): ")" jump_line
+                        [[ "$jump_line" == "00" || "$jump_line" == "000" || "$jump_line" == "0000" ]] && exit_script
+                        [ "$jump_line" == "0" ] && { cancel_return; return 1; }
                         if [[ "$jump_line" =~ ^[0-9]+$ ]] && [[ $jump_line -ge 1 ]] && [[ $jump_line -le $total_lines ]]; then
                             content_page=$(((jump_line - 1) / page_size))
                         else
@@ -6084,7 +6120,9 @@ preview_file_content() {
                         echo -e "${gl_bai}${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                         echo -e "${gl_bai}搜索文件内容: ${gl_huang}$preview_file${gl_bai}"
                         echo -e "${gl_bai}${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-                        read -r -e -p "$(echo -e "${gl_bai}请输入搜索关键词: ")" search_term
+                        read -r -e -p "$(echo -e "${gl_bai}请输入搜索关键词(${gl_huang}0${gl_bai}返回): ")" search_term
+                        [[ "$search_term" == "00" || "$search_term" == "000" || "$search_term" == "0000" ]] && exit_script
+                        [ "$search_term" == "0" ] && { cancel_return; return 1; }
                         if [[ -n "$search_term" ]]; then
                             echo -e "${gl_bai}搜索 '${gl_huang}${search_term}${gl_bai}' 的结果:${gl_bai}"
                             echo -e "${gl_bai}${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -6258,6 +6296,7 @@ linux_script_manager() {
 
         case "$choice" in
         0) cancel_return; return ;;
+        00 | 000 | 0000) exit_script ;;
         [1-9]*)
             if [ "$choice" -le "${#scripts[@]}" ] 2>/dev/null && [ "$choice" -gt 0 ] 2>/dev/null; then
                 local selected_script="${scripts[$((choice - 1))]}"
@@ -6371,6 +6410,7 @@ linux_script_manager() {
 
             case "$script_input" in
             0) cancel_return; return ;;
+            00 | 000 | 0000) exit_script ;;
             [1-9]*)
                 if [ "$script_input" -le "${#scripts[@]}" ] 2>/dev/null && [ "$script_input" -gt 0 ] 2>/dev/null; then
                     local selected_script="${scripts[$((script_input - 1))]}"
@@ -6612,7 +6652,7 @@ linux_script_manager() {
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单         ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
-        read -r -e -p "请输入你的选择: " choice
+        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
 
         case $choice in
         1)  show_docker_update_menu ;;                                          # Docker更新脚本
@@ -7195,7 +7235,7 @@ tv_rename_ultimate() {
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             echo -e "${gl_hong}0.  ${gl_bai}退出脚本${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" choice
+            read -r -e -p "$(echo -e "${gl_bai}请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
             case $choice in
             1)
                 clear
@@ -7287,6 +7327,7 @@ tv_rename_ultimate() {
                 echo -e "${gl_bai}指定: ${gl_bai}手动输入自定义前缀${gl_bai}"
                 echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                 read -r -e -p "$(echo -e "${gl_bai}请输入序号或自定义前缀 (${gl_huang}0${gl_bai}返回): ")" input_prefix
+                [[ "$input_prefix" == "00" || "$input_prefix" == "000" || "$input_prefix" == "0000" ]] && exit_script
                 [[ "$input_prefix" == "0" ]] && continue
                 if [[ "$input_prefix" =~ ^[0-9]+$ ]] && [ "$input_prefix" -ge 1 ] && [ "$input_prefix" -le ${#candidates[@]} ]; then
                     PREFIX="${candidates[$((input_prefix - 1))]}"
@@ -7341,6 +7382,7 @@ tv_rename_ultimate() {
                 echo -e "${gl_bai}示例: ${gl_bufan}01${gl_bai} 表示第 ${gl_bufan}1${gl_bai} 季 (将显示为 S01)${gl_bai}"
                 echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                 read -r -e -p "$(echo -e "${gl_bai}请输入季号 (当前: ${gl_lv}S${SEASON}${gl_bai}，回车保持，${gl_huang}0${gl_bai}返回): ")" input_season
+                [[ "$input_season" == "00" || "$input_season" == "000" || "$input_season" == "0000" ]] && exit_script
                 [[ "$input_season" == "0" ]] && continue
                 if [ -z "$input_season" ]; then
                     echo -e "${gl_bai}保持当前季号: S${SEASON}${gl_bai}"
@@ -7378,6 +7420,7 @@ tv_rename_ultimate() {
                 echo -e "${gl_bai}示例: ${gl_bufan}26${gl_bai} 表示从第 ${gl_bufan}26${gl_bai} 集开始编号${gl_bai}"
                 echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                 read -r -e -p "$(echo -e "${gl_bai}请输入起始集数 (当前: ${gl_lv}E$(safe_printf "%02d" "$START_EP")${gl_bai}，回车保持，${gl_huang}0${gl_bai}返回): ")" input_start
+                [[ "$input_start" == "00" || "$input_start" == "000" || "$input_start" == "0000" ]] && exit_script
                 [[ "$input_start" == "0" ]] && continue
                 if [ -z "$input_start" ]; then
                     echo -e "${gl_bai}保持当前起始集数: E$(safe_printf "%02d" "$START_EP")${gl_bai}"
@@ -7666,6 +7709,7 @@ tv_rename_ultimate() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
         read -r -e -p "$(echo -e "${gl_bai}要创建多少个测试文件? (默认: ${gl_lv}16${gl_bai}, ${gl_huang}0${gl_bai}返回): ")" file_count
+        [[ "$file_count" == "00" || "$file_count" == "000" || "$file_count" == "0000" ]] && exit_script
 
         [[ "$file_count" == "0" ]] && return 1
 
@@ -7781,6 +7825,7 @@ tv_rename_ultimate() {
 
         while true; do
             read -r -e -p "$(echo -e "${gl_bai}请输入目标目录 (${gl_huang}0${gl_bai}返回): ")" target_dir
+            [[ "$target_dir" == "00" || "$target_dir" == "000" || "$target_dir" == "0000" ]] && exit_script
 
             [[ "$target_dir" == "0" ]] && return 1
 
@@ -7958,7 +8003,7 @@ tv_rename_ultimate() {
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单       ${gl_hong}00. ${gl_bai}退出脚本"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" choice
+            read -r -e -p "$(echo -e "${gl_bai}请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
 
             case $choice in
             1)  enter_directory "电视剧文件重命名" ;;                  # 进入电视剧所在目录
@@ -8245,7 +8290,9 @@ rz_upload_compressed_file() {
             echo -e "  ${gl_lv}${i}.${gl_bai} $f ${gl_huang}($(du -h "$f" 2>/dev/null | cut -f1)${gl_bai})"
             ((i++))
         done
-        read -r -e -p "$(echo -e "${gl_bai}请选择要处理的文件编号 [1-${#new_files[@]}]: ")" choice
+        read -r -e -p "$(echo -e "${gl_bai}请选择要处理的文件编号 [1-${#new_files[@]}](${gl_huang}0${gl_bai}返回): ")" choice
+        [[ "$choice" == "00" || "$choice" == "000" || "$choice" == "0000" ]] && exit_script
+        [ "$choice" == "0" ] && { cancel_return; return 1; }
         if [[ "$choice" =~ ^[0-9]+$ ]] && (( choice >= 1 && choice <= ${#new_files[@]} )); then
             zip_file="${new_files[$((choice-1))]}"
         else
@@ -8397,6 +8444,7 @@ rz_download_folder() {
 
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     read -r -e -p "$(echo -e "${gl_bai}请输入要下载的文件夹序号 (${gl_huang}0${gl_bai})返回: ")" dir_choice
+    [[ "$dir_choice" == "00" || "$dir_choice" == "000" || "$dir_choice" == "0000" ]] && exit_script
 
     [ "$dir_choice" = "0" ] && return 1
 
@@ -8425,7 +8473,7 @@ rz_download_folder() {
     echo -e "${gl_bufan}3.${gl_bai} tar.bz2"
     echo -e "${gl_bufan}4.${gl_bai} tar.xz"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-    read -r -e -p "$(echo -e "${gl_bai}请输入你的选择 ${gl_bai}[${gl_lv}1${gl_bai}-${gl_huang}4${gl_bai}]: ")" format_choice
+    read -r -e -p "$(echo -e "${gl_bai}请输入你的选择 ${gl_bai}[${gl_lv}1${gl_bai}-${gl_huang}4${gl_bai}](${gl_huang}0${gl_bai}返回): ")" format_choice
 
     case $format_choice in
         1)
@@ -8494,6 +8542,8 @@ rz_download_folder() {
                 return 1
             fi
             ;;
+        0) cancel_return; return ;;
+        00 | 000 | 0000) exit_script ;;
         *)
             log_warn "无效选择，使用默认tar.gz格式"
             zip_file="${zip_file}.tar.gz"
@@ -8546,7 +8596,9 @@ rz_download_files_interactive() {
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
     local search_pattern
-    read -r -e -p "$(echo -e "${gl_bai}请输入文件搜索模式 (如: *.txt, *.sh, 留空显示所有): ")" search_pattern
+    read -r -e -p "$(echo -e "${gl_bai}请输入文件搜索模式 (如: *.txt, *.sh, 留空显示所有)(${gl_huang}0${gl_bai}返回): ")" search_pattern
+    [[ "$search_pattern" == "00" || "$search_pattern" == "000" || "$search_pattern" == "0000" ]] && exit_script
+    [ "$search_pattern" == "0" ] && { cancel_return; return 1; }
 
     if [[ -z "$search_pattern" ]]; then
         search_pattern="*"
@@ -8596,6 +8648,7 @@ rz_download_files_interactive() {
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     echo -e "${gl_bai}输入: ${gl_huang}单个序号${gl_bai} 或 ${gl_huang}多个序号用逗号分隔${gl_bai} 或 ${gl_huang}范围如1-5${gl_bai}"
     read -r -e -p "$(echo -e "${gl_bai}请选择要下载的文件 (${gl_huang}0${gl_bai})返回: ")" file_choices
+    [[ "$file_choices" == "00" || "$file_choices" == "000" || "$file_choices" == "0000" ]] && exit_script
 
     [ "$file_choices" = "0" ] && return 1
 
@@ -8953,7 +9006,7 @@ rz_create_test_files() {
     echo -e "${gl_bufan}4. ${gl_bai}创建随机文件"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
-    read -r -e -p "$(echo -e "${gl_bai}请选择 [1-4]: ")" test_choice
+    read -r -e -p "$(echo -e "${gl_bai}请选择 [1-4](${gl_huang}0${gl_bai}返回): ")" test_choice
 
     case $test_choice in
         1)
@@ -8986,6 +9039,7 @@ rz_create_test_files() {
             fi
             ;;
         0) cancel_return; return ;;
+        00 | 000 | 0000) exit_script ;;
         *) handle_invalid_input ;;
     esac
 
@@ -9047,7 +9101,7 @@ file_transfer_manager() {
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单        ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
-        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" choice
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
 
         case $choice in
         1)  enter_directory "文件传输管理器" ;;                       # 进入指定目录
@@ -9190,7 +9244,7 @@ temp_dir_menu() {
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单       ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
-        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" choice
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
 
         case "$choice" in
         1)  enter_directory "常用工具" ;;                                     # 进入指定目录
@@ -9252,6 +9306,7 @@ file_chmod() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
         read -r -e -p "$(echo -e "${gl_bai}请输入文件序号(${gl_huang}1${gl_bai}-${gl_lv}${LIST_FILES_COUNT}${gl_bai})或文件名(${gl_huang}0${gl_bai}返回): ")" user_input
+        [[ "$user_input" == "00" || "$user_input" == "000" || "$user_input" == "0000" ]] && exit_script
 
         [ -z "$user_input" ] && { cancel_empty "重新输入"; continue; }
         [ "$user_input" = "0" ] && { cancel_return "$return_target"; break; }
@@ -9362,6 +9417,7 @@ search_file_here() {
             echo -e "${gl_zi}>>> ${gl_huang}文件${gl_zi}模糊搜索${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             read -r -e -p "$(echo -e "${gl_bai}请输入搜索关键词 (${gl_huang}0${gl_bai}返回): ")" keyword
+            [[ "$keyword" == "00" || "$keyword" == "000" || "$keyword" == "0000" ]] && exit_script
 
             [[ "$keyword" == "0" ]] &&  break
             [[ -z "$keyword" ]] && continue
@@ -9511,6 +9567,7 @@ search_here() {
             ls --color=auto -x
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             read -r -e -p "$(echo -e "${gl_bai}请输入要搜索的关键词 (${gl_huang}0${gl_bai}返回): ")" keyword
+            [[ "$keyword" == "00" || "$keyword" == "000" || "$keyword" == "0000" ]] && exit_script
             [[ "$keyword" == "0" ]] && break
             [[ -z "$keyword" ]] && { cancel_empty "重新输入"; continue; }
         fi
@@ -9768,6 +9825,7 @@ docker_container_create() {
     echo -e "${gl_zi}>>> 创建新的容器${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     read -r -e -p "$(echo -e "${gl_bai}请输入创建命令(${gl_huang}0${gl_bai}返回): ")" dockername
+    [[ "$dockername" == "00" || "$dockername" == "000" || "$dockername" == "0000" ]] && exit_script
     [ "$dockername" = "0" ] && { cancel_return "容器操作"; return 1; }
     $dockername
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -9779,6 +9837,7 @@ docker_container_start() {
     echo -e "${gl_zi}>>> 启动指定容器${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     read -r -e -p "$(echo -e "${gl_bai}请输入容器名（多个容器名请用空格分隔）(${gl_huang}0${gl_bai}返回): ")" dockername
+    [[ "$dockername" == "00" || "$dockername" == "000" || "$dockername" == "0000" ]] && exit_script
     [ "$dockername" = "0" ] && { cancel_return "容器操作"; return 1; }
     echo -ne "${gl_huang}正在启动 ${gl_lv}$dockername ${gl_huang}容器 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}\c"
     sleep_fractional 0.5
@@ -9799,6 +9858,7 @@ docker_container_stop() {
     echo -e "${gl_zi}>>> 停止指定容器${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     read -r -e -p "$(echo -e "${gl_bai}请输入容器名（多个容器名请用空格分隔）(${gl_huang}0${gl_bai}返回): ")" dockername
+    [[ "$dockername" == "00" || "$dockername" == "000" || "$dockername" == "0000" ]] && exit_script
     [ "$dockername" = "0" ] && { cancel_return "容器操作"; return 1; }
     echo -ne "${gl_huang}正在停止 ${gl_lv}$dockername ${gl_huang}容器 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}\c"
     sleep_fractional 0.5
@@ -9838,6 +9898,7 @@ docker_container_remove() {
             break_end
             ;;
         0) cancel_return "容器操作"; return 1 ;;
+        00 | 000 | 0000) exit_script ;;
         *) handle_y_n ;;
     esac
 }
@@ -9847,6 +9908,7 @@ docker_container_restart() {
     echo -e "${gl_zi}>>> 重启指定容器${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     read -r -e -p "$(echo -e "${gl_bai}请输入容器名（多个容器名请用空格分隔）(${gl_huang}0${gl_bai}返回): ")" dockername
+    [[ "$dockername" == "00" || "$dockername" == "000" || "$dockername" == "0000" ]] && exit_script
     [ "$dockername" = "0" ] && { cancel_return "容器操作"; return 1; }
 
     if [ -z "$dockername" ]; then
@@ -9873,6 +9935,7 @@ docker_container_start_all() {
     echo -e "${gl_zi}>>> 启动所有容器${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     read -r -e -p "$(echo -e "${gl_bai}确定启动所有容器吗？(${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai})(${gl_huang}0${gl_bai}返回): ")" choice
+    [[ "$choice" == "00" || "$choice" == "000" || "$choice" == "0000" ]] && exit_script
     case "$choice" in
         [Yy])
             echo -ne "${gl_huang}正在启动已停止的容器 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}\c"
@@ -9898,6 +9961,7 @@ docker_container_stop_all() {
     echo -e "${gl_zi}>>> 停止所有容器${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     read -r -e -p "$(echo -e "${gl_bai}确定停止所有容器吗？(${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai})(${gl_huang}0${gl_bai}返回): ")" choice
+    [[ "$choice" == "00" || "$choice" == "000" || "$choice" == "0000" ]] && exit_script
     case "$choice" in
         [Yy])
             running_containers=$(docker ps -q)
@@ -9928,6 +9992,7 @@ docker_container_remove_all() {
     echo -e "${gl_zi}>>> 删除所有容器${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     read -r -e -p "$(echo -e "${gl_bai}确定删除所有容器吗？(${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai})(${gl_huang}0${gl_bai}返回): ")" choice
+    [[ "$choice" == "00" || "$choice" == "000" || "$choice" == "0000" ]] && exit_script
     case "$choice" in
         [Yy])
             echo -ne "${gl_huang}正在删除所有容器 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}\c"
@@ -9953,6 +10018,7 @@ docker_container_restart_all() {
     echo -e "${gl_zi}>>> 重启所有容器${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     read -r -e -p "$(echo -e "${gl_bai}确定重启所有容器吗？(${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai})(${gl_huang}0${gl_bai}返回): ")" choice
+    [[ "$choice" == "00" || "$choice" == "000" || "$choice" == "0000" ]] && exit_script
     case "$choice" in
         [Yy])
             container_ids=$(docker ps -q)
@@ -9984,6 +10050,7 @@ docker_container_exec() {
     echo -e "${gl_zi}>>> 进入指定容器${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     read -r -e -p "$(echo -e "${gl_bai}请输入容器名(${gl_huang}0${gl_bai}返回): ")" dockername
+    [[ "$dockername" == "00" || "$dockername" == "000" || "$dockername" == "0000" ]] && exit_script
     [ "$dockername" = "0" ] && { cancel_return "容器操作"; return 1; }
     docker exec -it "$dockername" /bin/sh
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -9995,6 +10062,7 @@ docker_container_logs() {
     echo -e "${gl_zi}>>> 查看容器日志${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     read -r -e -p "$(echo -e "${gl_bai}请输入容器名(${gl_huang}0${gl_bai}返回): ")" dockername
+    [[ "$dockername" == "00" || "$dockername" == "000" || "$dockername" == "0000" ]] && exit_script
     [ "$dockername" = "0" ] && { cancel_return "容器操作"; return 1; }
     docker logs "$dockername"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -10024,6 +10092,7 @@ docker_container_open_port() {
     echo -e "${gl_zi}>>> 开启容器端口访问${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     read -r -e -p "$(echo -e "${gl_bai}请输入容器名(${gl_huang}0${gl_bai}返回): ")" docker_name
+    [[ "$docker_name" == "00" || "$docker_name" == "000" || "$docker_name" == "0000" ]] && exit_script
     [ "$docker_name" = "0" ] && { cancel_return "容器操作"; return 1; }
     ip_address
     clear_container_rules "$docker_name" "$ipv4_address"
@@ -10039,6 +10108,7 @@ docker_container_close_port() {
     echo -e "${gl_zi}>>> 关闭容器端口访问${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     read -r -e -p "$(echo -e "${gl_bai}请输入容器名(${gl_huang}0${gl_bai}返回): ")" docker_name
+    [[ "$docker_name" == "00" || "$docker_name" == "000" || "$docker_name" == "0000" ]] && exit_script
     [ "$docker_name" = "0" ] && { cancel_return "容器操作"; return 1; }
     ip_address
     block_container_port "$docker_name" "$ipv4_address"
@@ -10075,7 +10145,7 @@ docker_ps() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单           ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "请输入你的选择: " sub_choice
+        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" sub_choice
         case $sub_choice in
         1)  docker_container_create ;;              # 创建新的容器
         2)  docker_container_start ;;               # 启动指定容器
@@ -10151,7 +10221,7 @@ show_prune_menu() {
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单"
         echo -e "${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" psel
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择(${gl_huang}0${gl_bai}返回): ")" psel
 
         case $psel in
         1) docker_image_cleanup_dangling ;;     # 清理悬空镜像
@@ -10267,6 +10337,7 @@ docker_download_load() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
         read -r -e -p "$(echo -e "${gl_bai}请输入镜像压缩包的下载链接(${gl_huang}0${gl_bai}返回): ")" download_url
+        [[ "$download_url" == "00" || "$download_url" == "000" || "$download_url" == "0000" ]] && exit_script
 
         [ "$download_url" == "0" ] && { cancel_return; return 1; }
         [ -z "$download_url" ] && return 1
@@ -10570,13 +10641,14 @@ docker_image() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单           ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "请输入你的选择: " sub_choice
+        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" sub_choice
         case $sub_choice in
         1)
             echo -e ""
             echo -e "${gl_huang}>>> 获取指定镜像${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            read -r -e -p "请输入镜像名（多个镜像名请用空格分隔）: " imagenames
+            read -r -e -p "$(echo -e "请输入镜像名（多个镜像名请用空格分隔）(${gl_huang}0${gl_bai}返回): ")" imagenames
+            [[ "$imagenames" == "00" || "$imagenames" == "000" || "$imagenames" == "0000" ]] && exit_script
             [ "$imagenames" = "0" ] && continue
             for name in $imagenames; do
                 echo -e "${gl_huang}正在获取镜像: $name${gl_bai}"
@@ -10589,7 +10661,8 @@ docker_image() {
             echo -e ""
             echo -e "${gl_huang}>>> 更新指定镜像${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            read -r -e -p "请输入镜像名（多个镜像名请用空格分隔）: " imagenames
+            read -r -e -p "$(echo -e "请输入镜像名（多个镜像名请用空格分隔）(${gl_huang}0${gl_bai}返回): ")" imagenames
+            [[ "$imagenames" == "00" || "$imagenames" == "000" || "$imagenames" == "0000" ]] && exit_script
             [ "$imagenames" = "0" ] && continue
             for name in $imagenames; do
                 echo -e "${gl_huang}正在更新镜像: $name${gl_bai}"
@@ -10609,6 +10682,7 @@ docker_image() {
             echo -e "${gl_bai}删除指定镜像：可输入 ${gl_huang}nginx:tag${gl_bai} 或 ${gl_huang}镜像ID${gl_bai}（多个用空格分隔）"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             read -r -e -p "$(echo -e "${gl_bai}请输入你的选择 (${gl_huang}0${gl_bai}返回): ")" img_list
+            [[ "$img_list" == "00" || "$img_list" == "000" || "$img_list" == "0000" ]] && exit_script
 
             [[ -z "$img_list" ]] && continue
             [[ "$img_list" == "0" ]] && continue
@@ -10704,6 +10778,7 @@ docker_image() {
             echo -e "${gl_zi}>>> 请输入要加载的备份文件编号:${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             read -r -e -p "$(echo -e "${gl_bai}请输入你的选择(${gl_huang}0${gl_bai}返回): ")" file_num
+            [[ "$file_num" == "00" || "$file_num" == "000" || "$file_num" == "0000" ]] && exit_script
 
             [[ -z "$file_num" ]] && continue
             [[ "$file_num" == "0" ]] && continue
@@ -10801,6 +10876,7 @@ docker_image() {
                 echo -e "${gl_zi}>> 为镜像打标签${gl_bai}"
                 echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                 read -r -e -p "$(echo -e "${gl_bai}请输入源镜像名称 (格式: ${gl_lv}nginx:tag${gl_bai} 或 ${gl_lv}image_id${gl_bai})(${gl_huang}0${gl_bai}返回): ")" source_image
+                [[ "$source_image" == "00" || "$source_image" == "000" || "$source_image" == "0000" ]] && exit_script
 
                 [[ "$source_image" == "0" ]] && break
                 [[ -z "$source_image" ]] && { cancel_empty "重新输入"; continue; }
@@ -10810,8 +10886,12 @@ docker_image() {
                     continue # 继续循环，重新显示当前界面
                 fi
 
-                read -r -e -p "$(echo -e "${gl_bai}请输入目标镜像名称 (${gl_huang}不含标签${gl_bai}): ")" target_name
-                read -r -e -p "$(echo -e "${gl_bai}请输入目标镜像标签 [${gl_huang}默认: latest]${gl_bai}: ")" target_tag
+                read -r -e -p "$(echo -e "${gl_bai}请输入目标镜像名称 (${gl_huang}不含标签${gl_bai})(${gl_huang}0${gl_bai}返回): ")" target_name
+                [[ "$target_name" == "00" || "$target_name" == "000" || "$target_name" == "0000" ]] && exit_script
+                [ "$target_name" == "0" ] && { cancel_return; return 1; }
+                read -r -e -p "$(echo -e "${gl_bai}请输入目标镜像标签 [${gl_huang}默认: latest]${gl_bai}(${gl_huang}0${gl_bai}返回): ")" target_tag
+                [[ "$target_tag" == "00" || "$target_tag" == "000" || "$target_tag" == "0000" ]] && exit_script
+                [ "$target_tag" == "0" ] && { cancel_return; return 1; }
                 target_tag=${target_tag:-latest}
 
                 target_image="$target_name:$target_tag"
@@ -10957,6 +11037,7 @@ docker_image() {
             local selected_idx=1
             if [[ ${#uploaded_files[@]} -gt 1 ]]; then
                 read -r -e -p "$(echo -e "请选择要加载的镜像文件编号 [${gl_lv}1-${#uploaded_files[@]}${gl_bai}] (默认: 1, ${gl_hong}0${gl_bai}跳过): ")" selected_idx
+                [[ "$selected_idx" == "00" || "$selected_idx" == "000" || "$selected_idx" == "0000" ]] && exit_script
                 selected_idx=${selected_idx:-1}
 
                 if [[ "$selected_idx" == "0" ]]; then
@@ -11519,7 +11600,7 @@ linux_iptables_panel() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单          ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "请输入你的选择: " sub_choice
+        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" sub_choice
         case $sub_choice in
         1)
             read -r -e -p "请输入开放的端口号: " o_port
@@ -12648,7 +12729,7 @@ iptables_manager() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单      ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "请输入你的选择: " choice
+        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
 
         case $choice in
         1) iptables_on ;;  # 开启防火墙
@@ -12659,6 +12740,7 @@ iptables_manager() {
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
             read -r -e -p "$(echo -e "${gl_bai}请输入要放行的端口号 (${gl_huang}0${gl_bai}返回): ")" port
+            [[ "$port" == "00" || "$port" == "000" || "$port" == "0000" ]] && exit_script
 
             [[ -z "$port" ]] && continue
             [[ "$port" == "0" ]] && continue
@@ -12713,6 +12795,7 @@ iptables_manager() {
             echo -e "${gl_zi}>>> 删除指定端口规则${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             read -r -e -p "$(echo -e "${gl_bai}请输入要删除的端口号 (${gl_huang}0${gl_bai}返回): ")" port
+            [[ "$port" == "00" || "$port" == "000" || "$port" == "0000" ]] && exit_script
 
             [[ -z "$port" ]] && continue
             [[ "$port" == "0" ]] && continue
@@ -12750,6 +12833,7 @@ iptables_manager() {
             echo -e "${gl_zi}>>> 封禁指定端口（TCP）${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             read -r -e -p "$(echo -e "${gl_bai}请输入要封禁的端口号 (${gl_huang}0${gl_bai}返回): ")" port
+            [[ "$port" == "00" || "$port" == "000" || "$port" == "0000" ]] && exit_script
 
             [[ -z "$port" ]] && continue
             [[ "$port" == "0" ]] && continue
@@ -12827,6 +12911,7 @@ iptables_manager() {
             echo -e "${gl_zi}>>> 解除端口封禁并允许指定端口${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             read -r -e -p "$(echo -e "${gl_bai}请输入要解除封禁的端口号 (${gl_huang}0${gl_bai}返回): ")" port
+            [[ "$port" == "00" || "$port" == "000" || "$port" == "0000" ]] && exit_script
 
             [[ -z "$port" ]] && continue
             [[ "$port" == "0" ]] && continue
@@ -13350,6 +13435,7 @@ fail2ban_restore_config() {
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
     read -r -e -p "$(echo -e "输入文件名还原指定备份，${gl_bufan}回车${gl_bai}还原最新备份，${gl_huang}0${gl_bai}返回: ")" filename
+    [[ "$filename" == "00" || "$filename" == "000" || "$filename" == "0000" ]] && exit_script
 
     [[ -z "$filename" ]] && return 1
     [[ "$filename" == "0" ]] && return 1
@@ -13500,7 +13586,7 @@ web_security() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单        ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "请输入你的选择: " sub_choice
+        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" sub_choice
 
         case $sub_choice in
         1)  fail2ban_stop ;;                    # 停止防御程序
@@ -13589,7 +13675,7 @@ web_optimization() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单        ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "请输入你的选择: " sub_choice
+        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" sub_choice
         case $sub_choice in
         1)
             local cpu_cores
@@ -13986,7 +14072,7 @@ docker_app() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单   ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "请输入你的选择: " choice
+        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
         case $choice in
         1)
             setup_docker_dir
@@ -14111,7 +14197,7 @@ docker_app_plus() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单   ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "输入你的选择: " choice
+        read -r -e -p "$(echo -e "输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
         case $choice in
         1)
             setup_docker_dir
@@ -14682,7 +14768,7 @@ stream_panel() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单     ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "输入你的选择: " choice
+        read -r -e -p "$(echo -e "输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
         case $choice in
         1)
             nginx_install_status
@@ -15048,7 +15134,7 @@ install_panel() {
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单"
         echo -e "${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "请输入你的选择: " choice
+        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
         case $choice in
         1)
             check_disk_space 1
@@ -15364,9 +15450,9 @@ frps_panel() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_bufan}7.  ${gl_bai}允许IP+端口访问       ${gl_bufan}8. ${gl_bai}阻止IP+端口访问"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        echo -e "${gl_huang}00. ${gl_bai}刷新服务状态         ${gl_huang}0.  ${gl_bai}返回上一级选单"
+        echo -e "${gl_bufan}4.  ${gl_bai}刷新服务状态      ${gl_huang}0.  ${gl_bai}返回上一级选单      ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "输入你的选择: " choice
+        read -r -e -p "$(echo -e "输入你的选择(${gl_huang}0${gl_bai}返回 / ${gl_hong}00${gl_bai}退出): ")" choice
         case $choice in
         1)
             mf_pkg_install jq grep ss
@@ -15422,10 +15508,10 @@ frps_panel() {
             [ -z "$frps_port" ] && continue
             block_host_port "$frps_port" "$ipv4_address"
             ;;
-        00)
-            echo "已经刷新FRP服务状态"
-            ;;
+        4)
+            echo "已经刷新FRP服务状态" ;;
         0) cancel_return; break ;;
+        00 | 000 | 0000) exit_script ;;
         *) handle_invalid_input ;;
         esac
     done
@@ -15457,7 +15543,7 @@ frpc_panel() {
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单"
         echo -e "${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "输入你的选择: " choice
+        read -r -e -p "$(echo -e "输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
         case $choice in
         1)
             mf_pkg_install jq grep ss
@@ -15537,7 +15623,7 @@ yt_menu_pro() {
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单"
         echo -e "${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "请输入选项编号: " choice
+        read -r -e -p "$(echo -e "请输入选项编号(${gl_huang}0${gl_bai}返回): ")" choice
 
         case $choice in
         1)
@@ -15864,7 +15950,7 @@ linux_set_dns_ui() {
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单"
         echo -e "${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "请输入你的选择: " Limiting
+        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" Limiting
         case "$Limiting" in
         1)
             local dns1_ipv4="1.1.1.1"
@@ -16000,7 +16086,8 @@ fetch_remote_ssh_keys() {
 
     if [[ -z "${keys_url}" ]]; then
         echo -e "${gl_lv}https://example.com/ssh/your_ssh_key.txt${gl_bai}"
-        read -r -e -p "$(echo -e "${gl_bai}请输入您的远端公钥URL(${gl_huang}0${gl_bai}返回)"：)" keys_url
+        read -r -e -p "$(echo -e "${gl_bai}请输入您的远端公钥URL(${gl_huang}0${gl_bai}返回): ")" keys_url
+        [[ "$keys_url" == "00" || "$keys_url" == "000" || "$keys_url" == "0000" ]] && exit_script
         [[ -z "$keys_url" ]] && return 1
         [[ "$keys_url" == "0" ]] && return 1
     fi
@@ -16242,7 +16329,7 @@ linux_dd_xitong() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单         ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "请选择要重装的系统: " sys_choice
+        read -r -e -p "$(echo -e "请选择要重装的系统(${gl_huang}0${gl_bai}返回): ")" sys_choice
         case "$sys_choice" in
 
         1)
@@ -16492,7 +16579,7 @@ linux_elrepo() {
             echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单"
             echo -e "${gl_hong}00. ${gl_bai}退出脚本"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            read -r -e -p "请输入你的选择: " sub_choice
+            read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" sub_choice
 
             case $sub_choice in
             1)
@@ -16598,7 +16685,7 @@ linux_clamav() {
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单"
         echo -e "${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "请输入你的选择: " sub_choice
+        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" sub_choice
         case $sub_choice in
         1)
             install_docker
@@ -16812,7 +16899,7 @@ linux_Kernel_optimize() {
         echo -e "${gl_hong}00. ${gl_bai}退出脚本${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级菜单${gl_bai}"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "请输入你的选择: " sub_choice
+        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" sub_choice
         case $sub_choice in
         1)
             cd ~ || return
@@ -16904,7 +16991,7 @@ linux_language() {
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单"
         echo -e "${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "输入你的选择: " choice
+        read -r -e -p "$(echo -e "输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
 
         case $choice in
         1)
@@ -16956,7 +17043,7 @@ linux_shell_bianse() {
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单"
         echo -e "${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "输入你的选择: " choice
+        read -r -e -p "$(echo -e "输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
 
         case $choice in
         1)
@@ -17020,7 +17107,7 @@ linux_trash() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单      ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "输入你的选择: " choice
+        read -r -e -p "$(echo -e "输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
 
         case $choice in
         1)
@@ -17082,6 +17169,7 @@ create_backup() {
     log_info "  - 直接回车将使用默认目录 (/etc /usr /home)"
 
     read -r -e -p "$(echo -e "${gl_bai}请输入要备份的目录 (多个目录用空格分隔，直接回车则使用默认目录) (${gl_huang}0${gl_bai}返回): ")" input
+    [[ "$input" == "00" || "$input" == "000" || "$input" == "0000" ]] && exit_script
 
     [[ "$input" == "0" ]] && return 1
 
@@ -17135,6 +17223,7 @@ restore_backup() {
 
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     read -r -e -p "$(echo -e "${gl_bai}请输入要恢复的备份文件名 (${gl_huang}0${gl_bai}返回): ")" BACKUP_NAME
+    [[ "$BACKUP_NAME" == "00" || "$BACKUP_NAME" == "000" || "$BACKUP_NAME" == "0000" ]] && exit_script
 
     [[ "$BACKUP_NAME" == "0" ]] && return 1
 
@@ -17191,6 +17280,7 @@ delete_backup() {
 
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     read -r -e -p "$(echo -e "${gl_bai}请输入要删除的备份文件名 (${gl_huang}0${gl_bai}返回): ")" BACKUP_NAME
+    [[ "$BACKUP_NAME" == "00" || "$BACKUP_NAME" == "000" || "$BACKUP_NAME" == "0000" ]] && exit_script
 
     [[ "$BACKUP_NAME" == "0" ]] && return 1
 
@@ -17243,7 +17333,7 @@ linux_backup() {
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单"
         echo -e "${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "请输入你的选择: " choice
+        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
 
         case $choice in
         1) create_backup ;;
@@ -17356,9 +17446,10 @@ mf_pick_sync_mode() {
     echo -e "${gl_bufan}0. ${gl_bai}返回"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     local mode
-    read -r -e -p "请输入你的选择: " mode
+    read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" mode
     case $mode in
     0) return 1 ;;
+    00 | 000 | 0000) exit_script ;;
     1) MF_SYNC_OPTIONS="-avhz --progress" ;;
     2) MF_SYNC_OPTIONS="-avhz --progress --delete-delay" ;;
     3) MF_SYNC_OPTIONS="-avhz --progress --delete" ;;
@@ -17455,6 +17546,7 @@ mf_conn_pick_defaults() {
 
     mf_ssh_connections_list_table
     read -r -e -p "请选择连接序号 (${gl_huang}0${gl_bai} 手动输入): " pick
+    [[ "$pick" == "00" || "$pick" == "000" || "$pick" == "0000" ]] && exit_script
     [[ "$pick" == "0" || -z "$pick" ]] && return 1
 
     local line c_name c_ip c_user c_port secret auth="password"
@@ -17532,6 +17624,7 @@ mf_backup_root_set() {
     echo -e "${gl_huang}>>> 设置默认备份根目录${gl_bai}"
     echo -e "${gl_bai}当前: ${gl_huang}$current${gl_bai}"
     read -r -e -p "新目录 (回车保持当前, 0 返回): " root
+    [[ "$root" == "00" || "$root" == "000" || "$root" == "0000" ]] && exit_script
     [[ "$root" == "0" ]] && { cancel_return "系统设置"; return 0; }
     root="${root:-$current}"
     printf 'BACKUP_ROOT=%s\n' "$root" >"$MF_BACKUP_PATHS_FILE" || {
@@ -17717,6 +17810,7 @@ add_connection() {
     echo -e "  ${gl_bai}- 端口: ${gl_huang}22${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     read -r -e -p "$(echo -e "${gl_bai}请输入连接名称(${gl_huang}0${gl_bai}返回): ")" name
+    [[ "$name" == "00" || "$name" == "000" || "$name" == "0000" ]] && exit_script
     [ "$name" = "0" ] && { cancel_return "SSH 远程连接工具"; return; }
     if [[ -z "$name" || "$name" == *"|"* ]]; then
         echo -e "${gl_hong}错误：连接名称不能为空，也不能包含 | 字符。${gl_bai}"
@@ -17730,13 +17824,16 @@ add_connection() {
     fi
 
     read -r -e -p "$(echo -e "${gl_bai}请输入IP地址(${gl_huang}0${gl_bai}返回): ")" ip
+    [[ "$ip" == "00" || "$ip" == "000" || "$ip" == "0000" ]] && exit_script
     [ "$ip" = "0" ] && { cancel_return "SSH 远程连接工具"; return; }
 
     read -r -e -p "$(echo -e "${gl_bai}请输入用户名 (默认: ${gl_huang}root${gl_bai})(${gl_huang}0${gl_bai}返回): ")" user
+    [[ "$user" == "00" || "$user" == "000" || "$user" == "0000" ]] && exit_script
     [ "$user" = "0" ] && { cancel_return "SSH 远程连接工具"; return; }
 
     local user=${user:-root}
     read -r -e -p "$(echo -e "${gl_bai}请输入端口号 (默认: ${gl_huang}22${gl_bai})(${gl_huang}0${gl_bai}返回): ")" port
+    [[ "$port" == "00" || "$port" == "000" || "$port" == "0000" ]] && exit_script
     [ "$port" = "0" ] && { cancel_return "SSH 远程连接工具"; return; }
 
     local port=${port:-22}
@@ -17746,12 +17843,15 @@ add_connection() {
     echo -e "${gl_bufan}2. ${gl_bai}密钥"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     read -r -e -p "$(echo -e "${gl_bai}请输入你的选择(${gl_lv}1${gl_bai}/${gl_hong}2${gl_bai})(${gl_huang}0${gl_bai}返回): ")" auth_choice
+    [[ "$auth_choice" == "00" || "$auth_choice" == "000" || "$auth_choice" == "0000" ]] && exit_script
     [ "$auth_choice" = "0" ] && { cancel_return "SSH 远程连接工具"; return; }
 
     case $auth_choice in
     1)
-        read -r -s -p "请输入密码: " password_or_key
+        read -r -s -p "$(echo -e "请输入密码(${gl_huang}0${gl_bai}返回): ")" password_or_key
         echo
+        [[ "$password_or_key" == "00" || "$password_or_key" == "000" || "$password_or_key" == "0000" ]] && exit_script
+        [ "$password_or_key" == "0" ] && { cancel_return; return 1; }
         ;;
     2)
         echo "请粘贴密钥内容 (粘贴完成后按两次回车)："
@@ -17784,6 +17884,7 @@ add_connection() {
 
 delete_connection() {
     read -r -e -p "$(echo -e "${gl_bai}请输入要删除的连接编号(${gl_huang}0${gl_bai}返回): ")" num
+    [[ "$num" == "00" || "$num" == "000" || "$num" == "0000" ]] && exit_script
     [ "$num" = "0" ] && { cancel_return "SSH 远程连接工具"; return; }
 
     if ! [[ "$num" =~ ^[0-9]+$ ]]; then
@@ -17826,6 +17927,7 @@ delete_connection() {
 
 use_connection() {
     read -r -e -p "$(echo -e "${gl_bai}请输入要使用的连接编号(${gl_huang}0${gl_bai}返回): ")" num
+    [[ "$num" == "00" || "$num" == "000" || "$num" == "0000" ]] && exit_script
     [ "$num" = "0" ] && { cancel_return "SSH 远程连接工具"; return; }
 
     if ! [[ "$num" =~ ^[0-9]+$ ]]; then
@@ -17899,7 +18001,7 @@ linux_ssh_manager() {
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单"
         echo -e "${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "请输入你的选择: " choice
+        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
         case $choice in
         1) add_connection ;;
         2) use_connection ;;
@@ -17966,6 +18068,7 @@ mount_partition() {
 
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     read -r -e -p "$(echo -e "${gl_bai}请选择分区序号 (${gl_huang}1${gl_bai}-${gl_lv}${#PARTITION_NAMES[@]}${gl_bai}) 或输入分区名称(${gl_huang}0${gl_bai}返回): ")" SELECTION
+    [[ "$SELECTION" == "00" || "$SELECTION" == "000" || "$SELECTION" == "0000" ]] && exit_script
     [ "$SELECTION" = "0" ] && { cancel_return "硬盘分区管理"; return 1; }
 
     if [[ "$SELECTION" =~ ^[0-9]+$ ]] && [ "$SELECTION" -ge 1 ] && [ "$SELECTION" -le ${#PARTITIONS[@]} ]; then
@@ -18046,7 +18149,8 @@ mount_partition() {
 
     DEFAULT_MOUNT="/mnt/$PARTITION"
     echo -e "${gl_bai}默认挂载点为: ${gl_huang}${DEFAULT_MOUNT}${gl_bai}"
-    read -r -e -p "$(echo -e "${gl_bai}请输入挂载点路径（直接回车使用默认）: ")" MOUNT_POINT
+    read -r -e -p "$(echo -e "${gl_bai}请输入挂载点路径（直接回车使用默认）(${gl_huang}0${gl_bai}返回): ")" MOUNT_POINT
+    [[ "$MOUNT_POINT" == "00" || "$MOUNT_POINT" == "000" || "$MOUNT_POINT" == "0000" ]] && exit_script
     [ "$MOUNT_POINT" = "0" ] && return 1
 
     if [ -z "$MOUNT_POINT" ]; then
@@ -18158,6 +18262,7 @@ unmount_partition() {
 
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     read -r -e -p "$(echo -e "${gl_bai}请选择卸载序号 (${gl_huang}1-${#DEV_ARR[@]}${gl_bai}) 或 输入设备路径(如/dev/sdd1) (${gl_huang}0${gl_bai}返回): ")" sel
+    [[ "$sel" == "00" || "$sel" == "000" || "$sel" == "0000" ]] && exit_script
 
     [ "$sel" = "0" ] && { cancel_return "硬盘分区管理"; return 1; }
 
@@ -18236,7 +18341,8 @@ check_partition() {
     fi
 
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-    read -r -p "$(echo -e "${gl_bai}请选择分区序号 (1-${#PARTITION_NAMES[@]}) 或输入分区名称: ")" SELECTION
+    read -r -p "$(echo -e "${gl_bai}请选择分区序号 (1-${#PARTITION_NAMES[@]}) 或输入分区名称(${gl_huang}0${gl_bai}返回): ")" SELECTION
+    [[ "$SELECTION" == "00" || "$SELECTION" == "000" || "$SELECTION" == "0000" ]] && exit_script
 
     if [[ "$SELECTION" == "0" ]]; then
         echo
@@ -18308,6 +18414,7 @@ mount_fnos_partition() {
         echo -e "${gl_bai}按回车键确认，或按 ${gl_huang}0${gl_bai}返回"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         read -r -e -p "$(echo -e "${gl_bai}请输入（直接回车确认或 ${gl_huang}0${gl_bai}返回）: ")" USER_INPUT
+        [[ "$USER_INPUT" == "00" || "$USER_INPUT" == "000" || "$USER_INPUT" == "0000" ]] && exit_script
 
         if [[ -z "$USER_INPUT" ]]; then
             PARTITION="${PARTITIONS[0]}"
@@ -18320,6 +18427,7 @@ mount_fnos_partition() {
     else
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         read -r -e -p "$(echo -e "${gl_bai}请输入序号或分区名称（${gl_huang}0${gl_bai}返回，${gl_huang}回车${gl_bai} 跳过）: ")" USER_INPUT
+        [[ "$USER_INPUT" == "00" || "$USER_INPUT" == "000" || "$USER_INPUT" == "0000" ]] && exit_script
 
         if [[ -z "$USER_INPUT" ]]; then
             echo -e "${gl_bai}操作已跳过"
@@ -18413,6 +18521,7 @@ mount_usb_partition() {
         echo -e "${gl_bai}按回车键确认，或按 ${gl_huang}0${gl_bai}返回"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         read -r -e -p "$(echo -e "${gl_bai}请输入（直接回车确认或 ${gl_huang}0${gl_bai}返回）: ")" USER_INPUT
+        [[ "$USER_INPUT" == "00" || "$USER_INPUT" == "000" || "$USER_INPUT" == "0000" ]] && exit_script
 
         if [[ -z "$USER_INPUT" ]]; then
             PARTITION="${PARTITIONS[0]}"
@@ -18425,6 +18534,7 @@ mount_usb_partition() {
     else
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         read -r -e -p "$(echo -e "${gl_bai}请输入序号或分区名称（${gl_huang}0${gl_bai}返回，${gl_huang}回车${gl_bai} 跳过）: ")" USER_INPUT
+        [[ "$USER_INPUT" == "00" || "$USER_INPUT" == "000" || "$USER_INPUT" == "0000" ]] && exit_script
 
         if [[ -z "$USER_INPUT" ]]; then
             echo -e "${gl_bai}操作已跳过"
@@ -18538,6 +18648,7 @@ format_partition() {
     echo -e "${gl_zi}>>> 格式化分区"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     read -r -e -p "$(echo -e "${gl_bai}请输入要格式化的分区名称（例如 ${gl_huang}sda1${gl_bai})(${gl_huang}0${gl_bai}返回): ")" PARTITION
+    [[ "$PARTITION" == "00" || "$PARTITION" == "000" || "$PARTITION" == "0000" ]] && exit_script
     [ "$PARTITION" = "0" ] && { cancel_return "硬盘分区管理"; return 1; }
 
     if ! lsblk -o NAME | grep -w "$PARTITION" >/dev/null; then
@@ -18559,13 +18670,15 @@ format_partition() {
     echo -e "${gl_bufan}2. ${gl_bai}xfs"
     echo -e "${gl_bufan}3. ${gl_bai}ntfs"
     echo -e "${gl_bufan}4. ${gl_bai}vfat"
-    read -r -e -p "请输入你的选择: " FS_CHOICE
+    read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" FS_CHOICE
 
     case $FS_CHOICE in
     1) FS_TYPE="ext4" ;;
     2) FS_TYPE="xfs" ;;
     3) FS_TYPE="ntfs" ;;
     4) FS_TYPE="vfat" ;;
+    0) cancel_return; return ;;
+    00 | 000 | 0000) exit_script ;;
     *)
         log_error "无效的选择！"
         exit_animation
@@ -18574,6 +18687,7 @@ format_partition() {
     esac
 
     read -r -e -p "$(echo -e "${gl_bai}确认格式化分区 ${gl_huang}/dev/$PARTITION${gl_bai} 为 ${gl_lv}$FS_TYPE ${gl_bai}吗？ (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai})(${gl_huang}0${gl_bai}返回): ")" CONFIRM
+    [[ "$CONFIRM" == "00" || "$CONFIRM" == "000" || "$CONFIRM" == "0000" ]] && exit_script
     [ "$CONFIRM" = "0" ] && { cancel_return "硬盘分区管理"; return 1; }
 
     if [ "$CONFIRM" != "y" ]; then
@@ -18604,6 +18718,7 @@ format_disk() {
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
     read -r -e -p "$(echo -e "${gl_bai}请输入要格式化的硬盘名称（例如 ${gl_huang}sde${gl_bai}，不含/dev/）(${gl_huang}0${gl_bai}返回): ")" DISK
+    [[ "$DISK" == "00" || "$DISK" == "000" || "$DISK" == "0000" ]] && exit_script
     [ "$DISK" = "0" ] && { cancel_return "硬盘分区管理"; return 1; }
 
     if [ ! -b "/dev/$DISK" ]; then
@@ -18658,7 +18773,7 @@ format_disk() {
     echo -e "${gl_bufan}3. ${gl_bai}ntfs (Windows兼容)"
     echo -e "${gl_bufan}4. ${gl_bai}vfat (FAT32，通用格式)"
     echo -e "${gl_bufan}5. ${gl_bai}btrfs (高级文件系统)"
-    read -r -e -p "请输入你的选择 [1-5]: " FS_CHOICE
+    read -r -e -p "$(echo -e "请输入你的选择 [1-5](${gl_huang}0${gl_bai}返回): ")" FS_CHOICE
 
     case $FS_CHOICE in
     1)
@@ -18681,6 +18796,8 @@ format_disk() {
         FS_TYPE="btrfs"
         FS_DESC="Btrfs 高级文件系统"
         ;;
+    0) cancel_return; return ;;
+    00 | 000 | 0000) exit_script ;;
     *)
         log_error "无效的选择！"
         return
@@ -18691,11 +18808,13 @@ format_disk() {
     echo "请选择分区表类型："
     echo -e "${gl_bufan}1. ${gl_bai}GPT (推荐，支持2TB以上硬盘)"
     echo -e "${gl_bufan}2. ${gl_bai}MBR (传统BIOS引导)"
-    read -r -e -p "请输入你的选择 [1-2]: " TABLE_CHOICE
+    read -r -e -p "$(echo -e "请输入你的选择 [1-2](${gl_huang}0${gl_bai}返回): ")" TABLE_CHOICE
 
     case $TABLE_CHOICE in
     1) TABLE_TYPE="gpt" ;;
     2) TABLE_TYPE="msdos" ;;
+    0) cancel_return; return ;;
+    00 | 000 | 0000) exit_script ;;
     *)
         log_error "无效的选择！"
         exit_animation
@@ -18826,7 +18945,8 @@ format_disk() {
         else
             echo -e "${gl_bai}查找新创建的分区 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
             lsblk -o NAME,TYPE "/dev/$DISK" | grep "part"
-            read -r -e -p "请输入新分区的名称（如 ${DISK}1）: " NEW_PARTITION
+            read -r -e -p "$(echo -e "请输入新分区的名称（如 ${DISK}1）(${gl_huang}0${gl_bai}返回): ")" NEW_PARTITION
+            [[ "$NEW_PARTITION" == "00" || "$NEW_PARTITION" == "000" || "$NEW_PARTITION" == "0000" ]] && exit_script
             [ "$NEW_PARTITION" = "0" ] && return 1
 
             if [ ! -b "/dev/$NEW_PARTITION" ]; then
@@ -18965,7 +19085,9 @@ format_disk() {
         read -r -e -p "$(echo -e "${gl_bai}是否要挂载新分区？ (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" MOUNT_CONFIRM
         if [ "$MOUNT_CONFIRM" = "y" ] || [ "$MOUNT_CONFIRM" = "Y" ]; then
             DEFAULT_MOUNT="/mnt/${NEW_PARTITION}"
-            read -r -e -p "$(echo -e "${gl_bai}请输入挂载点路径（默认为 ${gl_huang}${DEFAULT_MOUNT}${gl_bai}）: ")" MOUNT_POINT
+            read -r -e -p "$(echo -e "${gl_bai}请输入挂载点路径（默认为 ${gl_huang}${DEFAULT_MOUNT}${gl_bai}）(${gl_huang}0${gl_bai}返回): ")" MOUNT_POINT
+            [[ "$MOUNT_POINT" == "00" || "$MOUNT_POINT" == "000" || "$MOUNT_POINT" == "0000" ]] && exit_script
+            [ "$MOUNT_POINT" == "0" ] && { cancel_return; return 1; }
             MOUNT_POINT=${MOUNT_POINT:-$DEFAULT_MOUNT}
 
             if [ -n "$MOUNT_POINT" ]; then
@@ -19027,6 +19149,7 @@ add_to_fstab() {
     echo -e "${gl_zi}>>> 添加到开机自动挂载"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     read -r -e -p "$(echo -e "${gl_bai}请输入分区名称（例如 ${gl_huang}sda1${gl_bai}）(${gl_huang}0 ${gl_bai}返回): ")" PARTITION
+    [[ "$PARTITION" == "00" || "$PARTITION" == "000" || "$PARTITION" == "0000" ]] && exit_script
 
     [ "$PARTITION" = "0" ] && { cancel_return "硬盘分区管理"; return 1; }
 
@@ -19039,7 +19162,9 @@ add_to_fstab() {
 
     MOUNT_POINT=$(findmnt -n -o TARGET "/dev/$PARTITION" 2>/dev/null)
     if [ -z "$MOUNT_POINT" ]; then
-        read -r -e -p "$(echo -e "${gl_bai}分区未挂载，请输入挂载点路径: ")" MOUNT_POINT
+        read -r -e -p "$(echo -e "${gl_bai}分区未挂载，请输入挂载点路径(${gl_huang}0${gl_bai}返回): ")" MOUNT_POINT
+        [[ "$MOUNT_POINT" == "00" || "$MOUNT_POINT" == "000" || "$MOUNT_POINT" == "0000" ]] && exit_script
+        [ "$MOUNT_POINT" == "0" ] && { cancel_return; return 1; }
         if [ -z "$MOUNT_POINT" ]; then
             log_error "挂载点不能为空！"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -19084,19 +19209,22 @@ add_to_fstab() {
     echo -e "${gl_bufan}3. ${gl_bai}用户可读写 (users,rw,defaults)"
     echo -e "${gl_bufan}4. ${gl_bai}自定义选项"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-    read -r -e -p "请输入你的选择: " OPT_CHOICE
+    read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" OPT_CHOICE
 
     case $OPT_CHOICE in
     1) MOUNT_OPTS="defaults" ;;
     2) MOUNT_OPTS="rw,defaults" ;;
     3) MOUNT_OPTS="users,rw,defaults" ;;
     4)
-        read -r -e -p "请输入自定义选项: " MOUNT_OPTS
+        read -r -e -p "$(echo -e "请输入自定义选项(${gl_huang}0${gl_bai}返回): ")" MOUNT_OPTS
+        [[ "$MOUNT_OPTS" == "00" || "$MOUNT_OPTS" == "000" || "$MOUNT_OPTS" == "0000" ]] && exit_script
+        [ "$MOUNT_OPTS" == "0" ] && { cancel_return; return 1; }
         if [ -z "$MOUNT_OPTS" ]; then
             MOUNT_OPTS="defaults"
         fi
         ;;
     0) cancel_return "硬盘分区管理" ; return 1 ;;
+    00 | 000 | 0000) exit_script ;;
     *) MOUNT_OPTS="defaults" ;;
     esac
 
@@ -19207,7 +19335,7 @@ linux_disk_manager() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单       ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "请输入你的选择: " choice
+        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
         case $choice in
         1)  mount_partition ;;                                  # 挂载分区
         2)  unmount_partition ;;                                # 卸载分区
@@ -19353,6 +19481,7 @@ remote_add_task() {
     echo -e "  ${gl_bai}- 端口号  : ${gl_huang}(默认 22)${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     read -r -e -p "$(echo -e "请输入任务名称 (${gl_huang}0${gl_bai}返回): ")" name
+    [[ "$name" == "00" || "$name" == "000" || "$name" == "0000" ]] && exit_script
     [[ -z "$name" || "$name" == "0" ]] && return 1
     if [[ "$name" == *"|"* ]]; then
         echo -e "${gl_hong}错误：任务名称不能包含 | 字符。${gl_bai}"
@@ -19366,7 +19495,8 @@ remote_add_task() {
     echo -e "${gl_bufan}2. ${gl_bai}手动输入远程地址与认证信息"
     echo -e "${gl_bufan}0. ${gl_bai}返回"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-    read -r -e -p "请输入你的选择: " conn_choice
+    read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" conn_choice
+    [[ "$conn_choice" == "00" || "$conn_choice" == "000" || "$conn_choice" == "0000" ]] && exit_script
     [[ "$conn_choice" == "0" || -z "$conn_choice" ]] && return 1
 
     local ssh_ref=""
@@ -19378,6 +19508,7 @@ remote_add_task() {
         mf_ssh_connections_list_table
         [[ -s "$MF_SSH_CONN_FILE" ]] || { exit_animation; return 1; }
         read -r -e -p "$(echo -e "${gl_bai}请选择连接编号(${gl_huang}0${gl_bai}返回): ")" conn_num
+        [[ "$conn_num" == "00" || "$conn_num" == "000" || "$conn_num" == "0000" ]] && exit_script
         [[ "$conn_num" == "0" || -z "$conn_num" ]] && return 1
         if ! [[ "$conn_num" =~ ^[0-9]+$ ]]; then
             echo -e "${gl_hong}错误：请输入有效的连接编号。${gl_bai}"
@@ -19417,18 +19548,22 @@ remote_add_task() {
     esac
 
     read -r -e -p "$(echo -e "请输入本地目录 (${gl_huang}0${gl_bai}返回): ")" local_path
+    [[ "$local_path" == "00" || "$local_path" == "000" || "$local_path" == "0000" ]] && exit_script
     [[ -z "$local_path" || "$local_path" == "0" ]] && return 1
 
     if [[ "$skip_auth_input" -eq 0 ]]; then
         read -r -e -p "$(echo -e "请输入远程用户@IP (${gl_huang}0${gl_bai}返回): ")" remote
+        [[ "$remote" == "00" || "$remote" == "000" || "$remote" == "0000" ]] && exit_script
         [[ -z "$remote" || "$remote" == "0" ]] && return 1
     fi
 
     read -r -e -p "$(echo -e "请输入远程目录 (${gl_huang}0${gl_bai}返回): ")" remote_path
+    [[ "$remote_path" == "00" || "$remote_path" == "000" || "$remote_path" == "0000" ]] && exit_script
     [[ -z "$remote_path" || "$remote_path" == "0" ]] && return 1
 
     if [[ "$skip_auth_input" -eq 0 ]]; then
         read -r -e -p "$(echo -e "请输入 SSH 端口 (默认 22, ${gl_huang}0${gl_bai}返回): ")" port
+        [[ "$port" == "00" || "$port" == "000" || "$port" == "0000" ]] && exit_script
         [[ "$port" == "0" ]] && return 1
         port=${port:-22}
     fi
@@ -19444,13 +19579,15 @@ remote_add_task() {
     echo -e "${gl_bufan}2. ${gl_bai}密钥"
     echo -e "${gl_bufan}0. ${gl_bai}返回"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-    read -r -e -p "请输入你的选择: " auth_choice
+    read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" auth_choice
+    [[ "$auth_choice" == "00" || "$auth_choice" == "000" || "$auth_choice" == "0000" ]] && exit_script
     [[ -z "$auth_choice" ]] && { cancel_empty "上一级选单"; return; }
     [[ "$auth_choice" == "0" ]] && return 1
 
     case $auth_choice in
     1)
         read -r -s -p "请输入密码 (输入0并回车可返回): " password_or_key
+        [[ "$password_or_key" == "00" || "$password_or_key" == "000" || "$password_or_key" == "0000" ]] && exit_script
         echo # 换行
         if [[ "$password_or_key" == "0" ]]; then return; fi
         auth_method="password"
@@ -19513,6 +19650,7 @@ remote_delete_task() {
     echo -e "${gl_zi}>>> 删除远程同步任务${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     read -r -e -p "$(echo -e "${gl_bai}请输入要删除的任务编号(${gl_huang}0${gl_bai}返回): ")" num
+    [[ "$num" == "00" || "$num" == "000" || "$num" == "0000" ]] && exit_script
 
     [ "$num" = "0" ] && { cancel_return "Rsync远程同步工具"; return 1; }
     [ -z "$num" ] && return 1
@@ -19572,6 +19710,7 @@ remote_run_task() {
             return 1
         fi
         read -r -e -p "$(echo -e "${gl_bai}请输入要执行的任务编号(${gl_huang}0${gl_bai}返回): ")" num
+        [[ "$num" == "00" || "$num" == "000" || "$num" == "0000" ]] && exit_script
     fi
 
     [ "$num" = "0" ] && { cancel_return "Rsync远程同步工具"; return 1; }
@@ -19670,6 +19809,7 @@ remote_schedule_task() {
     echo -e "${gl_zi}>>> 创建远程定时任务${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     read -r -e -p "$(echo -e "${gl_bai}请输入要定时同步的任务编号(${gl_huang}0${gl_bai}返回): ")" num
+    [[ "$num" == "00" || "$num" == "000" || "$num" == "0000" ]] && exit_script
 
     [ "$num" = "0" ] && { cancel_return "Rsync远程同步工具"; return 1; }
     [ -z "$num" ] && return 1
@@ -19699,7 +19839,9 @@ remote_schedule_task() {
     echo -e "${gl_bufan}3. ${gl_bai}每周执行一次"
     echo -e "${gl_bufan}4. ${gl_bai}每月执行一次"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-    read -r -e -p "请输入你的选项: " interval
+    read -r -e -p "$(echo -e "请输入你的选项(${gl_huang}0${gl_bai}返回): ")" interval
+    [[ "$interval" == "00" || "$interval" == "000" || "$interval" == "0000" ]] && exit_script
+    [ "$interval" == "0" ] && { cancel_return; return 1; }
 
     local random_minute
     random_minute=$(shuf -i 0-59 -n 1) # 生成 0-59 之间的随机分钟数
@@ -19839,6 +19981,7 @@ remote_delete_task_schedule() {
 
     echo -e "${gl_bai}提示: 请输入要删除的任务在列表中的序号 (1~${remote_task_count})${gl_bai}"
     read -r -e -p "$(echo -e "${gl_bai}请输入要删除的任务编号(${gl_huang}0${gl_bai}返回): ")" num
+    [[ "$num" == "00" || "$num" == "000" || "$num" == "0000" ]] && exit_script
 
     [ "$num" = "0" ] && { cancel_return "Rsync远程同步工具"; return 1; }
     [ -z "$num" ] && return 1
@@ -19943,7 +20086,8 @@ remote_show_task_details() {
 
     echo -e "${gl_bai}提示: 直接${gl_lv}回车${gl_bai}查看全部任务，输入${gl_huang}0${gl_bai}返回${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-    read -r -e -p "请输入要查看的任务编号: " num
+    read -r -e -p "$(echo -e "请输入要查看的任务编号(${gl_huang}0${gl_bai}返回): ")" num
+    [[ "$num" == "00" || "$num" == "000" || "$num" == "0000" ]] && exit_script
 
     [ "$num" = "0" ] && { cancel_return "Rsync远程同步工具"; return 1; }
 
@@ -20309,7 +20453,7 @@ remote_rsync_manager() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单        ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "请输入你的选择: " choice
+        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
         case $choice in
         1)  remote_add_task ;;                      # 创建新任务
         2)  remote_show_task_details ;;             # 查看任务详情
@@ -20905,7 +21049,7 @@ tools_install_custom() {
     echo ""
     echo -e "${gl_zi}>>> 安装指定工具"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-    read -r -e -p "$(echo -e "${gl_bai}请输入${gl_bufan}序号${gl_bai}或${gl_bufan}工具名${gl_bai}: ")" installname
+    read -r -e -p "$(echo -e "${gl_bai}请输入${gl_bufan}序号${gl_bai}或${gl_bufan}工具名${gl_bai}(${gl_huang}0${gl_bai}返回): ")" installname
 
     if [[ "$installname" =~ ^[0-9]+$ ]]; then
         case "$installname" in
@@ -21024,6 +21168,8 @@ tools_install_custom() {
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
             ;;
+        0) cancel_return; return ;;
+        00 | 000 | 0000) exit_script ;;
         *)
             log_error "无效的序号！"
             echo -e "${gl_bai}按任意键继续 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai} \c"
@@ -21042,7 +21188,7 @@ tools_remove_custom() {
     echo ""
     echo -e "${gl_zi}>>> 卸载指定工具"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-    read -r -e -p "$(echo -e "${gl_bai}请输入${gl_bufan}序号${gl_bai}或${gl_bufan}工具名${gl_bai}: ")" input
+    read -r -e -p "$(echo -e "${gl_bai}请输入${gl_bufan}序号${gl_bai}或${gl_bufan}工具名${gl_bai}(${gl_huang}0${gl_bai}返回): ")" input
 
     if [[ "$input" =~ ^[0-9]+$ ]]; then
         case "$input" in
@@ -21138,6 +21284,8 @@ tools_remove_custom() {
             remove "ninvaders"
             break_end
             ;;
+        0) cancel_return; return ;;
+        00 | 000 | 0000) exit_script ;;
         *)
             log_error "无效的序号！"
             echo -e "${gl_bai}按任意键继续 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai} \c"
@@ -21189,7 +21337,7 @@ linux_tools() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回主菜单       ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "请输入你的选择: " sub_choice
+        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" sub_choice
 
         case $sub_choice in
         1)  tools_install_curl ;;               # curl下载工具
@@ -21245,7 +21393,7 @@ linux_bbr() {
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单        ${gl_hong}00. ${gl_bai}退出脚本"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            read -r -e -p "请输入你的选择: " sub_choice
+            read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" sub_choice
 
             case $sub_choice in
             1) bbr_on ;;
@@ -21287,7 +21435,8 @@ docker_ssh_migration() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         docker ps --format '{{.Names}}' | while read -r name; do printf "\033[32m%s\033[0m\n" "$name"; done
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "$(echo -e "${gl_bai}请输入要备份的容器名（多个空格分隔，回车备份全部运行中容器）(${gl_huang}0${gl_bai}返回)"：)" containers
+        read -r -e -p "$(echo -e "${gl_bai}请输入要备份的容器名（多个空格分隔，回车备份全部运行中容器）(${gl_huang}0${gl_bai}返回): ")" containers
+        [[ "$containers" == "00" || "$containers" == "000" || "$containers" == "0000" ]] && exit_script
         [ "$containers" = "0" ] && return 1
         [ -z "$containers" ] && return 1
 
@@ -21333,7 +21482,9 @@ docker_ssh_migration() {
                 project_name=$(docker inspect "$c" | jq -r '.[0].Config.Labels["com.docker.compose.project"] // empty')
 
                 if [ -z "$project_dir" ]; then
-                    read -r -e -p "未检测到 compose 目录，请手动输入路径: " project_dir
+                    read -r -e -p "$(echo -e "未检测到 compose 目录，请手动输入路径(${gl_huang}0${gl_bai}返回): ")" project_dir
+                    [[ "$project_dir" == "00" || "$project_dir" == "000" || "$project_dir" == "0000" ]] && exit_script
+                    [ "$project_dir" == "0" ] && { cancel_return; return 1; }
                 fi
 
                 if [[ -n "${PACKED_COMPOSE_PATHS[$project_dir]}" ]]; then
@@ -21538,7 +21689,9 @@ docker_ssh_migration() {
     }
 
     delete_backup() {
-        read -r -e -p "请输入要删除的备份目录: " BACKUP_DIR
+        read -r -e -p "$(echo -e "请输入要删除的备份目录(${gl_huang}0${gl_bai}返回): ")" BACKUP_DIR
+        [[ "$BACKUP_DIR" == "00" || "$BACKUP_DIR" == "000" || "$BACKUP_DIR" == "0000" ]] && exit_script
+        [ "$BACKUP_DIR" == "0" ] && { cancel_return; return 1; }
         [[ ! -d "$BACKUP_DIR" ]] && {
             echo -e "${gl_huang}备份目录不存在${gl_bai}"
             exit_animation
@@ -21563,7 +21716,7 @@ docker_ssh_migration() {
             echo -e "${gl_huang}0.  ${gl_bai}返回主菜单"
             echo -e "${gl_huang}0.  ${gl_bai}返回上一级菜单"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            read -r -e -p "请输入你的选择: " choice
+            read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
             case $choice in
             1) backup_docker ;;
             2) migrate_docker ;;
@@ -21818,6 +21971,7 @@ remove_user_from_docker() {
         fi
         ;;
     0) cancel_return; return 0 ;;
+    00 | 000 | 0000) exit_script ;;
     *) handle_invalid_input; return 1 ;;
     esac
 
@@ -21930,6 +22084,7 @@ docker_commit_interactive() {
         echo -e "${gl_zi}>>> Docker 容器提交与打包工具${gl_bai}"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         read -r -e -p "$(echo -e "${gl_bai}请输入容器名或ID (${gl_huang}0${gl_bai}返回): ")" container_name
+        [[ "$container_name" == "00" || "$container_name" == "000" || "$container_name" == "0000" ]] && exit_script
         [ "$container_name" = "0" ] && { cancel_return; return 1; }
 
         if [ -z "$container_name" ]; then
@@ -21948,6 +22103,7 @@ docker_commit_interactive() {
     while true; do
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         read -r -e -p "$(echo -e "${gl_bai}请输入新的镜像名 (格式: 仓库/镜像:标签) (${gl_huang}0${gl_bai}返回): ")" new_image_name
+        [[ "$new_image_name" == "00" || "$new_image_name" == "000" || "$new_image_name" == "0000" ]] && exit_script
         [ "$new_image_name" = "0" ] && { cancel_return; return 1; }
 
         if [ -z "$new_image_name" ]; then
@@ -22022,6 +22178,7 @@ docker_commit_interactive() {
 
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         read -r -e -p "$(echo -e "${gl_bai}请输入打包文件名 (无需扩展名${gl_hong},${gl_bai}默认: ${gl_bufan}${default_filename}${gl_bai}) (${gl_huang}0${gl_bai}跳过打包): ")" save_filename
+        [[ "$save_filename" == "00" || "$save_filename" == "000" || "$save_filename" == "0000" ]] && exit_script
 
         [ "$save_filename" = "0" ] && {
             log_warn "已跳过打包操作${gl_bai}"
@@ -22117,6 +22274,7 @@ docker_restore_image() {
     echo -e "${gl_zi}>>> Docker镜像加载${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     read -r -e -p "$(echo -e "${gl_bai}输入文件序号、文件名或绝对路径 (${gl_huang}0${gl_bai}返回): ")" file_input
+    [[ "$file_input" == "00" || "$file_input" == "000" || "$file_input" == "0000" ]] && exit_script
 
     [[ -z "$file_input" ]] && return 1
     [[ "$file_input" == "0" ]] && return 1
@@ -22207,7 +22365,7 @@ docker_backup_manager() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单        ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "请输入你的选择: " choice
+        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
 
         case "$choice" in
             1) docker_commit_interactive ;;                                 # 备份容器为镜像并压缩保存
@@ -22247,7 +22405,7 @@ linux_docker() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回主菜单           ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "请输入你的选择: " sub_choice
+        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" sub_choice
 
         case $sub_choice in
         1)  show_docker_global_status ;;                # Docker全局状态
@@ -22522,7 +22680,7 @@ docker_install_nezha() {
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单"
         echo -e "${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "输入你的选择: " choice
+        read -r -e -p "$(echo -e "输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
 
         case $choice in
         1)
@@ -22614,7 +22772,7 @@ docker_install_mailserver() {
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单"
         echo -e "${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "输入你的选择: " choice
+        read -r -e -p "$(echo -e "输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
 
         case $choice in
         1)
@@ -22996,7 +23154,7 @@ docker_install_safeline() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单     ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "输入你的选择: " choice
+        read -r -e -p "$(echo -e "输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
 
         case $choice in
         1)
@@ -25907,6 +26065,7 @@ restore_app_data() {
     ls -lt /app*.gz | awk '{print $NF}'
     echo ""
     read -r -e -p "回车键还原最新的备份，输入备份文件名还原指定的备份，输入0退出：" filename
+    [[ "$filename" == "00" || "$filename" == "000" || "$filename" == "0000" ]] && exit_script
     if [ "$filename" == "0" ]; then
         break_end
         linux_panel
@@ -26022,7 +26181,7 @@ linux_panel() {
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             echo -e "${gl_huang}0.   ${gl_bai}返回上一级选单           ${gl_hong}00.  ${gl_bai}退出脚本"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            read -r -e -p "请输入你的选择: " sub_choice
+            read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" sub_choice
         fi
 
         case $sub_choice in
@@ -26186,7 +26345,7 @@ linux_ldnmp() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回主菜单                  ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "请输入你的选择: " sub_choice
+        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" sub_choice
 
         case $sub_choice in
         1)
@@ -26502,7 +26661,7 @@ linux_ldnmp() {
             clear
             echo -e "[${gl_huang}3/6${gl_bai}] 请选择PHP版本"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            read -r -e -p "1. php最新版 | 2. php7.4 : " pho_v
+            read -r -e -p "$(echo -e "1. php最新版 | 2. php7.4 (${gl_huang}0${gl_bai}返回): ")" pho_v
             case "$pho_v" in
             1)
                 sed -i "s#php:9000#php:9000#g" "/etc/nginx/conf.d/$yuming.conf"
@@ -26512,6 +26671,8 @@ linux_ldnmp() {
                 sed -i "s#php:9000#php74:9000#g" "/etc/nginx/conf.d/$yuming.conf"
                 local PHP_Version="php74"
                 ;;
+            0) cancel_return; break ;;
+            00 | 000 | 0000) exit_script ;;
             *) handle_invalid_input ;;
             esac
 
@@ -26537,7 +26698,7 @@ linux_ldnmp() {
             clear
             echo -e "[${gl_huang}6/6${gl_bai}] 数据库管理"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            read -r -e -p "1. 我搭建新站        2. 我搭建老站有数据库备份： " use_db
+            read -r -e -p "$(echo -e "1. 我搭建新站        2. 我搭建老站有数据库备份(${gl_huang}0${gl_bai}返回)： ")" use_db
             case $use_db in
             1)
                 echo
@@ -26559,6 +26720,8 @@ linux_ldnmp() {
                 rm -f *.sql
                 echo "数据库导入完成"
                 ;;
+            0) cancel_return; break ;;
+            00 | 000 | 0000) exit_script ;;
             *)
                 echo
                 ;;
@@ -26841,7 +27004,7 @@ linux_ldnmp() {
 
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             echo "1. 每周备份                 2. 每天备份"
-            read -r -e -p "请输入你的选择: " dingshi
+            read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" dingshi
 
             case $dingshi in
             1)
@@ -26860,6 +27023,8 @@ linux_ldnmp() {
                     echo "0 $hour * * * ./${useip}_beifen.sh"
                 ) | crontab - >/dev/null 2>&1
                 ;;
+            0) cancel_return; break ;;
+            00 | 000 | 0000) exit_script ;;
             *)
                 break
                 ;;
@@ -26876,6 +27041,7 @@ linux_ldnmp() {
             ls -lt /home/*.gz | awk '{print $NF}'
             echo ""
             read -r -e -p "回车键还原最新的备份，输入备份文件名还原指定的备份，输入0退出：" filename
+            [[ "$filename" == "00" || "$filename" == "000" || "$filename" == "0000" ]] && exit_script
 
             if [ "$filename" == "0" ]; then
                 break_end
@@ -26945,7 +27111,8 @@ linux_ldnmp() {
                 echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                 echo -e "${gl_huang}0. ${gl_bai}返回上一级选单"
                 echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-                read -r -e -p "请输入你的选择: " sub_choice
+                read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" sub_choice
+                [[ "$sub_choice" == "00" || "$sub_choice" == "000" || "$sub_choice" == "0000" ]] && exit_script
                 case $sub_choice in
                 1) nginx_upgrade ;;
                 2)
@@ -27022,6 +27189,8 @@ linux_ldnmp() {
                         install_certbot
                         install_ldnmp
                         ;;
+                0) cancel_return; break ;;
+                00 | 000 | 0000) exit_script ;;
                     *) handle_invalid_input ;;
                     esac
                     ;;
@@ -27811,8 +27980,10 @@ add_cifs_mount() {
     echo -e "${gl_huang}>>> 配置共享"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     read -r -e -p "$(echo -e "${gl_bai}远程共享路径 (如://${gl_huang}10.10.10.251/fnos-file${gl_bai})(${gl_huang}0 ${gl_bai}返回): ")" SHARE
+    [[ "$SHARE" == "00" || "$SHARE" == "000" || "$SHARE" == "0000" ]] && exit_script
     [[ "$SHARE" == "0" ]] && return
     read -r -e -p "$(echo -e "${gl_bai}创建本地挂载点   (如:${gl_huang}/mnt/smb_fnos${gl_bai})(${gl_huang}0 ${gl_bai}返回): ")" MOUNT
+    [[ "$MOUNT" == "00" || "$MOUNT" == "000" || "$MOUNT" == "0000" ]] && exit_script
     [[ "$MOUNT" == "0" ]] && return
     local mf_conn_chosen=0
     if mf_conn_pick_defaults; then
@@ -27822,6 +27993,7 @@ add_cifs_mount() {
 
     if [[ $mf_conn_chosen -eq 0 ]]; then
         read -r -e -p "$(echo -e "${gl_bai}SMB 用户名   (如:${gl_huang}admin${gl_bai})(${gl_huang}0 ${gl_bai}返回): ")" USER
+        [[ "$USER" == "00" || "$USER" == "000" || "$USER" == "0000" ]] && exit_script
         [[ "$USER" == "0" ]] && return
     fi
 
@@ -27835,8 +28007,10 @@ add_cifs_mount() {
     fi
 
     echo ""
+    [[ "$PASS" == "00" || "$PASS" == "000" || "$PASS" == "0000" ]] && exit_script
     [[ "$PASS" == "0" ]] && return
     read -r -e -p "$(echo -e "${gl_bai}systemd 服务名 (如:${gl_huang}fnos${gl_bai})(${gl_huang}0 ${gl_bai}返回): ")" SVC
+    [[ "$SVC" == "00" || "$SVC" == "000" || "$SVC" == "0000" ]] && exit_script
     [[ "$SVC" == "0" ]] && return
     SVC="${SVC%.service}"
 
@@ -28031,6 +28205,7 @@ del_cifs_mount() {
     echo ""
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     read -r -e -p "$(echo -e "${gl_bai}请输入要卸载的服务名 (如:${gl_huang}aliyun${gl_bai},${gl_huang}0 ${gl_bai}返回): ")" SVC
+    [[ "$SVC" == "00" || "$SVC" == "000" || "$SVC" == "0000" ]] && exit_script
     [[ "$SVC" == "0" ]] && return
     SVC="${SVC%.service}"
     UNIT="/etc/systemd/system/${SVC}.service"
@@ -28066,6 +28241,7 @@ view_status() {
     echo ""
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     read -r -e -p "$(echo -e "${gl_bai}请输入服务名 (如:${gl_huang}aliyun${gl_bai},${gl_huang}0 ${gl_bai}返回): ")" SVC
+    [[ "$SVC" == "00" || "$SVC" == "000" || "$SVC" == "0000" ]] && exit_script
     [[ "$SVC" == "0" ]] && return
     SVC="${SVC%.service}"
 
@@ -28091,6 +28267,7 @@ restart_service() {
     list_cifs_services
     echo ""
     read -r -e -p "$(echo -e "${gl_bai}请输入服务名 (如:${gl_huang}aliyun${gl_bai},${gl_huang}0 ${gl_bai}返回): ")" SVC
+    [[ "$SVC" == "00" || "$SVC" == "000" || "$SVC" == "0000" ]] && exit_script
     [[ "$SVC" == "0" ]] && return
     SVC="${SVC%.service}"
 
@@ -28120,6 +28297,7 @@ view_logs() {
     echo ""
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     read -r -e -p "$(echo -e "${gl_bai}请输入服务名 (如:${gl_huang}aliyun${gl_bai},${gl_huang}0 ${gl_bai}返回): ")" SVC
+    [[ "$SVC" == "00" || "$SVC" == "000" || "$SVC" == "0000" ]] && exit_script
     [[ "$SVC" == "0" ]] && return
     SVC="${SVC%.service}"
 
@@ -28296,6 +28474,7 @@ connect_and_select_share() {
 
     while [[ $mf_conn_chosen -eq 0 ]]; do
         read -r -p "$(echo -e "${gl_bai}请输入 Samba 服务器 IP 地址 (${gl_huang}0 ${gl_bai}返回) : ")" server_ip
+        [[ "$server_ip" == "00" || "$server_ip" == "000" || "$server_ip" == "0000" ]] && exit_script
         server_ip=$(echo "$server_ip" | xargs)
 
         if [[ -z "$server_ip" ]]; then
@@ -28350,6 +28529,7 @@ connect_and_select_share() {
             echo -e "${gl_huang}连接未提供可用密码，请手动输入 Samba 认证信息${gl_bai}"
         fi
         read -r -p "$(echo -e "${gl_bai}请输入 Samba 用户名 (${gl_huang}0 ${gl_bai}返回) : ")" samba_user
+        [[ "$samba_user" == "00" || "$samba_user" == "000" || "$samba_user" == "0000" ]] && exit_script
         samba_user=$(echo "$samba_user" | xargs)
 
         if [ "$samba_user" = "0" ]; then
@@ -28370,6 +28550,7 @@ connect_and_select_share() {
             read -r -p "$(echo -e "${gl_bai}请输入 Samba 密  码 (${gl_huang}0 ${gl_bai}返回) : ")" samba_pass
             echo
 
+            [[ "$samba_pass" == "00" || "$samba_pass" == "000" || "$samba_pass" == "0000" ]] && exit_script
             if [ "$samba_pass" = "0" ]; then
                 return 0
             fi
@@ -28533,6 +28714,7 @@ mount_cifs_share() {
         fi
 
         read -r -p "$(echo -e "${gl_bai}请输入 Samba 用户名 (${gl_huang}0 ${gl_bai}返回) : ")" samba_user
+        [[ "$samba_user" == "00" || "$samba_user" == "000" || "$samba_user" == "0000" ]] && exit_script
         samba_user=$(echo "$samba_user" | xargs) # 去除首尾空格
 
         if [ "$samba_user" = "0" ]; then
@@ -28551,8 +28733,10 @@ mount_cifs_share() {
             fi
         fi
 
-        read -r -s -p "$(echo -e "${gl_bai}请输入 Samba 密  码: ")" samba_pass
+        read -r -s -p "$(echo -e "${gl_bai}请输入 Samba 密  码(${gl_huang}0${gl_bai}返回): ")" samba_pass
         echo
+        [[ "$samba_pass" == "00" || "$samba_pass" == "000" || "$samba_pass" == "0000" ]] && exit_script
+        [ "$samba_pass" == "0" ] && { cancel_return; return 1; }
 
         if [[ -z "$samba_pass" ]]; then
             read -r -p "$(echo -e "${gl_huang}密码为空，是否继续? (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" empty_pass
@@ -28659,7 +28843,9 @@ mount_cifs_share() {
 
         if [ -n "$(ls -A "$mount_dir" 2>/dev/null)" ]; then
             log_warn "挂载目录 $mount_dir 不为空"
-            read -r -p "$(echo -e "${gl_bai}是否继续挂载? (${gl_hong}y${gl_bai}/${gl_hong}N${gl_bai}): ")" continue_empty
+            read -r -p "$(echo -e "${gl_bai}是否继续挂载? (${gl_hong}y${gl_bai}/${gl_hong}N${gl_bai})(${gl_huang}0${gl_bai}返回): ")" continue_empty
+            [[ "$continue_empty" == "00" || "$continue_empty" == "000" || "$continue_empty" == "0000" ]] && exit_script
+            [ "$continue_empty" == "0" ] && { cancel_return; return 1; }
             [[ ! $continue_empty =~ ^[Yy]$ ]] && {
                 log_info "挂载已取消"
                 return 1
@@ -28739,6 +28925,7 @@ mount_cifs_share() {
 
     while [[ $MF_SAMBASHARE_CONN_CHOSEN -eq 0 ]]; do
         read -r -e -p "$(echo -e "${gl_bai}请输入 Samba 服务器 IP 地址 (${gl_huang}0 ${gl_bai}返回) : ")" server_ip
+        [[ "$server_ip" == "00" || "$server_ip" == "000" || "$server_ip" == "0000" ]] && exit_script
         server_ip=$(echo "$server_ip" | xargs) # 去除首尾空格
 
         if [[ -z "$server_ip" ]]; then
@@ -28787,13 +28974,15 @@ mount_cifs_share() {
         echo -e "${gl_huang}>>> 选择共享${gl_bai}"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         while true; do
-            read -r -e -p "$(echo -e "${gl_bai}请输入共享名称或序号 (输入 '${gl_huang}q${gl_bai}' 退出): ")" input
+            read -r -e -p "$(echo -e "${gl_bai}请输入共享名称或序号 (输入 '${gl_huang}q${gl_bai}' 退出)(${gl_huang}0${gl_bai}返回): ")" input
 
             case "${input,,}" in
             q | quit)
                 log_info "操作已取消"
                 return 0
                 ;;
+            0) cancel_return; break ;;
+            00 | 000 | 0000) exit_script ;;
             esac
 
             if [[ $input =~ ^[0-9]+$ ]]; then
@@ -28825,7 +29014,9 @@ mount_cifs_share() {
     elif [ $list_result -eq 2 ]; then
         echo -e "${gl_huang}步骤 2/5: ${gl_bai}输入共享名称${gl_bai}"
         while true; do
-            read -r -p "$(echo -e "${gl_bai}请输入共享名称 (输入 '${gl_huang}quit${gl_bai}' 退出): ")" input
+            read -r -p "$(echo -e "${gl_bai}请输入共享名称 (输入 '${gl_huang}quit${gl_bai}' 退出)(${gl_huang}0${gl_bai}返回): ")" input
+            [[ "$input" == "00" || "$input" == "000" || "$input" == "0000" ]] && exit_script
+            [ "$input" == "0" ] && { cancel_return; return 1; }
 
             [[ $input == "quit" ]] && {
                 log_info "操作已取消"
@@ -28856,7 +29047,9 @@ mount_cifs_share() {
     echo -e "${gl_huang}>>> 设置挂载点${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     default_mount="/mnt/${share_name}"
-    read -r -e -p "$(echo -e "${gl_bai}请输入本地挂载目录路径 (默认为 ${gl_huang}$default_mount${gl_bai}): ")" mount_dir
+    read -r -e -p "$(echo -e "${gl_bai}请输入本地挂载目录路径 (默认为 ${gl_huang}$default_mount${gl_bai})(${gl_huang}0${gl_bai}返回): ")" mount_dir
+    [[ "$mount_dir" == "00" || "$mount_dir" == "000" || "$mount_dir" == "0000" ]] && exit_script
+    [ "$mount_dir" == "0" ] && { cancel_return; return 1; }
     mount_dir=${mount_dir:-$default_mount}
     mount_dir=$(realpath -m "$mount_dir")
 
@@ -29007,6 +29200,7 @@ unmount_samba_shares() {
 
         case $choice in
         0) cancel_return; return 0 ;;
+        00 | 000 | 0000) exit_script ;;
         *[0-9]*)
             if ((choice > 0 && choice <= ${#mounted_shares[@]})); then
                 target_mount="${mounted_shares[$((choice - 1))]}"
@@ -29332,6 +29526,7 @@ EOF
 
     while true; do
         read -r -p "$(echo -e "${gl_bai}请输入共享目录路径 (默认为${gl_lv}/mnt${gl_bai})(${gl_huang}0${gl_bai}返回) : ")" share_dir
+        [[ "$share_dir" == "00" || "$share_dir" == "000" || "$share_dir" == "0000" ]] && exit_script
         [[ "$share_dir" == "0" ]] && return 1
         share_dir=${share_dir:-/mnt}
         share_dir=$(realpath -m "$share_dir" 2>/dev/null || echo "$share_dir") # 规范化路径
@@ -29363,6 +29558,7 @@ EOF
 
     while true; do
         read -r -p "$(echo -e "${gl_bai}请输入Samba用户名 (默认为${gl_lv}$(whoami)${gl_bai})(${gl_huang}0${gl_bai}返回) : ")" samba_user
+        [[ "$samba_user" == "00" || "$samba_user" == "000" || "$samba_user" == "0000" ]] && exit_script
 
         [[ "$samba_user" == "0" ]] && return 1
 
@@ -29570,7 +29766,7 @@ samba_user_management() {
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单"
         echo -e "${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -p "$(echo -e "${gl_bai}请输入你的选择: ")" user_choice
+        read -r -p "$(echo -e "${gl_bai}请输入你的选择(${gl_huang}0${gl_bai}返回): ")" user_choice
 
         case $user_choice in
         1)
@@ -30003,7 +30199,7 @@ linux_cifs_mgr_menu() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回主菜单         ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "请输入你的选择: " choice
+        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
 
         case $choice in
         1) samba_install_menu ;;                # 安装Samba服务
@@ -30241,6 +30437,7 @@ configure_static_ip_netplan() {
                 read -r -e -p "$(echo -e "${gl_bai}请选择要修改的配置文件编号 (1-${#file_list[@]}) (${gl_huang}0${gl_bai}返回): ")" file_choice
                 case "$file_choice" in
                 0) cancel_return; return 1 ;;
+                00 | 000 | 0000) exit_script ;;
                 *)
                     if [[ "$file_choice" =~ ^[0-9]+$ ]] && [ "$file_choice" -ge 1 ] && [ "$file_choice" -le ${#file_list[@]} ]; then
                         local config_file="${file_list[$((file_choice - 1))]}"
@@ -30409,6 +30606,7 @@ configure_static_ip() {
         done
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         read -r -e -p "$(echo -e "${gl_bai}请选择接口编号(${gl_huang}1${gl_bai}-${gl_hong}${#iface_list[@]}${gl_bai})或输入接口名(${gl_huang}0${gl_bai}返回): ")" choice
+        [[ "$choice" == "00" || "$choice" == "000" || "$choice" == "0000" ]] && exit_script
 
         [[ "$choice" == "0" ]] && return 1
 
@@ -30434,9 +30632,13 @@ configure_static_ip() {
 
     while true; do
         if [ -n "$current_ip" ]; then
-            read -r -e -p "$(echo -e "${gl_bai}请输入IP地址和子网掩码 (格式: 192.168.1.100/24) [当前: ${gl_huang}$current_ip${gl_bai}]: ")" ip_address
+            read -r -e -p "$(echo -e "${gl_bai}请输入IP地址和子网掩码 (格式: 192.168.1.100/24) [当前: ${gl_huang}$current_ip${gl_bai}](${gl_huang}0${gl_bai}返回): ")" ip_address
+            [[ "$ip_address" == "00" || "$ip_address" == "000" || "$ip_address" == "0000" ]] && exit_script
+            [ "$ip_address" == "0" ] && { cancel_return; return 1; }
         else
-            read -r -e -p "$(echo -e "${gl_bai}请输入IP地址和子网掩码 (格式: 192.168.1.100/24): ")" ip_address
+            read -r -e -p "$(echo -e "${gl_bai}请输入IP地址和子网掩码 (格式: 192.168.1.100/24)(${gl_huang}0${gl_bai}返回): ")" ip_address
+            [[ "$ip_address" == "00" || "$ip_address" == "000" || "$ip_address" == "0000" ]] && exit_script
+            [ "$ip_address" == "0" ] && { cancel_return; return 1; }
         fi
 
         [ -z "$ip_address" ] && [ -n "$current_ip" ] && ip_address="$current_ip"
@@ -30467,9 +30669,13 @@ configure_static_ip() {
     while true; do
         echo ""
         if [ -n "$current_gateway" ]; then
-            read -r -e -p "$(echo -e "${gl_bai}请输入网关地址 [当前: ${gl_huang}$current_gateway${gl_bai}]: ")" gateway
+            read -r -e -p "$(echo -e "${gl_bai}请输入网关地址 [当前: ${gl_huang}$current_gateway${gl_bai}](${gl_huang}0${gl_bai}返回): ")" gateway
+            [[ "$gateway" == "00" || "$gateway" == "000" || "$gateway" == "0000" ]] && exit_script
+            [ "$gateway" == "0" ] && { cancel_return; return 1; }
         else
-            read -r -e -p "$(echo -e "${gl_bai}请输入网关地址: ")" gateway
+            read -r -e -p "$(echo -e "${gl_bai}请输入网关地址(${gl_huang}0${gl_bai}返回): ")" gateway
+            [[ "$gateway" == "00" || "$gateway" == "000" || "$gateway" == "0000" ]] && exit_script
+            [ "$gateway" == "0" ] && { cancel_return; return 1; }
         fi
 
         [ -z "$gateway" ] && [ -n "$current_gateway" ] && gateway="$current_gateway"
@@ -30516,7 +30722,7 @@ configure_static_ip() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
         while true; do
-            read -r -e -p "$(echo -e "${gl_bai}请选择DNS选项 (${gl_huang}1${gl_bai}-${gl_hong}5${gl_bai}): ")" dns_choice
+            read -r -e -p "$(echo -e "${gl_bai}请选择DNS选项 (${gl_huang}1${gl_bai}-${gl_hong}5${gl_bai})(${gl_huang}0${gl_bai}返回): ")" dns_choice
 
             case "$dns_choice" in
             1)
@@ -30541,7 +30747,9 @@ configure_static_ip() {
                 [ -n "$dns_servers" ] && log_info "使用当前DNS: $dns_servers" && break || log_error "未找到当前DNS配置"
                 ;;
             5)
-                read -r -e -p "$(echo -e "${gl_bai}请输入DNS服务器,多个用逗号分隔 (如: 8.8.8.8,1.1.1.1): ")" custom_dns
+                read -r -e -p "$(echo -e "${gl_bai}请输入DNS服务器,多个用逗号分隔 (如: 8.8.8.8,1.1.1.1)(${gl_huang}0${gl_bai}返回): ")" custom_dns
+                [[ "$custom_dns" == "00" || "$custom_dns" == "000" || "$custom_dns" == "0000" ]] && exit_script
+                [ "$custom_dns" == "0" ] && { cancel_return; return 1; }
                 if [ -n "$custom_dns" ]; then
                     dns_servers=$(echo "$custom_dns" | tr -d ' ')
                     local valid=1
@@ -30555,6 +30763,7 @@ configure_static_ip() {
                 fi
                 ;;
             0) cancel_return; return 0 ;;
+            00 | 000 | 0000) exit_script ;;
             *) handle_invalid_input ;;
             esac
         done
@@ -30923,6 +31132,7 @@ set_gateway() {
     if [[ -z "$gateway" ]]; then
         if [[ -t 0 ]]; then
             read -r -e -p "$(echo -e "${gl_bai}请输入网关IP地址 (${gl_huang}0${gl_bai}返回): ")" gateway
+            [[ "$gateway" == "00" || "$gateway" == "000" || "$gateway" == "0000" ]] && exit_script
             [[ "$gateway" == "0" ]] && return 1
             echo ""
         else
@@ -30969,6 +31179,7 @@ set_gateway() {
         if [[ -z "$interface" ]] && [[ -t 0 ]]; then
             echo ""
             read -r -e -p "$(echo -e "${gl_bai}请输入网卡名称 (${gl_huang}0${gl_bai}返回): ")" interface
+            [[ "$interface" == "00" || "$interface" == "000" || "$interface" == "0000" ]] && exit_script
             [[ "$interface" == "0" ]] && return 1
         fi
 
@@ -31392,7 +31603,7 @@ fix_dns_config() {
                 echo -e "${gl_bufan}4. ${gl_bai}自定义DNS${gl_bai}"
                 echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
-                read -r -e -p "$(echo -e "${gl_bai}请选择 (1-4): ")" dns_choice
+                read -r -e -p "$(echo -e "${gl_bai}请选择 (1-4)(${gl_huang}0${gl_bai}返回): ")" dns_choice
 
                 case "$dns_choice" in
                 1)
@@ -31411,6 +31622,8 @@ fix_dns_config() {
                     read -r -e -p "$(echo -e "${gl_bai}请输入主DNS服务器: ")" dns1
                     read -r -e -p "$(echo -e "${gl_bai}请输入备用DNS服务器 (可选): ")" dns2
                     ;;
+                0) cancel_return; return ;;
+                00 | 000 | 0000) exit_script ;;
                 *)
                     log_error "无效的选择"
                     break_end
@@ -31475,7 +31688,7 @@ EOF
     echo -e "${gl_bufan}5. ${gl_bai}恢复默认 (127.0.0.53)${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
-    read -r -e -p "$(echo -e "${gl_bai}请选择 (1-5): ")" dns_choice
+    read -r -e -p "$(echo -e "${gl_bai}请选择 (1-5)(${gl_huang}0${gl_bai}返回): ")" dns_choice
 
     case "$dns_choice" in
     1)
@@ -31501,6 +31714,8 @@ EOF
         break_end
         return
         ;;
+    0) cancel_return; return ;;
+    00 | 000 | 0000) exit_script ;;
     *)
         log_error "无效的选择"
         break_end
@@ -31549,7 +31764,7 @@ menu_linux_ipv4() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单          ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" choice
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
 
         case $choice in
         1) configure_static_ip ;;               # 配置静态IP
@@ -31679,7 +31894,7 @@ linux_ssh_root_login() {
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单"
         echo -e "${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "请输入你的选择: " choice
+        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
 
         set_param() {
             local key="$1" val="$2"
@@ -31759,7 +31974,7 @@ linux_sshkey_panel() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单        ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "请输入你的选择: " host_dns
+        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" host_dns
 
         case $host_dns in
         1)
@@ -31778,7 +31993,8 @@ linux_sshkey_panel() {
             echo -e "${gl_zi}>>> 从URL导入已有公钥${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             echo -e "${gl_bai}公钥格式：${gl_lv}https://example.com/ssh/your_ssh_key.txt${gl_bai}"
-            read -r -e -p "$(echo -e "${gl_bai}请输入您的远端公钥URL(${gl_huang}0${gl_bai}返回)"：)" keys_url
+            read -r -e -p "$(echo -e "${gl_bai}请输入您的远端公钥URL(${gl_huang}0${gl_bai}返回): ")" keys_url
+            [[ "$keys_url" == "00" || "$keys_url" == "000" || "$keys_url" == "0000" ]] && exit_script
             [[ "$keys_url" == "0" ]] && continue
             [ -z "$confirm_clean" ] && return 1
             fetch_remote_ssh_keys "${keys_url}"
@@ -31928,7 +32144,7 @@ switch_mirror_menu() {
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单"
         echo -e "${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "输入你的选择: " choice
+        read -r -e -p "$(echo -e "输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
 
         case $choice in
         1)
@@ -32287,7 +32503,7 @@ linux_interactive_ping() {
         echo -e "${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
-        read -r -e -p "$(echo -e "${gl_bai}请选择测试目标: ")" choice
+        read -r -e -p "$(echo -e "${gl_bai}请选择测试目标(${gl_huang}0${gl_bai}返回): ")" choice
 
         case "$choice" in
         1)
@@ -32313,6 +32529,7 @@ linux_interactive_ping() {
 
                 case "$custom_target" in
                 0) cancel_return; continue 2 ;;
+                00 | 000 | 0000) exit_script ;;
                 "")
                     log_error "输入不能为空，请重新输入"
                     continue
@@ -32439,6 +32656,7 @@ local_add_task() {
 
     while true; do
         read -r -e -p "$(echo -e "${gl_bai}请输入任务名称(${gl_huang}0${gl_bai})返回: ")" name
+        [[ "$name" == "00" || "$name" == "000" || "$name" == "0000" ]] && exit_script
         [ "$name" = "0" ] && return 1
         if [[ -z "$name" ]]; then
             echo -e "${gl_hong}错误: 任务名称不能为空${gl_bai}"
@@ -32452,7 +32670,9 @@ local_add_task() {
     done
 
     while true; do
-        read -r -e -p "请输入源目录: " source_path
+        read -r -e -p "$(echo -e "请输入源目录(${gl_huang}0${gl_bai}返回): ")" source_path
+        [[ "$source_path" == "00" || "$source_path" == "000" || "$source_path" == "0000" ]] && exit_script
+        [ "$source_path" == "0" ] && { cancel_return; return 1; }
         if [[ -z "$source_path" ]]; then
             echo -e "${gl_hong}错误: 源目录不能为空${gl_bai}"
             continue
@@ -32468,7 +32688,9 @@ local_add_task() {
     done
 
     while true; do
-        read -r -e -p "请输入目标目录: " target_path
+        read -r -e -p "$(echo -e "请输入目标目录(${gl_huang}0${gl_bai}返回): ")" target_path
+        [[ "$target_path" == "00" || "$target_path" == "000" || "$target_path" == "0000" ]] && exit_script
+        [ "$target_path" == "0" ] && { cancel_return; return 1; }
         if [[ -z "$target_path" ]]; then
             echo -e "${gl_hong}错误: 目标目录不能为空${gl_bai}"
             continue
@@ -32490,11 +32712,13 @@ local_add_task() {
     echo -e "${gl_bufan}3. ${gl_bai}排除Windows系统目录 (解决权限问题)"
     echo -e "${gl_bufan}4. ${gl_bai}跳过高级选项"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-    read -r -e -p "请输入你的选择: " advanced_opt
+    read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" advanced_opt
 
     case $advanced_opt in
     1)
-        read -r -e -p "请输入限速值 (单位: KB/s): " speed_limit
+        read -r -e -p "$(echo -e "请输入限速值 (单位: KB/s)(${gl_huang}0${gl_bai}返回): ")" speed_limit
+        [[ "$speed_limit" == "00" || "$speed_limit" == "000" || "$speed_limit" == "0000" ]] && exit_script
+        [ "$speed_limit" == "0" ] && { cancel_return; return 1; }
         if [[ "$speed_limit" =~ ^[0-9]+$ ]]; then
             options="$options --bwlimit=$speed_limit"
             echo -e "${gl_lv}已设置限速: ${speed_limit}KB/s${gl_bai}"
@@ -32503,7 +32727,9 @@ local_add_task() {
         fi
         ;;
     2)
-        read -r -e -p "请输入要排除的文件模式 (如: *.tmp,*.log): " exclude_patterns
+        read -r -e -p "$(echo -e "请输入要排除的文件模式 (如: *.tmp,*.log)(${gl_huang}0${gl_bai}返回): ")" exclude_patterns
+        [[ "$exclude_patterns" == "00" || "$exclude_patterns" == "000" || "$exclude_patterns" == "0000" ]] && exit_script
+        [ "$exclude_patterns" == "0" ] && { cancel_return; return 1; }
         if [[ -n "$exclude_patterns" ]]; then
             options="$options --exclude='$exclude_patterns'"
             echo -e "${gl_lv}已设置排除模式: $exclude_patterns${gl_bai}"
@@ -32516,6 +32742,8 @@ local_add_task() {
     4 | "")
         echo "跳过高级选项"
         ;;
+    0) cancel_return; return ;;
+    00 | 000 | 0000) exit_script ;;
     *)
         echo -e "${gl_hong}无效选择，跳过高级选项${gl_bai}"
         ;;
@@ -32553,6 +32781,7 @@ local_delete_task() {
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     local num
     read -r -e -p "$(echo -e "${gl_bai}请输入要删除的任务编号(${gl_huang}0${gl_bai}返回): ")" num
+    [[ "$num" == "00" || "$num" == "000" || "$num" == "0000" ]] && exit_script
 
     [ "$num" = "0" ] && { cancel_return "Rsync本地同步工具"; return 1; }
 
@@ -32616,7 +32845,9 @@ local_run_task() {
 
     if [[ -z "$num" ]]; then
         local_list_tasks
-        read -r -e -p "请输入要执行的任务编号: " num
+        read -r -e -p "$(echo -e "请输入要执行的任务编号(${gl_huang}0${gl_bai}返回): ")" num
+        [[ "$num" == "00" || "$num" == "000" || "$num" == "0000" ]] && exit_script
+        [ "$num" == "0" ] && { cancel_return; return 1; }
     fi
 
     if ! [[ "$num" =~ ^[0-9]+$ ]]; then
@@ -32832,6 +33063,7 @@ local_schedule_task() {
     local num
 
     read -r -e -p "$(echo -e "${gl_bai}请输入要定时同步的任务编号(${gl_huang}0${gl_bai}返回): ")" num
+    [[ "$num" == "00" || "$num" == "000" || "$num" == "0000" ]] && exit_script
 
     [ "$num" = "0" ] && { cancel_return "Rsync本地同步工具"; return 1; }
     [ -z "$num" ] && return 1
@@ -32863,7 +33095,9 @@ local_schedule_task() {
     echo -e "${gl_bufan}3. ${gl_bai}每周执行一次"
     echo -e "${gl_bufan}4. ${gl_bai}每月执行一次"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-    read -r -e -p "请输入你的选择: " interval
+    read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" interval
+    [[ "$interval" == "00" || "$interval" == "000" || "$interval" == "0000" ]] && exit_script
+    [ "$interval" == "0" ] && { cancel_return; return 1; }
 
     local random_minute
     random_minute=$(shuf -i 0-59 -n 1)
@@ -33038,6 +33272,7 @@ local_delete_schedule() {
     local task_num
 
     read -r -e -p "$(echo -e "${gl_bai}请输入要删除的定时任务编号(${gl_huang}0${gl_bai}返回): ")" task_num
+    [[ "$task_num" == "00" || "$task_num" == "000" || "$task_num" == "0000" ]] && exit_script
 
     [ "$task_num" = "0" ] && { cancel_return "Rsync本地同步工具"; return 1; }
     [ -z "$task_num" ] && return 1
@@ -33143,7 +33378,9 @@ local_run_task_reverse() {
     local num="$1"
     if [[ -z "$num" ]]; then
         local_list_tasks
-        read -r -e -p "请输入要执行反向同步的任务编号: " num
+        read -r -e -p "$(echo -e "请输入要执行反向同步的任务编号(${gl_huang}0${gl_bai}返回): ")" num
+        [[ "$num" == "00" || "$num" == "000" || "$num" == "0000" ]] && exit_script
+        [ "$num" == "0" ] && { cancel_return; return 1; }
     fi
 
     if ! [[ "$num" =~ ^[0-9]+$ ]]; then
@@ -33279,6 +33516,7 @@ local_forward_sync_menu() {
     local_list_tasks
     local task_num
     read -r -e -p "$(echo -e "${gl_bai}请输入要执行的任务编号(${gl_huang}0${gl_bai}返回): ")" task_num
+    [[ "$task_num" == "00" || "$task_num" == "000" || "$task_num" == "0000" ]] && exit_script
 
     [ "$task_num" = "0" ] && { cancel_return "Rsync本地同步工具"; return 1; }
     [ -z "$task_num" ] && return 1
@@ -33298,6 +33536,7 @@ local_reverse_sync_menu() {
     local task_num
 
     read -r -e -p "$(echo -e "${gl_bai}请输入要执行反向同步的任务编号(${gl_huang}0${gl_bai}返回): ")" task_num
+    [[ "$task_num" == "00" || "$task_num" == "000" || "$task_num" == "0000" ]] && exit_script
 
     [ "$task_num" = "0" ] && { cancel_return "Rsync本地同步工具"; return 1; }
     [ -z "$task_num" ] && return 1
@@ -33331,6 +33570,7 @@ local_show_task_details() {
     echo -e "${gl_bai}提示: 直接${gl_lv}回车${gl_bai}查看全部任务，输入${gl_huang}0${gl_bai}返回${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     read -r -e -p "$(echo -e "${gl_bai}请输入要查看的任务编号(${gl_huang}0${gl_bai}返回): ")" num
+    [[ "$num" == "00" || "$num" == "000" || "$num" == "0000" ]] && exit_script
 
     [ "$num" = "0" ] && { cancel_return "Rsync本地同步工具"; return 1; }
 
@@ -33627,7 +33867,7 @@ local_rsync_manager() {
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单       ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
-        read -r -e -p "请输入你的选择: " choice
+        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
         case $choice in
         1)  local_add_task ;;                       # 创建新任务
         2)  local_show_task_details ;;              # 查看任务详情
@@ -33751,6 +33991,7 @@ ${gl_zi}└────────────────── ${gl_zi}分钟
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
     read -r -e -p "$(echo -e "${gl_bai}请输入cron任务 (${gl_huang}0${gl_bai}返回): ")" new_cron
+    [[ "$new_cron" == "00" || "$new_cron" == "000" || "$new_cron" == "0000" ]] && exit_script
 
     if [[ "$new_cron" == "0" ]]; then
         rm -f "$temp_file"
@@ -33819,6 +34060,7 @@ delete_crontab() {
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
     read -r -e -p "$(echo -e "${gl_bai}请输入要删除的任务行号 (${gl_huang}0${gl_bai}返回): ")" line_num
+    [[ "$line_num" == "00" || "$line_num" == "000" || "$line_num" == "0000" ]] && exit_script
 
     [[ "$line_num" == "0" ]] && return 1
 
@@ -34487,6 +34729,7 @@ create_script_in_opt() {
 
         case "$script_name" in
         0) cancel_return; return 0 ;;
+        00 | 000 | 0000) exit_script ;;
         "") script_name="test" ;;
         *)
             ;;
@@ -34592,7 +34835,7 @@ linux_crontab_management() {
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单          ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
-        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" choice
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
 
         case "$choice" in
         1)  stop_cron_service ;;                        # 停止cron服务
@@ -34748,7 +34991,7 @@ linux_1panel_cli_menu() {
         echo -e "${gl_lv}66. ${gl_bai}安装1Panel            ${gl_hong}99. ${gl_bai}卸载1Panel"
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单        ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "请输入你的选择: " choice
+        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
 
         case $choice in
         1) stop_1panel ;;                                           # 关闭1Panel
@@ -34828,7 +35071,7 @@ restart_1panel() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单      ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "请输入你的选择: " choice
+        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
 
         case $choice in
         1)
@@ -34940,7 +35183,7 @@ restart_1panel() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单      ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "请输入你的选择: " choice
+        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
 
         case $choice in
         1)
@@ -34981,7 +35224,7 @@ restart_1panel() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单      ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "请输入你的选择: " choice
+        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
 
         case $choice in
         1)
@@ -35528,7 +35771,7 @@ dd_backup_restore_tool() {
             echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单      ${gl_hong}00. ${gl_bai}退出脚本"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
-            read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" mode_choice
+            read -r -e -p "$(echo -e "${gl_bai}请输入你的选择(${gl_huang}0${gl_bai}返回): ")" mode_choice
 
             case $mode_choice in
             0) cancel_return "DD备份恢复工具"; break ;;
@@ -35539,6 +35782,7 @@ dd_backup_restore_tool() {
                 echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                 echo -e "${gl_bai}当前备份目录: ${BACKUP_DIR}${gl_bai}"
                 read -r -e -p "$(echo -e "${gl_bai}请输入新备份目录 (${gl_huang}0${gl_bai}取消): ")" new_dir
+                [[ "$new_dir" == "00" || "$new_dir" == "000" || "$new_dir" == "0000" ]] && exit_script
                 [ "$new_dir" = "0" ] && { cancel_return "备份系统"; continue; }
 
                 if [[ -n "$new_dir" ]]; then
@@ -35564,6 +35808,7 @@ dd_backup_restore_tool() {
                 echo -e "${gl_zi}>>> 更改备份目录${gl_bai}"
                 echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                 read -r -e -p "$(echo -e "${gl_bai}删除几天前的备份? (默认7天) (${gl_huang}0${gl_bai}取消): ")" days
+                [[ "$days" == "00" || "$days" == "000" || "$days" == "0000" ]] && exit_script
                 [[ "$days" == "0" ]] && continue
                 days=${days:-7}
 
@@ -35603,6 +35848,7 @@ dd_backup_restore_tool() {
                 echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
                 read -r -e -p "$(echo -e "${gl_bai}请输入设备名 (例如: sda) (${gl_huang}0${gl_bai}返回): ")" device_input
+                [[ "$device_input" == "00" || "$device_input" == "000" || "$device_input" == "0000" ]] && exit_script
 
                 [[ "$device_input" == "0" ]] && continue
 
@@ -35624,6 +35870,7 @@ dd_backup_restore_tool() {
                 echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
                 read -r -e -p "$(echo -e "${gl_bai}请输入备份名称 (留空使用默认) (${gl_huang}0${gl_bai}返回): ")" backup_name
+                [[ "$backup_name" == "00" || "$backup_name" == "000" || "$backup_name" == "0000" ]] && exit_script
                 [[ "$backup_name" == "0" ]] && continue
 
                 if [[ -z "$backup_name" ]]; then
@@ -35637,6 +35884,7 @@ dd_backup_restore_tool() {
                 echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
                 read -r -e -p "$(echo -e "${gl_bai}请选择压缩格式 (${gl_huang}0${gl_bai}返回): ")" compress_choice
+                [[ "$compress_choice" == "00" || "$compress_choice" == "000" || "$compress_choice" == "0000" ]] && exit_script
 
                 [[ "$compress_choice" == "0" ]] && continue
 
@@ -35670,6 +35918,7 @@ dd_backup_restore_tool() {
                 esac
 
                 read -r -e -p "$(echo -e "${gl_bai}块大小 [默认:4M] (${gl_huang}0${gl_bai}返回): ")" block_size
+                [[ "$block_size" == "00" || "$block_size" == "000" || "$block_size" == "0000" ]] && exit_script
                 [[ "$block_size" == "0" ]] && continue
                 block_size=${block_size:-4M}
 
@@ -35726,7 +35975,7 @@ dd_backup_restore_tool() {
             echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单      ${gl_hong}00. ${gl_bai}退出脚本"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
-            read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" mode_choice
+            read -r -e -p "$(echo -e "${gl_bai}请输入你的选择(${gl_huang}0${gl_bai}返回): ")" mode_choice
 
             case $mode_choice in
             1)
@@ -35734,6 +35983,7 @@ dd_backup_restore_tool() {
                 echo -e "${gl_zi}>>> 按序号恢复${gl_bai}"
                 echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                 read -r -e -p "$(echo -e "${gl_bai}请输入备份序号 (${gl_huang}0${gl_bai}返回): ")" file_index
+                [[ "$file_index" == "00" || "$file_index" == "000" || "$file_index" == "0000" ]] && exit_script
                 [[ "$file_index" == "0" ]] && continue
 
                 local backup_file
@@ -35751,6 +36001,7 @@ dd_backup_restore_tool() {
                 echo -e "${gl_zi}>>> 手动输入路径${gl_bai}"
                 echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                 read -r -e -p "$(echo -e "${gl_bai}请输入备份文件完整路径 (${gl_huang}0${gl_bai}返回): ")" backup_file
+                [[ "$backup_file" == "00" || "$backup_file" == "000" || "$backup_file" == "0000" ]] && exit_script
                 [[ "$backup_file" == "0" ]] && continue
 
                 if [[ ! -f "$backup_file" ]]; then
@@ -35777,6 +36028,7 @@ dd_backup_restore_tool() {
                 log_info "测试恢复模式: 恢复到临时文件"
                 echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                 read -r -e -p "$(echo -e "${gl_bai}请输入备份序号 (${gl_huang}0${gl_bai}返回): ")" file_index
+                [[ "$file_index" == "00" || "$file_index" == "000" || "$file_index" == "0000" ]] && exit_script
                 [[ "$file_index" == "0" ]] && continue
 
                 local backup_file
@@ -35794,6 +36046,7 @@ dd_backup_restore_tool() {
                 log_info "测试目标: $target_disk"
 
                 read -r -e -p "$(echo -e "${gl_bai}块大小 [默认:4M] (${gl_huang}0${gl_bai}返回): ")" block_size
+                [[ "$block_size" == "00" || "$block_size" == "000" || "$block_size" == "0000" ]] && exit_script
                 [[ "$block_size" == "0" ]] && continue
                 block_size=${block_size:-4M}
 
@@ -35835,6 +36088,7 @@ dd_backup_restore_tool() {
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
             read -r -e -p "$(echo -e "${gl_bai}请输入目标设备名 (例如: sda) (${gl_huang}0${gl_bai}返回): ")" target_input
+            [[ "$target_input" == "00" || "$target_input" == "000" || "$target_input" == "0000" ]] && exit_script
             [[ "$target_input" == "0" ]] && continue
 
             target_input=$(echo "$target_input" | awk '{print $1}')
@@ -35847,6 +36101,7 @@ dd_backup_restore_tool() {
             fi
 
             read -r -e -p "$(echo -e "${gl_bai}块大小 [默认:4M] (${gl_huang}0${gl_bai}返回): ")" block_size
+            [[ "$block_size" == "00" || "$block_size" == "000" || "$block_size" == "0000" ]] && exit_script
             [[ "$block_size" == "0" ]] && continue
             block_size=${block_size:-4M}
 
@@ -35860,7 +36115,9 @@ dd_backup_restore_tool() {
             echo -e "  ${gl_bai}块大小:${gl_lan} $block_size${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
-            read -r -e -p "$(echo -e "${gl_bai}确认执行恢复? (${gl_hong}输入YES${gl_bai}确认): ")" confirm
+            read -r -e -p "$(echo -e "${gl_bai}确认执行恢复? (${gl_hong}输入YES${gl_bai}确认)(${gl_huang}0${gl_bai}返回): ")" confirm
+            [[ "$confirm" == "00" || "$confirm" == "000" || "$confirm" == "0000" ]] && exit_script
+            [ "$confirm" == "0" ] && { cancel_return; return 1; }
             if [[ "$confirm" != "YES" ]]; then
                 log_info "恢复已取消"
                 break_end
@@ -35896,7 +36153,7 @@ dd_backup_restore_tool() {
             echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单      ${gl_hong}00. ${gl_bai}退出脚本"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
-            read -r -e -p "$(echo -e "${gl_bai}请选择: ")" manage_choice
+            read -r -e -p "$(echo -e "${gl_bai}请选择(${gl_huang}0${gl_bai}返回): ")" manage_choice
             case $manage_choice in
             0) cancel_return; return 0 ;;
             00 | 000 | 0000) exit_script ;;
@@ -35919,7 +36176,9 @@ dd_backup_restore_tool() {
                 ;;
             2)
                 echo -e "${gl_bai}当前备份目录: ${BACKUP_DIR}${gl_bai}"
-                read -r -e -p "$(echo -e "${gl_bai}请输入新备份目录: ")" new_dir
+                read -r -e -p "$(echo -e "${gl_bai}请输入新备份目录(${gl_huang}0${gl_bai}返回): ")" new_dir
+                [[ "$new_dir" == "00" || "$new_dir" == "000" || "$new_dir" == "0000" ]] && exit_script
+                [ "$new_dir" == "0" ] && { cancel_return; return 1; }
                 if [[ -n "$new_dir" ]]; then
                     BACKUP_DIR="$new_dir"
                     init_backup_dir
@@ -35928,7 +36187,9 @@ dd_backup_restore_tool() {
                 break_end
                 ;;
             3)
-                read -r -e -p "$(echo -e "${gl_bai}删除几天前的备份? (默认7天): ")" days
+                read -r -e -p "$(echo -e "${gl_bai}删除几天前的备份? (默认7天)(${gl_huang}0${gl_bai}返回): ")" days
+                [[ "$days" == "00" || "$days" == "000" || "$days" == "0000" ]] && exit_script
+                [ "$days" == "0" ] && { cancel_return; return 1; }
                 days=${days:-7}
                 if [[ "$days" -gt 0 ]]; then
                     clean_old_backups "$days"
@@ -35999,7 +36260,7 @@ dd_backup_restore_tool() {
             echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单      ${gl_hong}00. ${gl_bai}退出脚本"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
-            read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" choice
+            read -r -e -p "$(echo -e "${gl_bai}请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
 
             case $choice in
             1)
@@ -36023,12 +36284,12 @@ dd_backup_restore_tool() {
             4)
                 system_check
                 ;;
-            0 | 00)
-                return
-                ;;
+            0)
+                cancel_return; return ;;
+            00 | 000 | 0000)
+                exit_script ;;
             *)
-                handle_invalid_input
-                ;;
+                handle_invalid_input ;;
             esac
         done
     }
@@ -36100,7 +36361,7 @@ image_converter_main() {
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单      ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
-        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" choice
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
 
         case $choice in
         1)  image_converter_convert_selected "jpg" image_files ;;   # 指定转JPG格式
@@ -36292,6 +36553,7 @@ image_converter_convert_selected() {
     echo ""
 
     read -r -e -p "$(echo -e "${gl_bai}请输入你的选择 (${gl_huang}0${gl_bai}返回): ")" selection
+    [[ "$selection" == "00" || "$selection" == "000" || "$selection" == "0000" ]] && exit_script
 
     [[ -z "$selection" ]] && return 1
     [[ "$selection" == "0" ]] && return 1
@@ -36382,6 +36644,7 @@ image_converter_compress_quality() {
     echo ""
 
     read -r -e -p "$(echo -e "${gl_bai}请输入你的选择 (${gl_huang}0${gl_bai}返回): ")" selection
+    [[ "$selection" == "00" || "$selection" == "000" || "$selection" == "0000" ]] && exit_script
 
     [[ -z "$selection" ]] && return 1
     [[ "$selection" == "0" ]] && return 1
@@ -36418,7 +36681,9 @@ image_converter_compress_quality() {
     echo -e "${gl_bai}输入质量参数 (1-100, 默认85)${gl_bai}"
     echo -e "${gl_huang}数值越高质量越好, 文件越大${gl_bai}"
 
-    read -r -e -p "$(echo -e "${gl_bai}请输入质量 (${gl_huang}1-100${gl_bai}): ")" quality
+    read -r -e -p "$(echo -e "${gl_bai}请输入质量 (${gl_huang}1-100${gl_bai})(${gl_huang}0${gl_bai}返回): ")" quality
+    [[ "$quality" == "00" || "$quality" == "000" || "$quality" == "0000" ]] && exit_script
+    [ "$quality" == "0" ] && { cancel_return; return 1; }
     quality=${quality:-85}
 
     if ! [[ "$quality" =~ ^[0-9]+$ ]] || [ "$quality" -lt 1 ] || [ "$quality" -gt 100 ]; then
@@ -36494,11 +36759,13 @@ image_converter_resize_batch() {
     echo -e "${gl_bufan}4.  ${gl_bai}指定宽度和高度"
     echo ""
 
-    read -r -e -p "$(echo -e "${gl_bai}请输入模式 (${gl_huang}1-4${gl_bai}): ")" mode
+    read -r -e -p "$(echo -e "${gl_bai}请输入模式 (${gl_huang}1-4${gl_bai})(${gl_huang}0${gl_bai}返回): ")" mode
 
     case $mode in
     1)
-        read -r -e -p "$(echo -e "${gl_bai}请输入目标宽度: ")" width
+        read -r -e -p "$(echo -e "${gl_bai}请输入目标宽度(${gl_huang}0${gl_bai}返回): ")" width
+        [[ "$width" == "00" || "$width" == "000" || "$width" == "0000" ]] && exit_script
+        [ "$width" == "0" ] && { cancel_return; return 1; }
         if ! [[ "$width" =~ ^[0-9]+$ ]]; then
             log_error "无效的宽度"
             return
@@ -36506,7 +36773,9 @@ image_converter_resize_batch() {
         resize_cmd="-vf scale=${width}:-1"
         ;;
     2)
-        read -r -e -p "$(echo -e "${gl_bai}请输入目标高度: ")" height
+        read -r -e -p "$(echo -e "${gl_bai}请输入目标高度(${gl_huang}0${gl_bai}返回): ")" height
+        [[ "$height" == "00" || "$height" == "000" || "$height" == "0000" ]] && exit_script
+        [ "$height" == "0" ] && { cancel_return; return 1; }
         if ! [[ "$height" =~ ^[0-9]+$ ]]; then
             log_error "无效的高度"
             return
@@ -36514,7 +36783,9 @@ image_converter_resize_batch() {
         resize_cmd="-vf scale=-1:${height}"
         ;;
     3)
-        read -r -e -p "$(echo -e "${gl_bai}请输入缩放百分比 (如50表示50%): ")" percent
+        read -r -e -p "$(echo -e "${gl_bai}请输入缩放百分比 (如50表示50%)(${gl_huang}0${gl_bai}返回): ")" percent
+        [[ "$percent" == "00" || "$percent" == "000" || "$percent" == "0000" ]] && exit_script
+        [ "$percent" == "0" ] && { cancel_return; return 1; }
         if ! [[ "$percent" =~ ^[0-9]+$ ]]; then
             log_error "无效的百分比"
             return
@@ -36524,14 +36795,20 @@ image_converter_resize_batch() {
         resize_cmd="-vf scale=iw*${scale_percent}:ih*${scale_percent}"
         ;;
     4)
-        read -r -e -p "$(echo -e "${gl_bai}请输入目标宽度: ")" width
-        read -r -e -p "$(echo -e "${gl_bai}请输入目标高度: ")" height
+        read -r -e -p "$(echo -e "${gl_bai}请输入目标宽度(${gl_huang}0${gl_bai}返回): ")" width
+        [[ "$width" == "00" || "$width" == "000" || "$width" == "0000" ]] && exit_script
+        [ "$width" == "0" ] && { cancel_return; return 1; }
+        read -r -e -p "$(echo -e "${gl_bai}请输入目标高度(${gl_huang}0${gl_bai}返回): ")" height
+        [[ "$height" == "00" || "$height" == "000" || "$height" == "0000" ]] && exit_script
+        [ "$height" == "0" ] && { cancel_return; return 1; }
         if ! [[ "$width" =~ ^[0-9]+$ ]] || ! [[ "$height" =~ ^[0-9]+$ ]]; then
             log_error "无效的尺寸"
             return
         fi
         resize_cmd="-vf scale=${width}:${height}"
         ;;
+    0) cancel_return; return ;;
+    00 | 000 | 0000) exit_script ;;
     *)
         log_error "无效的模式"
         return
@@ -36544,6 +36821,7 @@ image_converter_resize_batch() {
     echo -e "${gl_bai}或输入序号 (用空格分隔, 如 1 3 5)${gl_bai}"
 
     read -r -e -p "$(echo -e "${gl_bai}请输入你的选择 (${gl_huang}0${gl_bai}返回): ")" selection
+    [[ "$selection" == "00" || "$selection" == "000" || "$selection" == "0000" ]] && exit_script
 
     [[ -z "$selection" ]] && return 1
     [[ "$selection" == "0" ]] && return 1
@@ -36647,6 +36925,7 @@ image_converter_batch_rename() {
     echo -e "${gl_huang}示例: 输入 ${gl_bai}photo${gl_huang}, 会生成 ${gl_bai}photo_001.jpg, photo_002.png${gl_huang} 等${gl_bai}"
 
     read -r -e -p "$(echo -e "${gl_bai}请输入前缀 (${gl_huang}0${gl_bai}返回): ")" prefix
+    [[ "$prefix" == "00" || "$prefix" == "000" || "$prefix" == "0000" ]] && exit_script
 
     [[ -z "$prefix" ]] && return 1
     [[ "$prefix" == "0" ]] && return 1
@@ -36662,13 +36941,15 @@ image_converter_batch_rename() {
     echo -e "${gl_bufan}4.  ${gl_bai}统一为WEBP格式"
     echo ""
 
-    read -r -e -p "$(echo -e "${gl_bai}请选择 (${gl_huang}1-4${gl_bai}): ")" ext_choice
+    read -r -e -p "$(echo -e "${gl_bai}请选择 (${gl_huang}1-4${gl_bai})(${gl_huang}0${gl_bai}返回): ")" ext_choice
 
     case $ext_choice in
     1) keep_original=true ;;
     2) target_ext="jpg" ;;
     3) target_ext="png" ;;
     4) target_ext="webp" ;;
+    0) cancel_return; return ;;
+    00 | 000 | 0000) exit_script ;;
     *)
         log_error "无效的选择"
         return
@@ -36681,6 +36962,7 @@ image_converter_batch_rename() {
     echo -e "${gl_bai}或输入序号 (用空格分隔)${gl_bai}"
 
     read -r -e -p "$(echo -e "${gl_bai}请输入选择 (${gl_huang}0${gl_bai}返回): ")" selection
+    [[ "$selection" == "00" || "$selection" == "000" || "$selection" == "0000" ]] && exit_script
 
     [[ -z "$selection" ]] && return 1
     [[ "$selection" == "0" ]] && return 1
@@ -36795,6 +37077,7 @@ image_converter_batch_delete() {
     echo -e "${gl_bai}或输入序号 (用空格分隔)${gl_bai}"
 
     read -r -e -p "$(echo -e "${gl_bai}请输入选择 (${gl_huang}0${gl_bai}返回): ")" selection
+    [[ "$selection" == "00" || "$selection" == "000" || "$selection" == "0000" ]] && exit_script
 
     [[ -z "$selection" ]] && return 1
     [[ "$selection" == "0" ]] && return 1
@@ -36839,14 +37122,18 @@ image_converter_batch_delete() {
     done
     echo ""
 
-    read -r -e -p "$(echo -e "${gl_hong}确认删除这 ${#selected_files[@]} 个文件? 此操作不可恢复! (${gl_hong}Y${gl_bai}/${gl_lv}n${gl_bai}): ")" confirm
+    read -r -e -p "$(echo -e "${gl_hong}确认删除这 ${#selected_files[@]} 个文件? 此操作不可恢复! (${gl_hong}Y${gl_bai}/${gl_lv}n${gl_bai})(${gl_huang}0${gl_bai}返回): ")" confirm
+    [[ "$confirm" == "00" || "$confirm" == "000" || "$confirm" == "0000" ]] && exit_script
+    [ "$confirm" == "0" ] && { cancel_return; return 1; }
     if [[ ! "$confirm" =~ ^[Yy]$ ]] && [[ -z "$confirm" ]]; then
         log_info "操作取消"
         return
     fi
 
     echo ""
-    read -r -e -p "$(echo -e "${gl_hong}最后确认! 输入${gl_lv}confirm${gl_hong}以继续删除: ")" final_confirm
+    read -r -e -p "$(echo -e "${gl_hong}最后确认! 输入${gl_lv}confirm${gl_hong}以继续删除(${gl_huang}0${gl_bai}返回): ")" final_confirm
+    [[ "$final_confirm" == "00" || "$final_confirm" == "000" || "$final_confirm" == "0000" ]] && exit_script
+    [ "$final_confirm" == "0" ] && { cancel_return; return 1; }
     if [[ "$final_confirm" != "confirm" ]]; then
         log_info "操作取消"
         return
@@ -36973,7 +37260,7 @@ linux_timezone_settings() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单           ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "请输入你的选择: " sub_choice
+        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" sub_choice
 
         case $sub_choice in
         1)  set_timedate Asia/Shanghai ;;
@@ -37030,7 +37317,7 @@ linux_user_management() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单           ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "请输入你的选择: " sub_choice
+        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" sub_choice
 
         case $sub_choice in
         1)
@@ -37137,6 +37424,7 @@ linux_change_hostname() {
         echo -e "当前主机名: ${gl_huang}$current_hostname${gl_bai}"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         read -r -e -p "$(echo -e "${gl_bai}请输入新的主机名(${gl_huang}0${gl_bai}返回): ")" new_hostname
+        [[ "$new_hostname" == "00" || "$new_hostname" == "000" || "$new_hostname" == "0000" ]] && exit_script
 
         if [ -n "$new_hostname" ] && [ "$new_hostname" != "0" ]; then
             if [ -f /etc/alpine-release ]; then
@@ -37192,7 +37480,7 @@ linux_set_swap() {
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单"
         echo -e "${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "请输入你的选择: " choice
+        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
 
         case "$choice" in
         1)
@@ -37232,6 +37520,7 @@ linux_setup_ssh() {
     local port_input
     while true; do
         read -r -e -p "$(echo -e "${gl_bai}请输入 SSH 端口 (回车默认 ${gl_huang}22${gl_bai}, ${gl_huang}0${gl_bai}返回): ")" port_input
+        [[ "$port_input" == "00" || "$port_input" == "000" || "$port_input" == "0000" ]] && exit_script
         [ -z "$port_input" ] && { SSH_PORT=22; break; }
         [ "$port_input" = "0" ] && return 1
 
@@ -37363,8 +37652,12 @@ linux_setup_ssh() {
     case "${ans,,}" in
         y|yes)
             while true; do
-                read -s -p "请输入新密码: " -re pw1; echo
-                read -s -p "请再次输入新密码: " -re pw2; echo
+                read -s -p "$(echo -e "请输入新密码(${gl_huang}0${gl_bai}返回): ")" -re pw1; echo
+                [[ "$pw1" == "00" || "$pw1" == "000" || "$pw1" == "0000" ]] && exit_script
+                [ "$pw1" == "0" ] && { cancel_return; return 1; }
+                read -s -p "$(echo -e "请再次输入新密码(${gl_huang}0${gl_bai}返回): ")" -re pw2; echo
+                [[ "$pw2" == "00" || "$pw2" == "000" || "$pw2" == "0000" ]] && exit_script
+                [ "$pw2" == "0" ] && { cancel_return; return 1; }
                 if [ "$pw1" = "$pw2" ]; then
                     echo "root:$pw1" | chpasswd 2>/dev/null && {
                         log_ok "root 密码已更新。"; break
@@ -37439,6 +37732,7 @@ linux_change_ssh_port() {
         echo -e "端口号范围1到65535之间的数字。"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         read -r -e -p "$(echo -e "${gl_bai}请输入新的 SSH 端口号 (${gl_huang}0${gl_bai}返回): ")" new_port
+        [[ "$new_port" == "00" || "$new_port" == "000" || "$new_port" == "0000" ]] && exit_script
         [ "$new_port" = "0" ] && { cancel_return "系统工具"; break; }
         [ -z "$new_port" ] && { cancel_empty "重新输入"; continue; }
 
@@ -37487,6 +37781,7 @@ linux_ssh_key_distribution() {
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
     read -r -e -p "$(echo -e "${gl_bai}请输入要批量推钥的主机号，用空格或逗号隔开（例：${gl_lv}251 ${gl_huang}253 ${gl_hong}254${gl_bai}，${gl_huang}0${gl_bai}返回）: ")" input
+    [[ "$input" == "00" || "$input" == "000" || "$input" == "0000" ]] && exit_script
     [ "$input" == "0" ] && return 1
     [ -z "$input" ] && return 1
 
@@ -37518,7 +37813,7 @@ linux_ssh_defense_management() {
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单"
         echo -e "${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "请输入你的选择: " sub_choice
+        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" sub_choice
         case $sub_choice in
         1)
             f2b_install_sshd
@@ -37581,20 +37876,21 @@ linux_cron_management() {
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单"
         echo -e "${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "请输入你的选择: " sub_choice
+        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" sub_choice
 
         case $sub_choice in
         1)
-            read -r -e -p "请输入新任务的执行命令: " newquest
+            read -r -e -p "$(echo -e "请输入新任务的执行命令(${gl_huang}0${gl_bai}返回): ")" newquest
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             echo -e "${gl_bufan}1. ${gl_bai}每月任务                 ${gl_bufan}2. ${gl_bai}每周任务"
             echo -e "${gl_bufan}3. ${gl_bai}每天任务                 ${gl_bufan}4. ${gl_bai}每小时任务"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            read -r -e -p "请输入你的选择: " dingshi
+            read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" dingshi
 
             case $dingshi in
             1)
-                read -r -e -p "$(echo -e "${gl_bai}选择每月的几号执行任务？ (${gl_hong}1-30${gl_bai}): ")" day
+                read -r -e -p "$(echo -e "${gl_bai}选择每月的几号执行任务？ (${gl_hong}1-30${gl_bai})(${gl_huang}0${gl_bai}返回): ")" day
+                [[ "$day" == "00" || "$day" == "000" || "$day" == "0000" ]] && exit_script
                 [ "$day" = "0" ] && continue
                 [ -z "$day" ] && continue
                 (
@@ -37603,7 +37899,8 @@ linux_cron_management() {
                 ) | crontab - >/dev/null 2>&1
                 ;;
             2)
-                read -r -e -p "选择周几执行任务？ (0-6，0代表星期日): " weekday
+                read -r -e -p "$(echo -e "选择周几执行任务？ (0-6，0代表星期日)(${gl_huang}0${gl_bai}返回): ")" weekday
+                [[ "$weekday" == "00" || "$weekday" == "000" || "$weekday" == "0000" ]] && exit_script
                 [ "$weekday" = "0" ] && continue
                 [ -z "$weekday" ] && continue
                 (
@@ -37612,7 +37909,8 @@ linux_cron_management() {
                 ) | crontab - >/dev/null 2>&1
                 ;;
             3)
-                read -r -e -p "选择每天几点执行任务？（小时，0-23）: " hour
+                read -r -e -p "$(echo -e "选择每天几点执行任务？（小时，0-23）(${gl_huang}0${gl_bai}返回): ")" hour
+                [[ "$hour" == "00" || "$hour" == "000" || "$hour" == "0000" ]] && exit_script
                 [ "$hour" = "0" ] && continue
                 [ -z "$hour" ] && continue
                 (
@@ -37635,7 +37933,8 @@ linux_cron_management() {
             esac
             ;;
         2)
-            read -r -e -p "$(echo -e "${gl_bai}请输入需要删除任务的关键字(${gl_huang}0${gl_bai}返回)"：)" kquest
+            read -r -e -p "$(echo -e "${gl_bai}请输入需要删除任务的关键字(${gl_huang}0${gl_bai}返回): ")" kquest
+            [[ "$kquest" == "00" || "$kquest" == "000" || "$kquest" == "0000" ]] && exit_script
             [[ "$kquest" == "0" ]] && continue
             crontab -l | grep -v "$kquest" | crontab -
             ;;
@@ -37680,7 +37979,7 @@ linux_limiting_shutdown() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单              ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "请输入你的选择: " Limiting
+        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" Limiting
 
         case "$Limiting" in
         1)
@@ -37742,6 +38041,8 @@ linux_python_version_management() {
     echo -e "${gl_bai}查询更多版本: ${gl_lv}https://www.python.org/downloads/"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     read -r -e -p "$(echo -e "${gl_bai}输入你要安装的${gl_lv}python${gl_bai}版本号 (${gl_huang}0${gl_bai}返回): ")" py_new_v
+    [[ "$py_new_v" == "00" || "$py_new_v" == "000" || "$py_new_v" == "0000" ]] && exit_script
+    [ "$py_new_v" == "0" ] && { cancel_return; return 1; }
 
     [[ "$input" == "0" ]] && linux_Settings "$@"
 
@@ -37817,7 +38118,7 @@ linux_set_ip_priority() {
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单"
         echo -e "${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "选择优先的网络: " choice
+        read -r -e -p "$(echo -e "选择优先的网络(${gl_huang}0${gl_bai}返回): ")" choice
 
         case $choice in
         1)
@@ -37859,7 +38160,7 @@ linux_host_management() {
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单"
         echo -e "${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "请输入你的选择: " host_dns
+        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" host_dns
 
         case $host_dns in
         1)
@@ -37896,9 +38197,10 @@ linux_privacy_security() {
     echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单"
     echo -e "${gl_hong}00. ${gl_bai}退出脚本"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-    read -r -e -p "请输入你的选择: " sub_choice
+    read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" sub_choice
     case "$sub_choice" in
     00 | 000 | 0000) exit_script ;;
+    0) cancel_return; return ;;
     *) cancel_return "系统工具" ;;
     esac
 }
@@ -38120,6 +38422,7 @@ linux_set_shortcut() {
     while true; do
         clear
         read -r -e -p "$(echo -e "${gl_bai}请输入你的快捷按键（${gl_huang}0${gl_bai}返回）: ")" kuaijiejian
+        [[ "$kuaijiejian" == "00" || "$kuaijiejian" == "000" || "$kuaijiejian" == "0000" ]] && exit_script
         [ "$kuaijiejian" == "0" ] && { cancel_return "上一级选单"; break; }
         while IFS= read -r -d '' sc_link; do
             [[ "$(readlink -f "$sc_link")" == "/usr/local/bin/m" ]] && rm -f "$sc_link"
@@ -38324,6 +38627,7 @@ linux_disable_root_create_user() {
     echo -e "${gl_zi}>>> 禁用ROOT创建新账户${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     read -r -e -p "$(echo -e "${gl_bai}请输入新用户名 (${gl_huang}0${gl_bai}返回): ")" new_username
+    [[ "$new_username" == "00" || "$new_username" == "000" || "$new_username" == "0000" ]] && exit_script
     [ "$new_username" = "0" ] && return 1
     [ -z "$new_username" ] && return 1
 
@@ -38520,7 +38824,7 @@ linux_Settings() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回主菜单          ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "请输入你的选择: " sub_choice
+        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" sub_choice
 
         case $sub_choice in
         1)  linux_shutdown_server ;;            # 关闭服务器
@@ -38613,6 +38917,7 @@ create_file() {
 
     if [[ -z $file_name ]]; then
         read -r -e -p "$(echo -e "${gl_bai}请输入文件名(${gl_huang}0${gl_bai}返回): ")" file_name || return
+        [[ "$file_name" == "00" || "$file_name" == "000" || "$file_name" == "0000" ]] && exit_script
         [[ -z "$file_name" ]] && return 1
         [[ "$file_name" == "0" ]] && return 1
     fi
@@ -38621,6 +38926,7 @@ create_file() {
         echo -e "${gl_hong}文件已存在：$file_name${gl_bai}"
         local overwrite
         read -r -e -p "$(echo -e "${gl_bai}是否覆盖？(${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}，${gl_huang}0${gl_bai}返回): ")" overwrite || return
+        [[ "$overwrite" == "00" || "$overwrite" == "000" || "$overwrite" == "0000" ]] && exit_script
         [[ "$overwrite" == "0" ]] && return 1
         [[ "$overwrite" != [yY] ]] && { echo -e "${gl_huang}已取消操作 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai} \c"; sleep_fractional 0.6; return; }
     fi
@@ -38652,6 +38958,7 @@ create_file() {
         local add_exec
         echo -e ""
         read -r -e -p "$(echo -e "${gl_bai}检测到脚本文件，是否添加执行权限？ (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}，${gl_huang}0${gl_bai}返回): ")" add_exec || return
+        [[ "$add_exec" == "00" || "$add_exec" == "000" || "$add_exec" == "0000" ]] && exit_script
         [[ "$add_exec" == "0" ]] && { echo -e "${gl_huang}已跳过权限设置${gl_bai}"; }
         [[ "$add_exec" == [yY] ]] && chmod +x "$file_name"
         new_oct=$(stat -c "%a" "$file_name")
@@ -38691,6 +38998,7 @@ search_dir_here() {
             ls --color=auto -x
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             read -r -e -p "$(echo -e "${gl_bai}请输入搜索关键词 (${gl_huang}0${gl_bai}返回): ")" keyword
+            [[ "$keyword" == "00" || "$keyword" == "000" || "$keyword" == "0000" ]] && exit_script
 
             [[ "$keyword" == "0" ]] && break
 
@@ -38854,7 +39162,7 @@ batch_rename_files() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单        ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "$(echo -e "${gl_bai}请选择重命名模式: ")" rename_mode
+        read -r -e -p "$(echo -e "${gl_bai}请选择重命名模式(${gl_huang}0${gl_bai}返回): ")" rename_mode
 
         case "$rename_mode" in
         1) rename_files_add_prefix ;;           # 添加前缀
@@ -38894,6 +39202,7 @@ rename_files_add_prefix() {
     echo -e "${gl_zi}>>> 批量添加前缀${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     read -r -e -p "$(echo -e "${gl_bai}请输入要添加的前缀(${gl_huang}0${gl_bai}返回): ")" prefix
+    [[ "$prefix" == "00" || "$prefix" == "000" || "$prefix" == "0000" ]] && exit_script
     if [[ -z "$prefix" ]]; then
         log_warn "前缀不能为空"
         exit_animation
@@ -38977,6 +39286,7 @@ rename_files_add_suffix() {
     echo -e "${gl_zi}>>> 批量添加后缀${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     read -r -e -p "$(echo -e "${gl_bai}请输入要添加的后缀 (不含扩展名)(${gl_huang}0${gl_bai}返回): ")" suffix
+    [[ "$suffix" == "00" || "$suffix" == "000" || "$suffix" == "0000" ]] && exit_script
     if [[ -z "$suffix" ]]; then
         log_warn "后缀不能为空"
         exit_animation
@@ -39071,6 +39381,7 @@ rename_files_replace_string() {
     echo -e "${gl_zi}>>> 替换字符${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     read -r -e -p "$(echo -e "${gl_bai}请输入要替换的字符串(${gl_huang}0${gl_bai}返回): ")" old_str
+    [[ "$old_str" == "00" || "$old_str" == "000" || "$old_str" == "0000" ]] && exit_script
 
     [[ "$old_str" == "0" ]] && return 1
 
@@ -39080,7 +39391,8 @@ rename_files_replace_string() {
         return
     fi
 
-    read -r -e -p "$(echo -e "${gl_bai}请输入替换为的字符串: ")" new_str
+    read -r -e -p "$(echo -e "${gl_bai}请输入替换为的字符串(${gl_huang}0${gl_bai}返回): ")" new_str
+    [[ "$new_str" == "00" || "$new_str" == "000" || "$new_str" == "0000" ]] && exit_script
     [ "$new_str" == "0" ] && return 1
 
     echo -e "${gl_bai}预览重命名结果:${gl_bai}"
@@ -39172,6 +39484,7 @@ rename_files_sequential() {
     echo -e "${gl_zi}>>> 序号重命名${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     read -r -e -p "$(echo -e "${gl_bai}请输入文件名模板(${gl_huang}0${gl_bai}返回): ")" template
+    [[ "$template" == "00" || "$template" == "000" || "$template" == "0000" ]] && exit_script
     [[ "$template" == "0" ]] && return 1
 
     if [[ -z "$template" ]]; then
@@ -39297,7 +39610,7 @@ rename_files_change_case() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单        ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "$(echo -e "${gl_bai}请选择转换模式: ")" case_mode
+        read -r -e -p "$(echo -e "${gl_bai}请选择转换模式(${gl_huang}0${gl_bai}返回): ")" case_mode
 
         case "$case_mode" in
         0) cancel_return;  return  ;;
@@ -39403,6 +39716,7 @@ rename_files_remove_chars() {
     echo -e "${gl_zi}>>> 移除字符${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     read -r -e -p "$(echo -e "${gl_bai}请输入要移除的字符或模式(${gl_huang}0${gl_bai}返回): ")" remove_pattern
+    [[ "$remove_pattern" == "00" || "$remove_pattern" == "000" || "$remove_pattern" == "0000" ]] && exit_script
 
     [[ "$remove_pattern" == "0" ]] && return 1
 
@@ -39836,6 +40150,7 @@ transfer_file_to_remote() {
     echo -e "${gl_zi}>>> 传送文件至远端服务器${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     read -r -e -p "$(echo -e "${gl_bai}输入序号选择文件，或直接输入文件路径 (${gl_huang}0${gl_bai}返回): ")" user_input
+    [[ "$user_input" == "00" || "$user_input" == "000" || "$user_input" == "0000" ]] && exit_script
 
     [[ -z "$user_input" ]] && return 1
     [[ "$user_input" == "0" ]] && return 1
@@ -39883,7 +40198,8 @@ transfer_file_to_remote() {
     fi
 
     if [[ $mf_conn_chosen -eq 0 ]]; then
-        read -r -e -p "$(echo -e "${gl_bai}请输入远端服务器IP: ")" remote_ip
+        read -r -e -p "$(echo -e "${gl_bai}请输入远端服务器IP(${gl_huang}0${gl_bai}返回): ")" remote_ip
+        [[ "$remote_ip" == "00" || "$remote_ip" == "000" || "$remote_ip" == "0000" ]] && exit_script
         [ "$remote_ip" = "0" ] && return 1
     fi
     if [[ -z "$remote_ip" ]]; then
@@ -39893,7 +40209,8 @@ transfer_file_to_remote() {
     fi
 
     if [[ $mf_conn_chosen -eq 0 ]]; then
-        read -r -e -p "$(echo -e "${gl_bai}请输入远端服务器用户名 (${gl_lv}默认root${gl_bai}): ")" remote_user
+        read -r -e -p "$(echo -e "${gl_bai}请输入远端服务器用户名 (${gl_lv}默认root${gl_bai})(${gl_huang}0${gl_bai}返回): ")" remote_user
+        [[ "$remote_user" == "00" || "$remote_user" == "000" || "$remote_user" == "0000" ]] && exit_script
         [ "$remote_user" = "0" ] && return 1
         remote_user=${remote_user:-root}
     fi
@@ -39904,7 +40221,8 @@ transfer_file_to_remote() {
         if [[ $mf_conn_chosen -eq 1 && "$MF_PICK_AUTH" == "key" ]]; then
             echo -e "${gl_huang}该连接使用密钥认证，本工具需密码，请手动输入密码${gl_bai}"
         fi
-        read -r -e -p "$(echo -e "${gl_bai}请输入远端服务器密码: ")" -s remote_password
+        read -r -e -p "$(echo -e "${gl_bai}请输入远端服务器密码(${gl_huang}0${gl_bai}返回): ")" -s remote_password
+        [[ "$remote_password" == "00" || "$remote_password" == "000" || "$remote_password" == "0000" ]] && exit_script
     fi
     [ "$remote_password" = "0" ] && return 1
     echo ""
@@ -39915,7 +40233,8 @@ transfer_file_to_remote() {
     fi
 
     if [[ $mf_conn_chosen -eq 0 ]]; then
-        read -r -e -p "$(echo -e "${gl_bai}请输入登录端口 (${gl_lv}默认22${gl_bai}): ")" remote_port
+        read -r -e -p "$(echo -e "${gl_bai}请输入登录端口 (${gl_lv}默认22${gl_bai})(${gl_huang}0${gl_bai}返回): ")" remote_port
+        [[ "$remote_port" == "00" || "$remote_port" == "000" || "$remote_port" == "0000" ]] && exit_script
         [ "$remote_port" = "0" ] && return 1
         remote_port=${remote_port:-22}
     fi
@@ -39998,6 +40317,7 @@ copy_file_or_directory() {
     echo -e "${gl_zi}>>> 复制文件/目录${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     read -r -e -p "$(echo -e "${gl_bai}输入序号选择源文件/目录，或直接输入路径 (${gl_huang}0${gl_bai}返回): ")" user_input
+    [[ "$user_input" == "00" || "$user_input" == "000" || "$user_input" == "0000" ]] && exit_script
 
     [[ -z "$user_input" ]] && return 1
     [[ "$user_input" == "0" ]] && return 1
@@ -40042,7 +40362,8 @@ copy_file_or_directory() {
     fi
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
-    read -r -e -p "$(echo -e "${gl_bai}请输入目标路径 (包括新文件名或目录名)(${gl_huang}0${gl_bai}返回)"：)" dest_path
+    read -r -e -p "$(echo -e "${gl_bai}请输入目标路径 (包括新文件名或目录名)(${gl_huang}0${gl_bai}返回): ")" dest_path
+    [[ "$dest_path" == "00" || "$dest_path" == "000" || "$dest_path" == "0000" ]] && exit_script
 
     [[ "$dest_path" == "0" ]] && return 1
 
@@ -40058,7 +40379,9 @@ copy_file_or_directory() {
             log_info "目标为目录，自动调整为: $dest_path"
         else
             log_warn "目标文件已存在: $dest_path"
-            read -r -e -p "$(echo -e "${gl_bai}是否覆盖? (${gl_hong}y${gl_bai}/${gl_lv}N${gl_bai}): ")" overwrite
+            read -r -e -p "$(echo -e "${gl_bai}是否覆盖? (${gl_hong}y${gl_bai}/${gl_lv}N${gl_bai})(${gl_huang}0${gl_bai}返回): ")" overwrite
+            [[ "$overwrite" == "00" || "$overwrite" == "000" || "$overwrite" == "0000" ]] && exit_script
+            [ "$overwrite" == "0" ] && { cancel_return; return 1; }
             if [[ ! "$overwrite" =~ ^[Yy]$ ]]; then
                 log_info "已取消操作"
                 exit_animation
@@ -40134,6 +40457,7 @@ move_file_or_directory() {
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
     read -r -e -p "$(echo -e "${gl_bai}请输入源文件序号(${gl_huang}1${gl_bai}-${gl_lv}${LIST_FILES_COUNT}${gl_bai})、路径或通配符(${gl_huang}0${gl_bai}返回): ")" src_input
+    [[ "$src_input" == "00" || "$src_input" == "000" || "$src_input" == "0000" ]] && exit_script
 
     [ -z "$src_input" ] && return 1
     [ "$src_input" == "0" ] && return 1
@@ -40233,6 +40557,7 @@ move_file_or_directory() {
     fi
 
     read -r -e -p "$(echo -e "${gl_bai}请输入目标路径 (目录序号、目录名或完整路径)(${gl_huang}0${gl_bai}返回): ")" dest_input
+    [[ "$dest_input" == "00" || "$dest_input" == "000" || "$dest_input" == "0000" ]] && exit_script
 
     [ -z "$dest_input" ] && return 1
     [ "$dest_input" == "0" ] && return 1
@@ -40412,7 +40737,8 @@ batch_extract_all() {
     echo -e "${gl_huang}3.${gl_bai} 解压到指定目录"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
-    read -r -e -p "$(echo -e "${gl_bai}请选择解压方式(${gl_huang}默认${gl_lv}2${gl_bai}): ")" extract_mode
+    read -r -e -p "$(echo -e "${gl_bai}请选择解压方式(${gl_huang}默认${gl_lv}2${gl_bai})(${gl_huang}0${gl_bai}返回): ")" extract_mode
+    [[ "$extract_mode" == "00" || "$extract_mode" == "000" || "$extract_mode" == "0000" ]] && exit_script
     [ "$extract_mode" = "0" ] && return 1
     extract_mode="${extract_mode:-2}"
 
@@ -40478,7 +40804,7 @@ batch_extract_all() {
                 ((skipped++))
                 continue
             elif [[ "$overwrite_all" == false ]]; then
-                read -r -e -p "$(echo -e "${gl_huang}目录 '$dest_dir' 已存在，如何处理? (${gl_lv}o${gl_huang}覆盖/${gl_lv}s${gl_huang}跳过/${gl_lv}O${gl_huang}全部覆盖/${gl_lv}S${gl_huang}全部跳过): ")" action
+                read -r -e -p "$(echo -e "${gl_huang}目录 '$dest_dir' 已存在，如何处理? (${gl_lv}o${gl_huang}覆盖/${gl_lv}s${gl_huang}跳过/${gl_lv}O${gl_huang}全部覆盖/${gl_lv}S${gl_huang}全部跳过)(${gl_huang}0${gl_bai}返回): ")" action
                 case "$action" in
                     [Oo]) ;;  # 覆盖，继续执行
                     [Ss])
@@ -40494,6 +40820,8 @@ batch_extract_all() {
                         ((skipped++))
                         continue
                         ;;
+                    0) cancel_return; return ;;
+                    00 | 000 | 0000) exit_script ;;
                 esac
             fi
 
@@ -40627,6 +40955,7 @@ extract_archive() {
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
     read -r -e -p "$(echo -e "${gl_bai}请输入要解压的文件名(${gl_lv}.tar.gz${gl_bai})(${gl_huang}0${gl_bai}返回): ")" filename
+    [[ "$filename" == "00" || "$filename" == "000" || "$filename" == "0000" ]] && exit_script
 
     [ -z "$filename" ] && return 1
     [ "$filename" == "0" ] && return 1
@@ -40713,6 +41042,7 @@ cat_view_file_content() {
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
     read -r -e -p "$(echo -e "${gl_bai}请输入文件序号(${gl_huang}1${gl_bai}-${gl_lv}${LIST_FILES_COUNT}${gl_bai})或文件名(${gl_huang}0${gl_bai}返回): ")" user_input
+    [[ "$user_input" == "00" || "$user_input" == "000" || "$user_input" == "0000" ]] && exit_script
 
     [ -z "$user_input" ] && return 1
     [ "$user_input" == "0" ] && { cancel_return "$return_target"; return 1; }
@@ -40776,6 +41106,7 @@ delete_files() {
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
     read -r -e -p "$(echo -e "${gl_bai}请输入文件序号(${gl_huang}1${gl_bai}-${gl_lv}${LIST_FILES_COUNT}${gl_bai})或文件名(${gl_huang}0${gl_bai}返回): ")" user_input
+    [[ "$user_input" == "00" || "$user_input" == "000" || "$user_input" == "0000" ]] && exit_script
 
     [ -z "$user_input" ] && return 1
     [ "$user_input" == "0" ] && return 1
@@ -40884,6 +41215,7 @@ rename_file_or_dir() {
     echo -e "${gl_zi}>>> 重命名文件${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     read -r -e -p "$(echo -e "${gl_bai}输入序号选择文件，或直接输入文件名 (${gl_huang}0${gl_bai}返回): ")" user_input
+    [[ "$user_input" == "00" || "$user_input" == "000" || "$user_input" == "0000" ]] && exit_script
 
     [ -z "$user_input" ] && return 1
     [ "$user_input" == "0" ] && return 1
@@ -40917,7 +41249,8 @@ rename_file_or_dir() {
     echo ""
     echo -e "${gl_bai}当前文件名: ${gl_huang}${gl_bai}$current_name${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-    read -r -e -p "$(echo -e "${gl_bai}请输入新文件名: ")" new_name
+    read -r -e -p "$(echo -e "${gl_bai}请输入新文件名(${gl_huang}0${gl_bai}返回): ")" new_name
+    [[ "$new_name" == "00" || "$new_name" == "000" || "$new_name" == "0000" ]] && exit_script
     [ "$new_name" = "0" ] && return 1
 
     if [[ -z "$new_name" ]]; then
@@ -40988,6 +41321,7 @@ edit_file_with_nano() {
     echo -e "${gl_zi}>>> 编辑文件${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     read -r -e -p "$(echo -e "${gl_bai}请输入序号(${gl_huang}1${gl_bai}-${gl_lv}${LIST_FILES_COUNT}${gl_bai})或文件名(${gl_huang}0${gl_bai}返回): ")" user_input
+    [[ "$user_input" == "00" || "$user_input" == "000" || "$user_input" == "0000" ]] && exit_script
 
     [ -z "$user_input" ] && return 1
     [ "$user_input" == "0" ] && return 1
@@ -41020,6 +41354,7 @@ edit_file_with_nano() {
 # 创建文件
 create_new_file() {
     read -r -e -p "$(echo -e "${gl_bai}请输入要创建的文件名(${gl_huang}0${gl_bai}返回): ")" filename
+    [[ "$filename" == "00" || "$filename" == "000" || "$filename" == "0000" ]] && exit_script
     [ -z "$filename" ] && return 1
     [ "$filename" == "0" ] && return 1
     touch "$filename" && echo -e "${gl_lv}文件已创建${gl_bai}" || echo -e "${gl_hong}创建失败${gl_bai}"
@@ -41070,6 +41405,7 @@ delete_directories() {
         echo -e "${gl_huang}提示: 可输入序号、路径，或多个（空格分隔）${gl_bai}"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         read -r -e -p "$(echo -e "${gl_bai}请输入要删除的目录(${gl_huang}0${gl_bai}返回): ")" input
+        [[ "$input" == "00" || "$input" == "000" || "$input" == "0000" ]] && exit_script
 
         [ -z "$input" ] && return 1
         [ "$input" == "0" ] && return 1
@@ -41123,6 +41459,7 @@ rename_directory() {
     if show_directory_list "." 4 false true "dir_list"; then
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         read -r -e -p "$(echo -e "${gl_bai}请输入目录序号或目录名(${gl_huang}0${gl_bai}返回): ")" input
+        [[ "$input" == "00" || "$input" == "000" || "$input" == "0000" ]] && exit_script
 
         [ -z "$input" ] && return 1
         [ "$input" == "0" ] && return 1
@@ -41137,6 +41474,7 @@ rename_directory() {
         [[ ! -d "$current_name" ]] && { log_error "目录不存在: $current_name"; return 1; }
 
         read -r -e -p "$(echo -e "${gl_bai}请输入新目录名(${gl_huang}0${gl_bai}返回): ")" new_name
+        [[ "$new_name" == "00" || "$new_name" == "000" || "$new_name" == "0000" ]] && exit_script
         [ -z "$new_name" ] && return 1
         [ "$new_name" == "0" ] && return 1
         [[ -e "$new_name" ]] && { log_error "目标已存在: $new_name"; return 1; }
@@ -41158,6 +41496,7 @@ rename_directory() {
 create_directory() {
     local return_target="${1:-文件管理器}"  # 接收参数，默认值为"文件管理器"
     read -r -e -p "$(echo -e "${gl_bai}请输入要创建的目录名(${gl_huang}0${gl_bai}返回): ")" dirname
+    [[ "$dirname" == "00" || "$dirname" == "000" || "$dirname" == "0000" ]] && exit_script
     [ -z "$dirname" ] && return 1
     [ "$dirname" == "0" ] && { cancel_return "$return_target"; return 1; }
     mkdir -p "$dirname" && sleep_fractional 0.6 && echo -e "${gl_lv}目录已创建${gl_bai}" || echo "${gl_hong}创建失败${gl_bai}"
@@ -41181,6 +41520,7 @@ enter_directory() {
     echo -e "${gl_zi}>>> 进入指定目录${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     read -r -e -p "$(echo -e "${gl_bai}请输入 ${gl_huang}序号${gl_bai} ${gl_lv}目录名${gl_bai} ${gl_lan}路径${gl_bai} (${gl_hui}..上级${gl_bai} ${gl_zi}~家${gl_bai} ${gl_hong}/根${gl_bai}) 或 ${gl_huang}0${gl_bai}返回: ")" input
+    [[ "$input" == "00" || "$input" == "000" || "$input" == "0000" ]] && exit_script
 
     if [[ -z "$input" ]]; then
         cancel_empty
@@ -41268,6 +41608,7 @@ modify_directory_permissions() {
     if show_directory_list "." 4 false true "dir_list"; then
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         read -r -e -p "$(echo -e "${gl_bai}请输入目录序号或路径(${gl_huang}0${gl_bai}返回): ")" input
+        [[ "$input" == "00" || "$input" == "000" || "$input" == "0000" ]] && exit_script
 
         [ -z "$input" ] && return 1
         [ "$input" == "0" ] && return 1
@@ -41292,6 +41633,7 @@ modify_directory_permissions() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
         read -r -e -p "$(echo -e "${gl_bai}请输入新权限 (如 ${gl_huang}755${gl_bai}) (${gl_huang}0${gl_bai}返回)): ")" perm
+        [[ "$perm" == "00" || "$perm" == "000" || "$perm" == "0000" ]] && exit_script
 
         [ -z "$perm" ] && return 1
         [ "$perm" == "0" ] && return 1
@@ -41330,6 +41672,7 @@ modify_directory_permissions() {
 # 压缩文件/目录
 compress_file_or_directory() {
     read -r -e -p "$(echo -e "${gl_bai}请输入要压缩的文件/目录名(${gl_huang}0${gl_bai}返回): ")" name
+    [[ "$name" == "00" || "$name" == "000" || "$name" == "0000" ]] && exit_script
 
     [ -z "$name" ] && return 1
     [ "$name" = "0" ] && return 1
@@ -41394,7 +41737,7 @@ linux_file() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单           ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "请输入你的选择: " Limiting
+        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" Limiting
 
         case "$Limiting" in
         1)  enter_directory "文件管理器" ;;              # 进入指定目录
@@ -41599,7 +41942,7 @@ mobufan_update() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回主菜单               ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "请输入你的选择: " choice
+        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
 
         case "$choice" in
         1 | 2 | up)
@@ -41833,6 +42176,7 @@ pve_shutdown_selector() {
         read -r -e -p "$(echo -e "${gl_bai}请输入要${gl_bufan}关闭${gl_bai}的实例序号 (${gl_huang}0${gl_bai}返回): ")" choice
         case $choice in
         0) cancel_return; return 0 ;;
+        00 | 000 | 0000) exit_script ;;
         '' | *[!0-9]*)
             echo -e "${gl_hong}错误: 请输入有效的数字序号${gl_bai}"
             exit_animation
@@ -41978,6 +42322,7 @@ pve_start_selector() {
         read -r -e -p "$(echo -e "${gl_bai}请输入要${gl_bufan}启动${gl_bai}的实例序号 (${gl_huang}0${gl_bai}返回): ")" choice
         case $choice in
         0) cancel_return; return 0 ;;
+        00 | 000 | 0000) exit_script ;;
         '' | *[!0-9]*)
             echo -e "${gl_hong}错误: 请输入有效的数字序号${gl_bai}"
             return
@@ -42196,6 +42541,7 @@ pve_restart_selector() {
         read -r -e -p "$(echo -e "${gl_bai}请输入要操作的实例序号 (${gl_huang}0${gl_bai}返回): ")" choice
         case "$choice" in
         0) cancel_return; break ;;
+        00 | 000 | 0000) exit_script ;;
         [1-9] | [1-9][0-9]*)
             local index=$((choice - 1))
             if [ "$index" -ge 0 ] && [ "$index" -lt "${#ALL_INSTANCES[@]}" ]; then
@@ -42240,7 +42586,7 @@ pve_instance_management() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单    ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "请输入你的选择: " choice
+        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
 
         case $choice in
         1)
@@ -42351,6 +42697,7 @@ menu_edit_vm_conf() {
         echo -e "${gl_zi}>>> 编辑虚拟机配置（nano）${gl_bai}"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         read -r -e -p "$(echo -e "${gl_bai}请输入 VMID (${gl_huang}0${gl_bai}返回) : ")" VMID
+        [[ "$VMID" == "00" || "$VMID" == "000" || "$VMID" == "0000" ]] && exit_script
 
         [ "$VMID" == "0" ] && return 1
 
@@ -42390,6 +42737,7 @@ menu_edit_lxc_conf() {
         echo -e "${gl_zi}>>> 编辑LXC容器配置（nano）${gl_bai}"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         read -r -e -p "$(echo -e "${gl_bai}请输入 CTID (${gl_huang}0${gl_bai}返回) : ")" CTID
+        [[ "$CTID" == "00" || "$CTID" == "000" || "$CTID" == "0000" ]] && exit_script
 
         [ "$CTID" == "0" ] && return 1
 
@@ -42425,6 +42773,7 @@ qm_destroy_vm() {
     echo -e "${gl_zi}>>> 销毁虚拟机（删除所有卷）${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     read -r -e -p "$(echo -e "${gl_bai}请输入 VMID (${gl_huang}0${gl_bai}返回): ")" VMID
+    [[ "$VMID" == "00" || "$VMID" == "000" || "$VMID" == "0000" ]] && exit_script
     [ "$VMID" == "0" ] && return 1
 
     if [[ ! "$VMID" =~ ^[0-9]+$ ]] || ((VMID < 100)); then
@@ -42489,6 +42838,7 @@ qm_unlock_vm() {
     echo -e "${gl_zi}>>> 清除虚拟机迁移/备份锁${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     read -r -e -p "$(echo -e "${gl_bai}请输入 VMID (${gl_huang}0${gl_bai}返回): ")" VMID
+    [[ "$VMID" == "00" || "$VMID" == "000" || "$VMID" == "0000" ]] && exit_script
     [ "$VMID" == "0" ] && return 1
 
     if [[ ! "$VMID" =~ ^[0-9]+$ ]] || ((VMID < 100)); then
@@ -42561,7 +42911,9 @@ pve_install_istoreos() {
             log_info "固件大小: ${gl_lv}$((img_size / 1024 / 1024))MB${gl_bai}"
             need_download=0
 
-            read -r -e -p "$(echo -e "${gl_huang}是否重新下载固件? (现有文件将被保留) (${gl_hong}y${gl_bai}/${gl_lv}N${gl_bai}): ")" overwrite
+            read -r -e -p "$(echo -e "${gl_huang}是否重新下载固件? (现有文件将被保留) (${gl_hong}y${gl_bai}/${gl_lv}N${gl_bai})(${gl_huang}0${gl_bai}返回): ")" overwrite
+            [[ "$overwrite" == "00" || "$overwrite" == "000" || "$overwrite" == "0000" ]] && exit_script
+            [ "$overwrite" == "0" ] && { cancel_return; return 1; }
             overwrite="${overwrite:-n}" # 如果为空，默认为n
 
             if [[ "$overwrite" =~ ^[Yy]$ ]]; then
@@ -42819,6 +43171,7 @@ pve_install_istoreos() {
 
     case "$storage_choice" in
     0) cancel_return; return ;;
+    00 | 000 | 0000) exit_script ;;
     1 | "")
         storage_name="local"
         log_info "使用存储: ${storage_name}"
@@ -43065,6 +43418,7 @@ backup_vm() {
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
     read -r -e -p "$(echo -e "${gl_bai}请输入要备份的 VMID (${gl_huang}0${gl_bai}返回): ")" vmid
+    [[ "$vmid" == "00" || "$vmid" == "000" || "$vmid" == "0000" ]] && exit_script
     [ "$vmid" == "0" ] && return 1
 
     echo -e "${gl_lan}[信息]${gl_bai} 可用存储列表："
@@ -43072,6 +43426,7 @@ backup_vm() {
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
     read -r -e -p "$(echo -e "${gl_bai}请选择用于备份的存储名 (${gl_huang}0${gl_bai}返回): ")" storage
+    [[ "$storage" == "00" || "$storage" == "000" || "$storage" == "0000" ]] && exit_script
     [ "$storage" == "0" ] && return 1
 
     echo -e ""
@@ -43114,6 +43469,7 @@ restore_vm() {
 
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         read -r -e -p "$(echo -e "请输入备份文件所在的存储名称 (如：${gl_huang}local ${gl_bai}) (${gl_huang}0${gl_bai}返回): ")" backup_storage
+        [[ "$backup_storage" == "00" || "$backup_storage" == "000" || "$backup_storage" == "0000" ]] && exit_script
 
         [ "$backup_storage" == "0" ] && return 1
 
@@ -43177,6 +43533,7 @@ restore_vm() {
         echo -e ""
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         read -r -e -p "$(echo -e "请选择备份文件序号 (${gl_bufan}1-${#backup_files[@]}${gl_bai}, ${gl_huang}0${gl_bai}返回): ")" backup_choice
+        [[ "$backup_choice" == "00" || "$backup_choice" == "000" || "$backup_choice" == "0000" ]] && exit_script
 
         [ "$backup_choice" == "0" ] && continue
 
@@ -43220,6 +43577,7 @@ restore_vm() {
 
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         read -r -e -p "$(echo -e "请选择恢复目标存储序号 (${gl_bufan}1-${#supported_storage[@]}${gl_bai}, ${gl_huang}0${gl_bai}返回): ")" storage_choice
+        [[ "$storage_choice" == "00" || "$storage_choice" == "000" || "$storage_choice" == "0000" ]] && exit_script
 
         [ "$storage_choice" == "0" ] && continue
 
@@ -43233,6 +43591,7 @@ restore_vm() {
         echo -e ""
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         read -r -e -p "$(echo -e "请输入要恢复到的虚拟机ID (备份中的ID: ${vmid_from_backup:-未知}, ${gl_huang}0${gl_bai}返回): ")" vmid
+        [[ "$vmid" == "00" || "$vmid" == "000" || "$vmid" == "0000" ]] && exit_script
 
         [ "$vmid" == "0" ] && continue
 
@@ -43347,6 +43706,7 @@ manage_backup_files() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
         read -r -e -p "$(echo -e "请选择要管理的存储 (${gl_huang}0${gl_bai}返回): ")" storage_name
+        [[ "$storage_name" == "00" || "$storage_name" == "000" || "$storage_name" == "0000" ]] && exit_script
 
         [ "$storage_name" == "0" ] && return 1
 
@@ -43407,6 +43767,7 @@ manage_backup_files() {
         if [[ ${#unique_paths[@]} -eq 0 ]]; then
             log_error "无法确定存储 '$storage_name' 的路径！"
             read -r -e -p "$(echo -e "请输入存储路径 (${gl_huang}0${gl_bai}返回): ")" manual_path
+            [[ "$manual_path" == "00" || "$manual_path" == "000" || "$manual_path" == "0000" ]] && exit_script
 
             [ "$manual_path" == "0" ] && continue
 
@@ -43440,6 +43801,7 @@ manage_backup_files() {
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
             read -r -e -p "$(echo -e "请选择路径 (${gl_bufan}1-${#unique_paths[@]}${gl_bai}, ${gl_huang}0${gl_bai}返回): ")" path_choice
+            [[ "$path_choice" == "00" || "$path_choice" == "000" || "$path_choice" == "0000" ]] && exit_script
 
             [ "$path_choice" == "0" ] && continue
 
@@ -43600,7 +43962,9 @@ random_wallpaper_files_simple() {
             fi
             ;;
         6)
-            read -r -e -p "$(echo -e "${gl_bai}请输入要进入的目录路径: ")" custom_path
+            read -r -e -p "$(echo -e "${gl_bai}请输入要进入的目录路径(${gl_huang}0${gl_bai}返回): ")" custom_path
+            [[ "$custom_path" == "00" || "$custom_path" == "000" || "$custom_path" == "0000" ]] && exit_script
+            [ "$custom_path" == "0" ] && { cancel_return; return 1; }
             if [[ -d "$custom_path" ]]; then
                 cd "$custom_path" && $target_func "." "自定义目录管理" "随机壁纸文件管理"
             else
@@ -43608,6 +43972,7 @@ random_wallpaper_files_simple() {
             fi
             ;;
         0) cancel_return; return ;;
+        00 | 000 | 0000) exit_script ;;
         *) handle_invalid_input ;;
         esac
     done
@@ -43736,7 +44101,9 @@ manage_backup_files_simple() {
             fi
             ;;
         9)
-            read -r -e -p "$(echo -e "${gl_bai}请输入要进入的目录路径: ")" custom_path
+            read -r -e -p "$(echo -e "${gl_bai}请输入要进入的目录路径(${gl_huang}0${gl_bai}返回): ")" custom_path
+            [[ "$custom_path" == "00" || "$custom_path" == "000" || "$custom_path" == "0000" ]] && exit_script
+            [ "$custom_path" == "0" ] && { cancel_return; return 1; }
             if [[ -d "$custom_path" ]]; then
                 cd "$custom_path" && $target_func "." "自定义目录管理" "常用目录管理"
             else
@@ -43744,6 +44111,7 @@ manage_backup_files_simple() {
             fi
             ;;
         0) cancel_return; return ;;
+        00 | 000 | 0000) exit_script ;;
         *) handle_invalid_input ;;
         esac
     done
@@ -44534,6 +44902,7 @@ pve_change_vmid_interactive() {
 
     while true; do
         read -r -e -p "$(echo -e "${gl_bai}请输入要修改的虚拟机旧ID(${gl_huang}0${gl_bai}返回): ")" OLD_ID
+        [[ "$OLD_ID" == "00" || "$OLD_ID" == "000" || "$OLD_ID" == "0000" ]] && exit_script
 
         [ "$OLD_ID" = "0" ] && { cancel_return "虚拟机管理"; return 1; }
 
@@ -44625,7 +44994,9 @@ pve_change_vmid_interactive() {
     while true; do
         echo -e "${gl_huang}>>> 修改虚拟机ID${gl_bai}"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "$(echo -e "${gl_bai}请输入新ID: ")" NEW_ID
+        read -r -e -p "$(echo -e "${gl_bai}请输入新ID(${gl_huang}0${gl_bai}返回): ")" NEW_ID
+        [[ "$NEW_ID" == "00" || "$NEW_ID" == "000" || "$NEW_ID" == "0000" ]] && exit_script
+        [ "$NEW_ID" == "0" ] && { cancel_return; return 1; }
 
         if [[ -z "$NEW_ID" ]]; then
             log_error "ID不能为空"
@@ -44655,7 +45026,9 @@ pve_change_vmid_interactive() {
     while true; do
         echo -e "${gl_huang}>>> 修改虚拟机名称${gl_bai}"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "$(echo -e "${gl_bai}请输入新虚拟机名称: ")" NEW_NAME
+        read -r -e -p "$(echo -e "${gl_bai}请输入新虚拟机名称(${gl_huang}0${gl_bai}返回): ")" NEW_NAME
+        [[ "$NEW_NAME" == "00" || "$NEW_NAME" == "000" || "$NEW_NAME" == "0000" ]] && exit_script
+        [ "$NEW_NAME" == "0" ] && { cancel_return; return 1; }
 
         if [[ -z "$NEW_NAME" ]]; then
             log_error "名称不能为空"
@@ -44962,6 +45335,7 @@ lxc_change_ctid_interactive() {
 
     while true; do
         read -r -e -p "$(echo -e "${gl_bai}请输入要修改的容器旧ID(${gl_huang}0${gl_bai}返回): ")" OLD_ID
+        [[ "$OLD_ID" == "00" || "$OLD_ID" == "000" || "$OLD_ID" == "0000" ]] && exit_script
 
         [ "$OLD_ID" = "0" ] && { cancel_return "容器管理"; return 1; }
 
@@ -45052,7 +45426,9 @@ lxc_change_ctid_interactive() {
     while true; do
         echo -e "${gl_huang}>>> 修改容器ID${gl_bai}"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "$(echo -e "${gl_bai}请输入新ID: ")" NEW_ID
+        read -r -e -p "$(echo -e "${gl_bai}请输入新ID(${gl_huang}0${gl_bai}返回): ")" NEW_ID
+        [[ "$NEW_ID" == "00" || "$NEW_ID" == "000" || "$NEW_ID" == "0000" ]] && exit_script
+        [ "$NEW_ID" == "0" ] && { cancel_return; return 1; }
 
         if [[ -z "$NEW_ID" ]]; then
             log_error "ID不能为空"
@@ -45082,7 +45458,9 @@ lxc_change_ctid_interactive() {
     while true; do
         echo -e "${gl_huang}>>> 修改容器主机名${gl_bai}"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "$(echo -e "${gl_bai}请输入新主机名: ")" NEW_HOSTNAME
+        read -r -e -p "$(echo -e "${gl_bai}请输入新主机名(${gl_huang}0${gl_bai}返回): ")" NEW_HOSTNAME
+        [[ "$NEW_HOSTNAME" == "00" || "$NEW_HOSTNAME" == "000" || "$NEW_HOSTNAME" == "0000" ]] && exit_script
+        [ "$NEW_HOSTNAME" == "0" ] && { cancel_return; return 1; }
 
         if [[ -z "$NEW_HOSTNAME" ]]; then
             log_error "主机名不能为空"
@@ -45401,7 +45779,9 @@ pve_install_new_kernel() {
     done
 
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-    read -r -e -p "$(echo -e "${gl_bai}请输入你的选择（序号 或 内核简写版本，例：6.5.11-4-pve）： ")" input_sel
+    read -r -e -p "$(echo -e "${gl_bai}请输入你的选择（序号 或 内核简写版本，例：6.5.11-4-pve）(${gl_huang}0${gl_bai}返回)： ")" input_sel
+    [[ "$input_sel" == "00" || "$input_sel" == "000" || "$input_sel" == "0000" ]] && exit_script
+    [ "$input_sel" == "0" ] && { cancel_return; return 1; }
     [[ -z "$input_sel" ]] && {
         log_error "输入不能为空！"
         exit_animation
@@ -45716,7 +46096,7 @@ linux_pve_menu() {
 
         echo -e "${gl_huang}0.  ${gl_bai}返回主菜单          ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "请输入你的选择: " sub_choice
+        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" sub_choice
 
         case $sub_choice in
         1)  pve_shutdown_selector ;;                                            # 交互关闭虚拟机
@@ -45790,6 +46170,7 @@ show_compose_project_menu() {
 
         local project_choice
         read -r -e -p "$(echo -e "${gl_bai}请输入序号进入项目(${gl_huang}0${gl_bai}返回，或直接输入目录名创建新文件夹）: ")" project_choice
+        [[ "$project_choice" == "00" || "$project_choice" == "000" || "$project_choice" == "0000" ]] && exit_script
 
         if [ "$project_choice" = "q" ] || [ "$project_choice" = "quit" ] || [ "$project_choice" = "exit" ]; then
             echo -e "${gl_huang}退出操作${gl_bai}"
@@ -46095,9 +46476,12 @@ show_compose_commands_menu() {
             if [[ -n "$default_port" ]]; then
                 echo -e "${gl_bai}默认端口: ${gl_lv}${default_port}${gl_bai} (直接回车使用此端口)"
                 read -r -e -p "$(echo -e "${gl_bai}请输入要放行的端口号 (${gl_huang}0${gl_bai}返回): ")" port
+                [[ "$port" == "00" || "$port" == "000" || "$port" == "0000" ]] && exit_script
+                [ "$port" == "0" ] && { cancel_return; return 1; }
                 [[ -z "$port" ]] && port="$default_port"
             else
                 read -r -e -p "$(echo -e "${gl_bai}请输入要放行的端口号 (${gl_huang}0${gl_bai}返回): ")" port
+                [[ "$port" == "00" || "$port" == "000" || "$port" == "0000" ]] && exit_script
             fi
             [ "$port" == "0" ] && continue
             if [[ $port =~ ^[0-9]+$ && $port -ge 1 && $port -le 65535 ]]; then
@@ -46164,7 +46548,8 @@ show_compose_commands_menu() {
                     echo -e "${gl_bai}$((i+1)). ${gl_lv}${services[$i]}${gl_bai}"
                 done
                 echo -e "${gl_bai}0. 返回${gl_bai}"
-                read -r -p "$(echo -e "${gl_bai}请输入序号: ")" s_choice
+                read -r -p "$(echo -e "${gl_bai}请输入序号(${gl_huang}0${gl_bai}返回): ")" s_choice
+                [[ "$s_choice" == "00" || "$s_choice" == "000" || "$s_choice" == "0000" ]] && exit_script
                 if [[ "$s_choice" == "0" ]]; then break_end; continue; fi
                 if ! [[ "$s_choice" =~ ^[0-9]+$ ]] || [[ "$s_choice" -lt 1 ]] || [[ "$s_choice" -gt ${#services[@]} ]]; then
                     log_error "输入序号无效"; sleep 1; break_end; continue
@@ -46247,7 +46632,8 @@ show_compose_commands_menu() {
                     echo -e "${gl_bai}$((i+1)). ${gl_lv}${services[$i]}${gl_bai}"
                 done
                 echo -e "${gl_bai}0. 返回${gl_bai}"
-                read -r -p "$(echo -e "${gl_bai}请输入序号: ")" s_choice
+                read -r -p "$(echo -e "${gl_bai}请输入序号(${gl_huang}0${gl_bai}返回): ")" s_choice
+                [[ "$s_choice" == "00" || "$s_choice" == "000" || "$s_choice" == "0000" ]] && exit_script
                 if [[ "$s_choice" == "0" ]]; then
                     break_end
                     continue
@@ -46300,7 +46686,7 @@ show_compose_commands_menu() {
             echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单"
             echo -e "${gl_hong}00. ${gl_bai}退出脚本"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            read -r -p "请输入选择 [0-5]: " policy_choice
+            read -r -p "$(echo -e "请输入选择 [0-5](${gl_huang}0${gl_bai}返回): ")" policy_choice
             case $policy_choice in
                 1) new_policy="no" ;;
                 2) new_policy="always" ;;
@@ -46308,6 +46694,7 @@ show_compose_commands_menu() {
                 4) new_policy="unless-stopped" ;;
                 5)
                     read -r -e -p "$(echo -e "${gl_bai}请输入自定义策略${gl_huang}on-failure:3${gl_bai}(${gl_huang}0${gl_bai}返回): ")" new_policy
+                    [[ "$new_policy" == "00" || "$new_policy" == "000" || "$new_policy" == "0000" ]] && exit_script
                     [ "$new_policy" == "0" ] && continue
                     ;;
                 0) cancel_return; continue ;;
@@ -46367,7 +46754,9 @@ show_compose_commands_menu() {
                 echo -e "${gl_huang}是否重新创建容器以应用配置？${gl_bai}"
                 echo -e "${gl_bai}重新创建容器会停止并重新启动容器，但会保留数据卷${gl_bai}"
                 echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-                read -r -e -p "$(echo -e "输入 ${gl_bufan}y${gl_bai} 重新创建，其他键跳过:")" recreate_choice
+                read -r -e -p "$(echo -e "输入 ${gl_bufan}y${gl_bai} 重新创建，其他键跳过(${gl_huang}0${gl_bai}返回):")" recreate_choice
+                [[ "$recreate_choice" == "00" || "$recreate_choice" == "000" || "$recreate_choice" == "0000" ]] && exit_script
+                [ "$recreate_choice" == "0" ] && { cancel_return; return 1; }
                 if [ "$recreate_choice" = "y" ] || [ "$recreate_choice" = "Y" ]; then
                     echo -e "${gl_bai}重新创建容器 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
                     if command -v docker-compose &>/dev/null; then
@@ -46552,7 +46941,7 @@ git_clone_docker_projects() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级菜单         ${gl_bai}${gl_hong}00. ${gl_bai}退出脚本${gl_bai}"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "$(echo -e "请输入你要克隆项目的序号: ")" sub_choice
+        read -r -e -p "$(echo -e "请输入你要克隆项目的序号(${gl_huang}0${gl_bai}返回): ")" sub_choice
 
         case $sub_choice in
         1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35 | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43)
@@ -46837,6 +47226,7 @@ install_docker_compose() {
 
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     read -r -e -p "$(echo -e "${gl_bai}请输入 docker-compose 下载地址 (直接回车使用默认地址，${gl_huang}0${gl_bai}返回): ")" custom_url
+    [[ "$custom_url" == "00" || "$custom_url" == "000" || "$custom_url" == "0000" ]] && exit_script
 
     if [ -z "$custom_url" ]; then
         local DOWNLOAD_URL="$DEFAULT_URL"
@@ -47121,7 +47511,7 @@ docker_mirror_menu() {
         echo -e "${gl_huang}0.  ${gl_bai}返回主菜单"
         echo -e "${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "请输入你的选择: " sel
+        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" sel
 
         case $sel in
         1)
@@ -47141,6 +47531,7 @@ docker_mirror_menu() {
                 ip="$MF_PICK_IP"
             fi
             [[ -z "$ip" ]] && read -r -e -p "$(echo -e "请输入KSpeeder服务器 ${gl_huang}IP${gl_bai} [${gl_huang}0${gl_bai}=返回]：")" ip
+            [[ "$ip" == "00" || "$ip" == "000" || "$ip" == "0000" ]] && exit_script
 
             [ "$ip" = "0" ] && { cancel_return "Docker 镜像加速"; return 1; }
 
@@ -47351,7 +47742,7 @@ docker_mirror_menu() {
             echo -e "${gl_bufan}1.  ${gl_bai}备份当前 daemon.json"
             echo -e "${gl_bufan}2.  ${gl_bai}还原上次备份"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            read -r -e -p "请选择: " bk_sel
+            read -r -e -p "$(echo -e "请选择(${gl_huang}0${gl_bai}返回): ")" bk_sel
             case $bk_sel in
             1) sudo cp -f /etc/docker/daemon.json /etc/docker/daemon.json.bak &&
                 log_ok "已备份到 /etc/docker/daemon.json.bak" ;;
@@ -47362,6 +47753,8 @@ docker_mirror_menu() {
                     log_ok "已还原并重启 Docker"
                 } ||
                 log_warn "备份文件不存在！" ;;
+            0) cancel_return; break ;;
+            00 | 000 | 0000) exit_script ;;
             *) handle_invalid_input ;;
             esac
             break_end
@@ -47418,6 +47811,7 @@ enter_compose_dir() {
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
     read -r -e -p "$(echo -e "${gl_bai}请输入你的选择 (${gl_huang}0${gl_bai}-${gl_hong}${custom_option_index}${gl_bai})，直接回车使用推荐目录: ")" choice
+    [[ "$choice" == "00" || "$choice" == "000" || "$choice" == "0000" ]] && exit_script
 
     local COMPOSE_WORK_DIR=""
 
@@ -47433,7 +47827,9 @@ enter_compose_dir() {
         elif [[ $choice -le $((${#preset_dirs[@]} + 1)) ]]; then
             COMPOSE_WORK_DIR="${preset_dirs[$((choice - 2))]}"
         elif [[ $choice -eq $custom_option_index ]]; then
-            read -r -e -p "$(echo -e "${gl_bai}请输入自定义路径: ")" COMPOSE_WORK_DIR
+            read -r -e -p "$(echo -e "${gl_bai}请输入自定义路径(${gl_huang}0${gl_bai}返回): ")" COMPOSE_WORK_DIR
+            [[ "$COMPOSE_WORK_DIR" == "00" || "$COMPOSE_WORK_DIR" == "000" || "$COMPOSE_WORK_DIR" == "0000" ]] && exit_script
+            [ "$COMPOSE_WORK_DIR" == "0" ] && { cancel_return; return 1; }
         else
             echo -e "${gl_hong}无效选择${gl_bai}"
             return
@@ -47579,6 +47975,7 @@ docker_compose_env_tools() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
         read -r -e -p "$(echo -e "${gl_bai}请输入你的选择 (${gl_huang}0${gl_bai}-${gl_hong}$((${#preset_dirs[@]} + 1))${gl_bai}): ")" dir_choice
+        [[ "$dir_choice" == "00" || "$dir_choice" == "000" || "$dir_choice" == "0000" ]] && exit_script
 
         local COMPOSE_WORK_DIR=""
 
@@ -47591,7 +47988,9 @@ docker_compose_env_tools() {
             elif [[ $dir_choice -le ${#preset_dirs[@]} ]]; then
                 COMPOSE_WORK_DIR="${preset_dirs[$((dir_choice - 1))]}"
             elif [[ $dir_choice -eq $((${#preset_dirs[@]} + 1)) ]]; then
-                read -r -e -p "$(echo -e "${gl_bai}请输入自定义路径: ")" COMPOSE_WORK_DIR
+                read -r -e -p "$(echo -e "${gl_bai}请输入自定义路径(${gl_huang}0${gl_bai}返回): ")" COMPOSE_WORK_DIR
+                [[ "$COMPOSE_WORK_DIR" == "00" || "$COMPOSE_WORK_DIR" == "000" || "$COMPOSE_WORK_DIR" == "0000" ]] && exit_script
+                [ "$COMPOSE_WORK_DIR" == "0" ] && { cancel_return; return 1; }
             else
                 log_error "无效选择"
                 exit_animation
@@ -47908,6 +48307,7 @@ EOF
         local BACKUP_DIR=""
         if [[ -n "$latest_backup_name" ]]; then
             read -r -e -p "$(echo -e "${gl_bai}请输入备份目录路径 (回车使用最新备份: ${gl_huang}$latest_backup_name${gl_bai})(${gl_huang}0${gl_bai}返回): ")" BACKUP_DIR
+            [[ "$BACKUP_DIR" == "00" || "$BACKUP_DIR" == "000" || "$BACKUP_DIR" == "0000" ]] && exit_script
 
             if [[ -z "$BACKUP_DIR" ]]; then
                 BACKUP_DIR="$latest_backup"
@@ -47917,7 +48317,9 @@ EOF
                 return
             fi
         else
-            read -r -e -p "$(echo -e "${gl_bai}请输入备份目录路径: ")" BACKUP_DIR
+            read -r -e -p "$(echo -e "${gl_bai}请输入备份目录路径(${gl_huang}0${gl_bai}返回): ")" BACKUP_DIR
+            [[ "$BACKUP_DIR" == "00" || "$BACKUP_DIR" == "000" || "$BACKUP_DIR" == "0000" ]] && exit_script
+            [ "$BACKUP_DIR" == "0" ] && { cancel_return; return 1; }
         fi
 
         if [[ "$BACKUP_DIR" =~ ^[0-9]+$ ]] && [[ $BACKUP_DIR -ge 1 ]] && [[ $BACKUP_DIR -le ${#backups[@]} ]]; then
@@ -47947,7 +48349,9 @@ EOF
         fi
 
         if [[ $mf_conn_chosen -eq 0 ]]; then
-            read -r -e -p "$(echo -e "${gl_bai}目标服务器 IP: ")" TARGET_IP
+            read -r -e -p "$(echo -e "${gl_bai}目标服务器 IP(${gl_huang}0${gl_bai}返回): ")" TARGET_IP
+            [[ "$TARGET_IP" == "00" || "$TARGET_IP" == "000" || "$TARGET_IP" == "0000" ]] && exit_script
+            [ "$TARGET_IP" == "0" ] && { cancel_return; return 1; }
         fi
         [[ -z "$TARGET_IP" ]] && {
             log_error "目标服务器 IP 不能为空"
@@ -47956,12 +48360,16 @@ EOF
         }
 
         if [[ $mf_conn_chosen -eq 0 ]]; then
-            read -r -e -p "$(echo -e "${gl_bai}目标服务器 SSH 用户名 [默认 ${gl_huang}root${gl_bai}]: ")" TARGET_USER
+            read -r -e -p "$(echo -e "${gl_bai}目标服务器 SSH 用户名 [默认 ${gl_huang}root${gl_bai}](${gl_huang}0${gl_bai}返回): ")" TARGET_USER
+            [[ "$TARGET_USER" == "00" || "$TARGET_USER" == "000" || "$TARGET_USER" == "0000" ]] && exit_script
+            [ "$TARGET_USER" == "0" ] && { cancel_return; return 1; }
             TARGET_USER=${TARGET_USER:-root}
         fi
 
         if [[ $mf_conn_chosen -eq 0 ]]; then
-            read -r -e -p "$(echo -e "${gl_bai}目标服务器 SSH 端口 [默认 ${gl_huang}22${gl_bai}]: ")" TARGET_PORT
+            read -r -e -p "$(echo -e "${gl_bai}目标服务器 SSH 端口 [默认 ${gl_huang}22${gl_bai}](${gl_huang}0${gl_bai}返回): ")" TARGET_PORT
+            [[ "$TARGET_PORT" == "00" || "$TARGET_PORT" == "000" || "$TARGET_PORT" == "0000" ]] && exit_script
+            [ "$TARGET_PORT" == "0" ] && { cancel_return; return 1; }
             TARGET_PORT=${TARGET_PORT:-22}
         fi
 
@@ -47971,9 +48379,11 @@ EOF
             if [[ $mf_conn_chosen -eq 1 && "$MF_PICK_AUTH" == "key" ]]; then
                 echo -e "${gl_huang}该连接使用密钥认证，本工具需密码，请手动输入密码${gl_bai}"
             fi
-            read -r -s -p "$(echo -e "${gl_bai}目标服务器 ${gl_huang}${TARGET_USER} ${gl_bai}密码: ")" SSHPASS
+            read -r -s -p "$(echo -e "${gl_bai}目标服务器 ${gl_huang}${TARGET_USER} ${gl_bai}密码(${gl_huang}0${gl_bai}返回): ")" SSHPASS
         fi
         echo
+            [[ "$SSHPASS" == "00" || "$SSHPASS" == "000" || "$SSHPASS" == "0000" ]] && exit_script
+            [ "$SSHPASS" == "0" ] && { cancel_return; return 1; }
         export SSHPASS
 
         log_info "验证目标服务器连接性 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
@@ -48132,7 +48542,7 @@ EOF
             echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单"
             echo -e "${gl_hong}00. ${gl_bai}退出脚本"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            read -r -e -p "请输入你的选择: " choice
+            read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
             case $choice in
             1) backup_compose_env ;;            # 备份 Compose 环境
             2) migrate_compose_env ;;           # 迁移 Compose 环境
@@ -48223,7 +48633,7 @@ docker_image_backup_tools() {
         echo -e "${gl_huang}0.  ${gl_bai} 返回主上一级选单"
         echo -e "${gl_hong}00. ${gl_bai} 退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "请输入你的选择 : " backup_choice
+        read -r -e -p "$(echo -e "请输入你的选择 (${gl_huang}0${gl_bai}返回): ")" backup_choice
 
         case "$backup_choice" in
         1)
@@ -48236,7 +48646,9 @@ docker_image_backup_tools() {
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             echo -e "${gl_huang}请输入要备份的镜像编号 (用空格分隔，例如: ${gl_hong}1 ${gl_huang}3 ${gl_lv}5${gl_bai}):"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            read -r -e -p "请输入你的选择: " selected_nums
+            read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" selected_nums
+            [[ "$selected_nums" == "00" || "$selected_nums" == "000" || "$selected_nums" == "0000" ]] && exit_script
+            [ "$selected_nums" == "0" ] && { cancel_return; return 1; }
 
             for num in $selected_nums; do
                 if [[ "$num" =~ ^[0-9]+$ ]] && [[ $num -ge 1 ]] && [[ $num -le ${#IMAGES[@]} ]]; then
@@ -48441,6 +48853,7 @@ EOF
         local BACKUP_DIR=""
         if [[ -n "$latest_backup_name" ]]; then
             read -r -e -p "$(echo -e "${gl_bai}请输入备份目录路径 (回车使用最新备份: ${gl_lv}$latest_backup_name${gl_bai})(${gl_huang}0${gl_bai}返回): ")" BACKUP_DIR
+            [[ "$BACKUP_DIR" == "00" || "$BACKUP_DIR" == "000" || "$BACKUP_DIR" == "0000" ]] && exit_script
 
             [[ -z "$BACKUP_DIR" ]] && { cancel_empty "上一级选单"; return; }
             [[ "$BACKUP_DIR" == "0" ]] && return 1
@@ -48450,7 +48863,9 @@ EOF
                 log_info "${gl_bai}使用默认最新备份: ${gl_lv}$latest_backup${gl_bai}"
             fi
         else
-            read -r -e -p "$(echo -e "${gl_bai}请输入备份目录路径: ")" BACKUP_DIR
+            read -r -e -p "$(echo -e "${gl_bai}请输入备份目录路径(${gl_huang}0${gl_bai}返回): ")" BACKUP_DIR
+            [[ "$BACKUP_DIR" == "00" || "$BACKUP_DIR" == "000" || "$BACKUP_DIR" == "0000" ]] && exit_script
+            [ "$BACKUP_DIR" == "0" ] && { cancel_return; return 1; }
         fi
 
         if [[ "$BACKUP_DIR" =~ ^[0-9]+$ ]] && [[ $BACKUP_DIR -ge 1 ]] && [[ $BACKUP_DIR -le ${#backups[@]} ]]; then
@@ -48501,7 +48916,9 @@ EOF
         fi
 
         if [[ $mf_conn_chosen -eq 0 ]]; then
-            read -r -e -p "$(echo -e "${gl_bai}目标服务器 IP: ")" TARGET_IP
+            read -r -e -p "$(echo -e "${gl_bai}目标服务器 IP(${gl_huang}0${gl_bai}返回): ")" TARGET_IP
+            [[ "$TARGET_IP" == "00" || "$TARGET_IP" == "000" || "$TARGET_IP" == "0000" ]] && exit_script
+            [ "$TARGET_IP" == "0" ] && { cancel_return; return 1; }
         fi
         [[ -z "$TARGET_IP" ]] && {
             log_error "目标服务器 IP 不能为空"
@@ -48510,12 +48927,16 @@ EOF
         }
 
         if [[ $mf_conn_chosen -eq 0 ]]; then
-            read -r -e -p "$(echo -e "${gl_bai}目标服务器 SSH 用户名 [默认 ${gl_huang}root${gl_bai}]: ")" TARGET_USER
+            read -r -e -p "$(echo -e "${gl_bai}目标服务器 SSH 用户名 [默认 ${gl_huang}root${gl_bai}](${gl_huang}0${gl_bai}返回): ")" TARGET_USER
+            [[ "$TARGET_USER" == "00" || "$TARGET_USER" == "000" || "$TARGET_USER" == "0000" ]] && exit_script
+            [ "$TARGET_USER" == "0" ] && { cancel_return; return 1; }
             TARGET_USER=${TARGET_USER:-root}
         fi
 
         if [[ $mf_conn_chosen -eq 0 ]]; then
-            read -r -e -p "$(echo -e "${gl_bai}目标服务器 SSH 端口 [默认 ${gl_huang}22${gl_bai}]: ")" TARGET_PORT
+            read -r -e -p "$(echo -e "${gl_bai}目标服务器 SSH 端口 [默认 ${gl_huang}22${gl_bai}](${gl_huang}0${gl_bai}返回): ")" TARGET_PORT
+            [[ "$TARGET_PORT" == "00" || "$TARGET_PORT" == "000" || "$TARGET_PORT" == "0000" ]] && exit_script
+            [ "$TARGET_PORT" == "0" ] && { cancel_return; return 1; }
             TARGET_PORT=${TARGET_PORT:-22}
         fi
 
@@ -48525,9 +48946,11 @@ EOF
             if [[ $mf_conn_chosen -eq 1 && "$MF_PICK_AUTH" == "key" ]]; then
                 echo -e "${gl_huang}该连接使用密钥认证，本工具需密码，请手动输入密码${gl_bai}"
             fi
-            read -r -s -p "$(echo -e "${gl_bai}目标服务器 ${TARGET_USER} 密码: ")" SSHPASS
+            read -r -s -p "$(echo -e "${gl_bai}目标服务器 ${TARGET_USER} 密码(${gl_huang}0${gl_bai}返回): ")" SSHPASS
         fi
         echo
+            [[ "$SSHPASS" == "00" || "$SSHPASS" == "000" || "$SSHPASS" == "0000" ]] && exit_script
+            [ "$SSHPASS" == "0" ] && { cancel_return; return 1; }
         export SSHPASS
 
         log_info "验证目标服务器连接性 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
@@ -48679,6 +49102,7 @@ EOF
         local BACKUP_DIR=""
         if [[ -n "$latest_backup_name" ]]; then
             read -r -e -p "$(echo -e "${gl_bai}请输入备份目录路径 (回车使用最新备份: ${gl_lv}$latest_backup_name${gl_bai})(${gl_huang}0${gl_bai}返回): ")" BACKUP_DIR
+            [[ "$BACKUP_DIR" == "00" || "$BACKUP_DIR" == "000" || "$BACKUP_DIR" == "0000" ]] && exit_script
 
             [[ -z "$BACKUP_DIR" ]] && { cancel_empty "上一级选单"; return; }
             [[ "$BACKUP_DIR" == "0" ]] && return 1
@@ -48688,7 +49112,9 @@ EOF
                 log_info "使用默认最新备份: $latest_backup"
             fi
         else
-            read -r -e -p "$(echo -e "${gl_bai}请输入备份目录路径: ")" BACKUP_DIR
+            read -r -e -p "$(echo -e "${gl_bai}请输入备份目录路径(${gl_huang}0${gl_bai}返回): ")" BACKUP_DIR
+            [[ "$BACKUP_DIR" == "00" || "$BACKUP_DIR" == "000" || "$BACKUP_DIR" == "0000" ]] && exit_script
+            [ "$BACKUP_DIR" == "0" ] && { cancel_return; return 1; }
         fi
 
         if [[ "$BACKUP_DIR" =~ ^[0-9]+$ ]] && [[ $BACKUP_DIR -ge 1 ]] && [[ $BACKUP_DIR -le ${#backups[@]} ]]; then
@@ -48754,7 +49180,7 @@ EOF
         echo -e "${gl_huang}0.  ${gl_bai} 返回上一级选单"
         echo -e "${gl_hong}00. ${gl_bai} 退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "请输入你的选择: " load_choice
+        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" load_choice
 
         case "$load_choice" in
         1)
@@ -48763,7 +49189,9 @@ EOF
         2)
             files_to_load=()
             echo -e "${gl_bai}请输入要加载的镜像文件编号 (用空格分隔):${gl_bai}"
-            read -r -e -p "选择: " selected_nums
+            read -r -e -p "$(echo -e "选择(${gl_huang}0${gl_bai}返回): ")" selected_nums
+            [[ "$selected_nums" == "00" || "$selected_nums" == "000" || "$selected_nums" == "0000" ]] && exit_script
+            [ "$selected_nums" == "0" ] && { cancel_return; return 1; }
 
             for num in $selected_nums; do
                 if [[ "$num" =~ ^[0-9]+$ ]] && [[ $num -ge 1 ]] && [[ $num -le ${#image_files[@]} ]]; then
@@ -48864,7 +49292,7 @@ EOF
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             echo -e "${gl_hong}00.  ${gl_bai}退出脚本          ${gl_huang}0.  ${gl_bai} 返回上一级选单"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            read -r -e -p "请输入你的选择: " manage_choice
+            read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" manage_choice
 
             case "$manage_choice" in
             1)
@@ -48911,7 +49339,9 @@ EOF
                 echo -e "${gl_zi}>>> 删除的镜像编号 (用空格分隔多个):${gl_bai}"
                 echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
-                read -r -e -p "请输入你的选择: " delete_nums
+                read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" delete_nums
+                [[ "$delete_nums" == "00" || "$delete_nums" == "000" || "$delete_nums" == "0000" ]] && exit_script
+                [ "$delete_nums" == "0" ] && { cancel_return; return 1; }
 
                 for num in $delete_nums; do
                     if [[ "$num" =~ ^[0-9]+$ ]] && [[ $num -ge 1 ]] && [[ $num -le ${#ALL_IMAGES[@]} ]]; then
@@ -49016,7 +49446,9 @@ EOF
                 echo -e ""
                 echo -e "${gl_zi}>>> 请输入要导出的镜像编号:${gl_bai}"
                 echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-                read -r -e -p "请输入你的选择: " export_num
+                read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" export_num
+                [[ "$export_num" == "00" || "$export_num" == "000" || "$export_num" == "0000" ]] && exit_script
+                [ "$export_num" == "0" ] && { cancel_return; return 1; }
 
                 if [[ "$export_num" =~ ^[0-9]+$ ]] && [[ $export_num -ge 1 ]] && [[ $export_num -le ${#ALL_IMAGES[@]} ]]; then
                     local image_info="${ALL_IMAGES[$((export_num - 1))]}"
@@ -49097,7 +49529,9 @@ EOF
                 echo -e ""
                 echo -e "${gl_zi}>>> 请输入要加载的备份文件编号:${gl_bai}"
                 echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-                read -r -e -p "请输入你的选择: " file_num
+                read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" file_num
+                [[ "$file_num" == "00" || "$file_num" == "000" || "$file_num" == "0000" ]] && exit_script
+                [ "$file_num" == "0" ] && { cancel_return; return 1; }
 
                 if [[ ! "$file_num" =~ ^[0-9]+$ ]] || [[ $file_num -lt 1 ]] || [[ $file_num -gt ${#backup_files[@]} ]]; then
                     echo -e "${gl_hong}✗ 无效的编号${gl_bai}"
@@ -49222,7 +49656,9 @@ EOF
         done
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
-        read -r -e -p "$(echo -e "${gl_bai}请输入要删除的备份编号 (用空格分隔多个)，${gl_hong}回车${gl_bai}删除全部: ")" delete_input
+        read -r -e -p "$(echo -e "${gl_bai}请输入要删除的备份编号 (用空格分隔多个)，${gl_hong}回车${gl_bai}删除全部(${gl_huang}0${gl_bai}返回): ")" delete_input
+        [[ "$delete_input" == "00" || "$delete_input" == "000" || "$delete_input" == "0000" ]] && exit_script
+        [ "$delete_input" == "0" ] && { cancel_return; return 1; }
 
         if [[ -z "$delete_input" ]]; then
             read -r -e -p "$(echo -e "确认删除 ${gl_huang}${#backups[@]}${gl_bai} 个备份? (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" confirm
@@ -49270,7 +49706,7 @@ EOF
             echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单"
             echo -e "${gl_hong}00. ${gl_bai}退出脚本"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            read -r -e -p "请输入你的选择: " choice
+            read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
             case $choice in
             1) backup_docker_images ;;
             2) migrate_docker_images ;;
@@ -49386,6 +49822,7 @@ stop_all_compose_projects() {
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
     read -r -e -p "$(echo -e "${gl_bai}请输入你的选择 (${gl_huang}0${gl_bai}-${gl_hong}$((${#preset_dirs[@]} + 1))${gl_bai}): ")" dir_choice
+    [[ "$dir_choice" == "00" || "$dir_choice" == "000" || "$dir_choice" == "0000" ]] && exit_script
 
     local COMPOSE_WORK_DIR=""
 
@@ -49398,7 +49835,9 @@ stop_all_compose_projects() {
         elif [[ $dir_choice -le ${#preset_dirs[@]} ]]; then
             COMPOSE_WORK_DIR="${preset_dirs[$((dir_choice - 1))]}"
         elif [[ $dir_choice -eq $((${#preset_dirs[@]} + 1)) ]]; then
-            read -r -e -p "$(echo -e "${gl_bai}请输入自定义路径: ")" COMPOSE_WORK_DIR
+            read -r -e -p "$(echo -e "${gl_bai}请输入自定义路径(${gl_huang}0${gl_bai}返回): ")" COMPOSE_WORK_DIR
+            [[ "$COMPOSE_WORK_DIR" == "00" || "$COMPOSE_WORK_DIR" == "000" || "$COMPOSE_WORK_DIR" == "0000" ]] && exit_script
+            [ "$COMPOSE_WORK_DIR" == "0" ] && { cancel_return; return 1; }
         else
             log_error "无效选择"
             exit_animation
@@ -49672,6 +50111,7 @@ start_all_compose_projects() {
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
     read -r -e -p "$(echo -e "${gl_bai}请输入你的选择 (${gl_huang}0${gl_bai}-${gl_hong}$((${#preset_dirs[@]} + 1))${gl_bai}): ")" dir_choice
+    [[ "$dir_choice" == "00" || "$dir_choice" == "000" || "$dir_choice" == "0000" ]] && exit_script
 
     local COMPOSE_WORK_DIR=""
 
@@ -49684,7 +50124,9 @@ start_all_compose_projects() {
         elif [[ $dir_choice -le ${#preset_dirs[@]} ]]; then
             COMPOSE_WORK_DIR="${preset_dirs[$((dir_choice - 1))]}"
         elif [[ $dir_choice -eq $((${#preset_dirs[@]} + 1)) ]]; then
-            read -r -e -p "$(echo -e "${gl_bai}请输入自定义路径: ")" COMPOSE_WORK_DIR
+            read -r -e -p "$(echo -e "${gl_bai}请输入自定义路径(${gl_huang}0${gl_bai}返回): ")" COMPOSE_WORK_DIR
+            [[ "$COMPOSE_WORK_DIR" == "00" || "$COMPOSE_WORK_DIR" == "000" || "$COMPOSE_WORK_DIR" == "0000" ]] && exit_script
+            [ "$COMPOSE_WORK_DIR" == "0" ] && { cancel_return; return 1; }
         else
             log_error "无效选择"
             return
@@ -50590,6 +51032,7 @@ fnos_handle_firmware_missing() {
             echo ""
 
             read -r -e -p "$(echo -e "${gl_bai}是否使用默认链接下载? (${gl_lv}Y${gl_bai}/${gl_hong}n${gl_bai}/${gl_huang}0${gl_bai}返回): ")" choice_bmg
+            [[ "$choice_bmg" == "00" || "$choice_bmg" == "000" || "$choice_bmg" == "0000" ]] && exit_script
 
             case "$choice_bmg" in
             [yY] | "")
@@ -50602,6 +51045,7 @@ fnos_handle_firmware_missing() {
                 ;;
             [nN])
                 read -r -e -p "$(echo -e "${gl_bai}请输入自定义下载链接 (${gl_huang}0${gl_bai}返回): ")" custom_url_bmg
+                [[ "$custom_url_bmg" == "00" || "$custom_url_bmg" == "000" || "$custom_url_bmg" == "0000" ]] && exit_script
                 if [[ "$custom_url_bmg" != "0" ]] && [[ -n "$custom_url_bmg" ]]; then
                     log_info "正在使用自定义链接下载 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
                     if sudo wget -O /lib/firmware/i915/bmg_dmc.bin "$custom_url_bmg"; then
@@ -50631,6 +51075,7 @@ fnos_handle_firmware_missing() {
             echo ""
 
             read -r -e -p "$(echo -e "${gl_bai}是否使用默认链接下载? (${gl_lv}Y${gl_bai}/${gl_hong}n${gl_bai}/${gl_huang}0${gl_bai}返回): ")" choice_skl
+            [[ "$choice_skl" == "00" || "$choice_skl" == "000" || "$choice_skl" == "0000" ]] && exit_script
 
             case "$choice_skl" in
             [yY] | "")
@@ -50643,6 +51088,7 @@ fnos_handle_firmware_missing() {
                 ;;
             [nN])
                 read -r -e -p "$(echo -e "${gl_bai}请输入自定义下载链接 (${gl_huang}0${gl_bai}返回): ")" custom_url_skl
+                [[ "$custom_url_skl" == "00" || "$custom_url_skl" == "000" || "$custom_url_skl" == "0000" ]] && exit_script
                 if [[ "$custom_url_skl" != "0" ]] && [[ -n "$custom_url_skl" ]]; then
                     log_info "正在使用自定义链接下载 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
                     if sudo wget -O /lib/firmware/i915/skl_guc.bin "$custom_url_skl"; then
@@ -52427,7 +52873,7 @@ random_wallpaper_menu() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回主菜单          ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "请输入你的选择: " sub_choice
+        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" sub_choice
 
         case $sub_choice in
         1)  wallpaper_pc_organizer_python ;;                # 电脑壁纸整理PY
@@ -52557,7 +53003,7 @@ docker_network_manager() {
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单"
         echo -e "${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "请输入你的选择: " sub_choice
+        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" sub_choice
 
         case $sub_choice in
             1)
@@ -52646,7 +53092,7 @@ docker_volume_manager() {
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单"
         echo -e "${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "请输入你的选择: " sub_choice
+        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" sub_choice
 
         case $sub_choice in
             1)
@@ -52728,6 +53174,7 @@ clone_docker_repo() {
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
     read -r -e -p "$(echo -e "${gl_bai}请输入工作目录 (回车当前目录克隆，${gl_huang}0${gl_bai}返回): ")" work_dir
+    [[ "$work_dir" == "00" || "$work_dir" == "000" || "$work_dir" == "0000" ]] && exit_script
 
     if [[ "$work_dir" == "0" ]]; then
         cancel_return "Docker 管理"
@@ -52878,6 +53325,7 @@ download_and_extract() {
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
     read -r -e -p "$(echo -e "${gl_bai}请输入下载链接(${gl_huang}0${gl_bai}返回): ")" url
+    [[ "$url" == "00" || "$url" == "000" || "$url" == "0000" ]] && exit_script
 
     [ "$url" = "0" ] && { cancel_return "$return_target"; return 1; }
 
@@ -52925,6 +53373,7 @@ download_and_extract() {
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
     read -r -e -p "$(echo -e "${gl_bai}请输入文件序号(${gl_huang}1${gl_bai}-${gl_lv}${LIST_FILES_COUNT}${gl_bai})或文件名(${gl_huang}0${gl_bai}跳过解压): ")" user_input
+    [[ "$user_input" == "00" || "$user_input" == "000" || "$user_input" == "0000" ]] && exit_script
 
     [[ -z "$user_input" ]] && {
         echo -e "${gl_huang}已取消操作${gl_bai}"
@@ -52959,7 +53408,9 @@ download_and_extract() {
     fi
 
     local output_dir="."
-    read -r -e -p "$(echo -e "${gl_bai}请输入解压目录(${gl_huang}回车${gl_bai}使用当前目录): ")" user_dir
+    read -r -e -p "$(echo -e "${gl_bai}请输入解压目录(${gl_huang}回车${gl_bai}使用当前目录)(${gl_huang}0${gl_bai}返回): ")" user_dir
+    [[ "$user_dir" == "00" || "$user_dir" == "000" || "$user_dir" == "0000" ]] && exit_script
+    [ "$user_dir" == "0" ] && { cancel_return; return 1; }
     [[ -n "$user_dir" ]] && output_dir="$user_dir"
 
     if [[ ! -d "$output_dir" ]]; then
@@ -53152,6 +53603,7 @@ download_docker_repo() {
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
     read -r -e -p "$(echo -e "${gl_bai}请输入工作目录 (回车当前目录下载Docker项目，${gl_huang}0${gl_bai}返回): ")" work_dir
+    [[ "$work_dir" == "00" || "$work_dir" == "000" || "$work_dir" == "0000" ]] && exit_script
 
     if [[ "$work_dir" == "0" ]]; then
         cancel_return "Docker 管理"
@@ -53329,7 +53781,7 @@ download_docker_projects() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级菜单         ${gl_bai}${gl_hong}00. ${gl_bai}退出脚本${gl_bai}"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "$(echo -e "请输入你要下载项目的序号: ")" sub_choice
+        read -r -e -p "$(echo -e "请输入你要下载项目的序号(${gl_huang}0${gl_bai}返回): ")" sub_choice
 
         case $sub_choice in
         [1-9] | [1-3][0-9] | 4[0-9] | 5[0-9])
@@ -53358,6 +53810,7 @@ download_docker_projects() {
             echo -e "${gl_bufan}自定义URL下载${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             read -r -e -p "$(echo -e "${gl_bai}请输入下载URL(${gl_huang}0${gl_bai}返回): ")" custom_url
+            [[ "$custom_url" == "00" || "$custom_url" == "000" || "$custom_url" == "0000" ]] && exit_script
 
             [[ "$custom_url" == "0" ]] && continue
             [[ -z "$custom_url" ]] && {
@@ -53545,6 +53998,7 @@ backup_compose_project() {
         echo -e "${gl_huang}温馨提示: 输入序号备份单个项目，输入 ${gl_hong}666${gl_huang} 备份全部项目${gl_bai}"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         read -r -e -p "$(echo -e "${gl_bai}请输入序号选择，或手动输入${gl_bai}(${gl_lv}文件${gl_hong}/${gl_zi}目录${gl_bai}) (${gl_huang}0 ${gl_bai}返回): ")" choice
+        [[ "$choice" == "00" || "$choice" == "000" || "$choice" == "0000" ]] && exit_script
 
         if [[ -z "$choice" || "$choice" == "0" ]]; then
             return
@@ -53815,6 +54269,7 @@ git_project_manager() {
 
         case $choice in
         0) cancel_return; return 0 ;;
+        00 | 000 | 0000) exit_script ;;
         666)
             push_all_repos "$base_path" "日常更新" "HD-Icons hd-Icons"
             ;;
@@ -54223,7 +54678,7 @@ linux_fnos_menu() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回主菜单           ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "请输入你的选择: " sub_choice
+        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" sub_choice
 
         case $sub_choice in
         1)  enter_compose_dir ;;                                            # Compose容器管理
@@ -54549,7 +55004,7 @@ gateway_menu() {
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单"
         echo -e "${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "请输入你的选择: " choice
+        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
 
         case "$choice" in
         1) switch_gateway 252 ;;
@@ -54733,6 +55188,7 @@ nginx_ops_backup_menu() {
     # 备注标签：只保留字母/数字/下划线/连字符，避免污染文件名
     local label
     read -r -e -p "$(echo -e "${gl_bai}备份备注（可留空，字母数字下划线连字符，${gl_huang}0${gl_bai}取消）: ")" label
+    [[ "$label" == "00" || "$label" == "000" || "$label" == "0000" ]] && exit_script
     if [[ "$label" == "0" ]]; then
         echo -e "${gl_huang}已取消备份${gl_bai}"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -55003,6 +55459,7 @@ check_ssl_certificate_expiry() {
     echo -e "${gl_zi}>>> 查看证书过期时间 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     read -r -e -p "$(echo -e "${gl_bai}输入证书路径 (如：/etc/nginx/keyfile/xxx.pem) (${gl_huang}0${gl_bai}返回): ")" certificate
+    [[ "$certificate" == "00" || "$certificate" == "000" || "$certificate" == "0000" ]] && exit_script
     [[ -z "$certificate" ]] && return 1
     [[ "$certificate" == "0" ]] && return 1
     cert_check "$certificate"
@@ -55036,6 +55493,7 @@ search_config_files() {
     echo -e "${gl_zi}>>> 搜索配置文件 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     read -r -e -p "$(echo -e "${gl_bai}请输入关键字 (${gl_huang}0${gl_bai}返回): ")" keyword
+    [[ "$keyword" == "00" || "$keyword" == "000" || "$keyword" == "0000" ]] && exit_script
     # 空输入或输入 0 才返回；有关键字时继续搜索
     [[ -z "$keyword" || "$keyword" == "0" ]] && return 1
     find /etc/nginx -type f -iname '*.conf' \
@@ -55239,7 +55697,7 @@ linux_nginx_menu() {
         echo -e "${gl_huang}0.  ${gl_bai}返回主菜单          ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
-        read -r -e -p "请输入你的选择: " choice
+        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
 
         case $choice in
         1) stop_nginx_service ;;                                             # 停止Nginx
@@ -55647,6 +56105,7 @@ show_git_project_menu() {
 
         case $choice in
         0) cancel_return; return 0 ;;
+        00 | 000 | 0000) exit_script ;;
         q | quit | exit) return 1 ;;
         *)
             [[ $choice =~ ^[0-9]+$ ]] || {
@@ -56104,6 +56563,7 @@ fix_git_safe_directories() {
     local max_choice=${#menu_options[@]}
 
     read -r -e -p "$(echo -e "${gl_bai}请输入你的选择 (${gl_lv}1${gl_bai}-${gl_huang}$max_choice${gl_bai}) (${gl_huang}0${gl_bai}返回): ")" dir_choice
+    [[ "$dir_choice" == "00" || "$dir_choice" == "000" || "$dir_choice" == "0000" ]] && exit_script
 
     local SCAN_DIR=""
 
@@ -56113,7 +56573,9 @@ fix_git_safe_directories() {
         elif [[ $dir_choice -le $max_choice ]]; then
             local selected_path="${option_paths[$((dir_choice - 1))]}"
             if [[ "$selected_path" == "MANUAL_INPUT" ]]; then
-                read -r -e -p "$(echo -e "${gl_bai}请输入自定义路径: ")" SCAN_DIR
+                read -r -e -p "$(echo -e "${gl_bai}请输入自定义路径(${gl_huang}0${gl_bai}返回): ")" SCAN_DIR
+                [[ "$SCAN_DIR" == "00" || "$SCAN_DIR" == "000" || "$SCAN_DIR" == "0000" ]] && exit_script
+                [ "$SCAN_DIR" == "0" ] && { cancel_return; return 1; }
             else
                 SCAN_DIR="$selected_path"
             fi
@@ -56301,6 +56763,7 @@ clone_repository() {
 
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     read -r -e -p "$(echo -e "${gl_bai}请输入${gl_bufan}序号${gl_bai}/${gl_huang}路径${gl_bai}/${gl_hong}回车${gl_bai}使用当前目录${gl_bai}/${gl_huang}0${gl_bai}返回: ")" work_input
+    [[ "$work_input" == "00" || "$work_input" == "000" || "$work_input" == "0000" ]] && exit_script
 
     if [[ "$work_input" == "0" ]]; then
         cancel_return
@@ -56355,6 +56818,7 @@ clone_compose_repositories() {
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
     read -r -e -p "$(echo -e "${gl_bai}请输入工作目录 (回车当前目录克隆，${gl_huang}0${gl_bai}返回): ")" work_dir
+    [[ "$work_dir" == "00" || "$work_dir" == "000" || "$work_dir" == "0000" ]] && exit_script
 
     if [[ "$work_dir" == "0" ]]; then
         cancel_return
@@ -56421,6 +56885,7 @@ git_nuke_history() {
     if ! git diff-index --quiet HEAD -- 2>/dev/null || [ -n "$(git status --porcelain)" ]; then
         log_warn "检测到未提交的更改"
         read -r -e -p "$(echo -e "${gl_bai}是否自动暂存并提交所有更改？(${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}/${gl_huang}0${gl_bai}返回): ")" auto_commit
+        [[ "$auto_commit" == "00" || "$auto_commit" == "000" || "$auto_commit" == "0000" ]] && exit_script
         [ "$auto_commit" = "0" ] && { cancel_return "Git 历史清理工具"; return 1; }
         if [[ "$auto_commit" =~ ^[Yy]$ ]]; then
             log_info "正在暂存所有更改 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
@@ -56438,6 +56903,7 @@ git_nuke_history() {
     log_warn "⚠️  此操作不可逆，请确保已备份重要数据"
     echo ""
     read -r -e -p "$(echo -e "${gl_bai}请输入 '${gl_hong}NUKE${gl_bai}' 以确认执行清理操作 (${gl_huang}0${gl_bai}返回): ")" confirm
+    [[ "$confirm" == "00" || "$confirm" == "000" || "$confirm" == "0000" ]] && exit_script
     [ "$confirm" = "0" ] && { cancel_return "Git 历史清理工具"; return 1; }
 
     if [ "$confirm" != "NUKE" ]; then
@@ -56560,6 +57026,7 @@ git_clean_cache() {
 
     while true; do
         read -r -e -p "$(echo -e "${gl_bai}确定要执行Git缓存清理吗？(${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}/${gl_huang}0${gl_bai}返回): ")" choice
+        [[ "$choice" == "00" || "$choice" == "000" || "$choice" == "0000" ]] && exit_script
 
         case "$choice" in
             [Yy])
@@ -56653,7 +57120,8 @@ func_git_proxy() {
     echo -e "${gl_bufan}2.${gl_bai} 清除全局Git代理"
     echo -e "${gl_huang}0.${gl_bai} 返回上级"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-    read -e -r -p "请输入你的选择: " sub_choice
+    read -e -r -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" sub_choice
+    [[ "$sub_choice" == "00" || "$sub_choice" == "000" || "$sub_choice" == "0000" ]] && exit_script
     case $sub_choice in
         1)
             read -r -p "输入代理地址(例 socks5://127.0.0.1:7890): " proxy_addr
@@ -56755,7 +57223,7 @@ linux_git_menu() {
             echo -e "${gl_lv}66. ${gl_bai}安装 Git             ${gl_hong}99. ${gl_bai}卸载 Git"
             echo -e "${gl_huang}0.  ${gl_bai}返回主菜单           ${gl_hong}00. ${gl_bai}退出脚本"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            read -r -e -p "请输入你的选择: " choice
+            read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
         else
             choice=$fast_jump
             local direct_exec=true
@@ -57986,7 +58454,7 @@ manage_trash_menu() {
         echo -e "${gl_lv}66. ${gl_bai}初始化回收站          ${gl_hong}99. ${gl_bai}卸载回收站"
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单        ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "请输入你的选择: " sub_choice
+        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" sub_choice
         case $sub_choice in
         1) disable_trash ;;                                 # 关闭回收站
         2) enable_trash ;;                                  # 开启回收站
@@ -58111,6 +58579,7 @@ interactive_delete() {
         echo -e "${gl_zi}>>> 删除模式${gl_bai}"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         read -r -e -p "$(echo -e "${gl_bai}请输入序号 (多选用空格分隔) (${gl_huang}0 ${gl_bai}返回, ${gl_hong}c${gl_bai} 清空目录): ")" -e raw
+        [[ "$raw" == "00" || "$raw" == "000" || "$raw" == "0000" ]] && exit_script
 
         [ -z "$raw" ] && return 1
         [ "$raw" = "0" ] && return 1
@@ -58131,7 +58600,9 @@ interactive_delete() {
             done
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
-            read -r -e -p "$(echo -e "${gl_bai}确认要清空当前目录吗？(输入 ${gl_hong}yes${gl_bai} 确认): ")" confirm_response
+            read -r -e -p "$(echo -e "${gl_bai}确认要清空当前目录吗？(输入 ${gl_hong}yes${gl_bai} 确认)(${gl_huang}0${gl_bai}返回): ")" confirm_response
+            [[ "$confirm_response" == "00" || "$confirm_response" == "000" || "$confirm_response" == "0000" ]] && exit_script
+            [ "$confirm_response" == "0" ] && { cancel_return; return 1; }
 
             if [[ $confirm_response == "yes" ]]; then
                 local ok=0 fail=0
@@ -58635,6 +59106,7 @@ interactive_compress() {
         echo -e "${gl_zi}>>> 压缩模式${gl_bai}"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         read -r -e -p "$(echo -e "${gl_bai}请输入序号选择，或手动输入${gl_bai}(${gl_lv}文件${gl_hong}/${gl_zi}目录${gl_bai}) (${gl_huang}0 ${gl_bai}返回): ")" choice
+        [[ "$choice" == "00" || "$choice" == "000" || "$choice" == "0000" ]] && exit_script
 
         if [[ -z "$choice" || "$choice" == "0" ]]; then
             return
@@ -58676,7 +59148,9 @@ interactive_compress() {
         esac
 
         local output_dir
-        read -r -e -p "$(echo -e "${gl_bai}输出目录 (${gl_huang}留空为当前目录${gl_bai}): ")" output_dir
+        read -r -e -p "$(echo -e "${gl_bai}输出目录 (${gl_huang}留空为当前目录${gl_bai})(${gl_huang}0${gl_bai}返回): ")" output_dir
+        [[ "$output_dir" == "00" || "$output_dir" == "000" || "$output_dir" == "0000" ]] && exit_script
+        [ "$output_dir" == "0" ] && { cancel_return; return 1; }
         output_dir="${output_dir:-.}"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e ""
@@ -58798,6 +59272,7 @@ interactive_extract() {
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
     read -r -e -p "$(echo -e "${gl_bai}请输入序号选择，或手动输入文件名(${gl_huang}0 ${gl_bai}返回): ")" choice
+    [[ "$choice" == "00" || "$choice" == "000" || "$choice" == "0000" ]] && exit_script
 
     [[ -z "$choice" ]] && {
         echo -e "${gl_huang}已取消${gl_bai}"
@@ -58816,7 +59291,9 @@ interactive_extract() {
     }
 
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-    read -r -e -p "$(echo -e "${gl_bai}解压到目录 (${gl_huang}留空为当前目录${gl_bai}): ")" dest
+    read -r -e -p "$(echo -e "${gl_bai}解压到目录 (${gl_huang}留空为当前目录${gl_bai})(${gl_huang}0${gl_bai}返回): ")" dest
+    [[ "$dest" == "00" || "$dest" == "000" || "$dest" == "0000" ]] && exit_script
+    [ "$dest" == "0" ] && { cancel_return; return 1; }
     dest="${dest:-.}"
 
     if [[ ! -d "$dest" ]]; then
@@ -58917,7 +59394,7 @@ compress_tool() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
         local format_choice compress_format compress_ext
-        read -r -e -p "$(echo -e "${gl_bai}请输入格式序号(${gl_huang}默认1${gl_bai}): ")" format_choice
+        read -r -e -p "$(echo -e "${gl_bai}请输入格式序号(${gl_huang}默认1${gl_bai})(${gl_huang}0${gl_bai}返回): ")" format_choice
         format_choice="${format_choice:-1}"
 
         case "$format_choice" in
@@ -58925,6 +59402,8 @@ compress_tool() {
             2) compress_format="tar.gz"; compress_ext="tar.gz" ;;
             3) compress_format="7z"; compress_ext="7z" ;;
             4) compress_format="tar"; compress_ext="tar" ;;
+            0) cancel_return; return ;;
+            00 | 000 | 0000) exit_script ;;
             *) compress_format="zip"; compress_ext="zip" ;;
         esac
 
@@ -58988,7 +59467,7 @@ compress_tool() {
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单        ${gl_hong}00. ${gl_bai}退出脚本"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            read -r -e -p "请输入你的选择: " choice
+            read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
             case $choice in
 
             1)  interactive_compress ;;                             # 压缩文件/目录
@@ -59057,6 +59536,7 @@ docker_image_pack() {
         echo -e "${gl_zi}>>> 打包指定镜像${gl_bai}"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         read -r -erp "$(echo -e "${gl_bai}请输入打包的镜像名称和版本（格式 ${gl_lv}nginx:tag${gl_bai})(${gl_huang}0${gl_bai}返回）：") " IMG
+        [[ "$IMG" == "00" || "$IMG" == "000" || "$IMG" == "0000" ]] && exit_script
 
         [ "$IMG" = "0" ] && return 1
         [ -z "$IMG" ] && return 1
@@ -59066,6 +59546,7 @@ docker_image_pack() {
 
     while true; do
         read -r -erp "$(echo -e "${gl_bai}选择打包格式 ${gl_huang}1${gl_bai} .tar  ${gl_huang}2${gl_bai} .tar.gz（输入 ${gl_huang}1${gl_bai} 或 ${gl_huang}2${gl_bai}，${gl_huang}0${gl_bai}返回）：") " FMT
+        [[ "$FMT" == "00" || "$FMT" == "000" || "$FMT" == "0000" ]] && exit_script
         [ "$FMT" = "0" ] && {
             set +euo pipefail
             return 0
@@ -59083,6 +59564,7 @@ docker_image_pack() {
 
     while true; do
         read -r -erp "$(echo -e "${gl_bai}请输入打包文件名（${gl_huang}不含扩展名${gl_bai}，${gl_huang}0${gl_bai}返回）：") " FNAME
+        [[ "$FNAME" == "00" || "$FNAME" == "000" || "$FNAME" == "0000" ]] && exit_script
         [ "$FNAME" = "0" ] && {
             set +euo pipefail
             return 0
@@ -59299,6 +59781,7 @@ download_file() {
         echo -e "${gl_zi}>>> 文件下载${gl_bai}"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         read -r -e -p "$(echo -e "${gl_bai}请输入下载链接（${gl_huang}0${gl_bai}返回）：")" url
+        [[ "$url" == "00" || "$url" == "000" || "$url" == "0000" ]] && exit_script
         [ "$url" = "0" ] && { cancel_return; return 1; }
         [[ -z "$url" ]] && echo -e "${gl_hong}错误：链接不能为空！${gl_bai}" && read -r -n 1 -p "$(echo -e "按任意键继续 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai} ")" && continue
         url="${url//https:\/\/https:\/\//https:\/\/}"
@@ -59351,7 +59834,7 @@ linux_work() {
         echo -e "${gl_huang}0.  ${gl_bai}返回主菜单"
         echo -e "${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "请输入你的选择: " sub_choice
+        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" sub_choice
 
         case $sub_choice in
         1)
@@ -59429,7 +59912,7 @@ linux_work() {
                 echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                 echo -e "${gl_huang}0. ${gl_bai}返回上一级选单"
                 echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-                read -r -e -p "请输入你的选择: " gongzuoqu_del
+                read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" gongzuoqu_del
 
                 case "$gongzuoqu_del" in
                 1)
@@ -59444,6 +59927,7 @@ linux_work() {
                     tmux kill-session -t sshd
                     ;;
                 0) cancel_return; break ;;
+                00 | 000 | 0000) exit_script ;;
                 *) handle_invalid_input ;;
                 esac
             done
@@ -59743,6 +60227,7 @@ OpenClash_install_core() {
                 echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                 ;;
             0) cancel_return; mobufan ;;
+            00 | 000 | 0000) exit_script ;;
             *) handle_invalid_input ;;
         esac
         break_end
@@ -59829,7 +60314,7 @@ OpenClash_menu() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单         ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" choice
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
 
         case $choice in
         1)
@@ -59887,6 +60372,7 @@ istoreos_install_custom() {
     echo -e "${gl_bai}         cmatrix sl bastet nsnake ninvaders${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     read -r -e -p "$(echo -e "${gl_bai}请输入工具名(${gl_huang}0${gl_bai})返回: ")" tool_name
+    [[ "$tool_name" == "00" || "$tool_name" == "000" || "$tool_name" == "0000" ]] && exit_script
 
     [ "$tool_name" = "0" ] && { cancel_return "iStoreOS 管理"; return 1; }
 
@@ -59946,6 +60432,7 @@ istoreos_search_custom() {
     echo -e "${gl_bai}         cmatrix sl bastet nsnake ninvaders${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     read -r -e -p "$(echo -e "${gl_bai}请输入工具名(${gl_huang}0${gl_bai})返回: ")" tool_name
+    [[ "$tool_name" == "00" || "$tool_name" == "000" || "$tool_name" == "0000" ]] && exit_script
 
     [ "$tool_name" = "0" ] && { cancel_return "iStoreOS 管理"; return 1; }
 
@@ -59972,6 +60459,7 @@ istoreos_remove_custom() {
     echo -e "${gl_bai}         cmatrix sl bastet nsnake ninvaders${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     read -r -e -p "$(echo -e "${gl_bai}请输入工具名(${gl_huang}0${gl_bai})返回: ")" tool_name
+    [[ "$tool_name" == "00" || "$tool_name" == "000" || "$tool_name" == "0000" ]] && exit_script
 
     [ "$tool_name" = "0" ] && { cancel_return "iStoreOS 管理"; return 1; }
 
@@ -60161,6 +60649,7 @@ istoreos_system_reset() {
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
     read -r -e -p "$(echo -e "${gl_bai}您确定要重置系统吗? (输入 ${gl_hong}YES${gl_bai} 确认/${gl_huang}0${gl_bai}返回): ")" user_confirm
+    [[ "$user_confirm" == "00" || "$user_confirm" == "000" || "$user_confirm" == "0000" ]] && exit_script
 
     [ "$user_confirm" = "0" ] && {
         cancel_return "iStoreOS 管理"
@@ -60230,6 +60719,7 @@ wukongdaily_backup_system() {
         echo -e "${gl_lv}直接回车将使用默认目录，或输入自定义路径${gl_bai}"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         read -r -e -p "$(echo -e "${gl_bai}请输入备份目录(${gl_huang}0${gl_bai}返回): ")" user_input
+        [[ "$user_input" == "00" || "$user_input" == "000" || "$user_input" == "0000" ]] && exit_script
 
         [ "$user_input" = "0" ] && return 1
 
@@ -60357,6 +60847,7 @@ wukongdaily_restore_system() {
                 echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
                 read -r -e -p "$(echo -e "${gl_bai}请输入备份文件路径(${gl_huang}0${gl_bai}返回): ")" file_path
+                [[ "$file_path" == "00" || "$file_path" == "000" || "$file_path" == "0000" ]] && exit_script
 
                 [ "$file_path" = "0" ] && return 1
 
@@ -60393,6 +60884,7 @@ wukongdaily_restore_system() {
 
                 while true; do
                     read -r -e -p "$(echo -e "${gl_bai}请输入备份文件序号(${gl_huang}1-${#restore_list[@]}${gl_bai})或路径(${gl_huang}0${gl_bai}返回): ")" user_input
+                    [[ "$user_input" == "00" || "$user_input" == "000" || "$user_input" == "0000" ]] && exit_script
 
                     [ "$user_input" = "0" ] && return 1
 
@@ -60433,6 +60925,7 @@ wukongdaily_restore_system() {
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
             read -r -e -p "$(echo -e "${gl_bai}请输入备份文件路径(${gl_huang}0${gl_bai}返回): ")" file_path
+            [[ "$file_path" == "00" || "$file_path" == "000" || "$file_path" == "0000" ]] && exit_script
 
             [ "$file_path" = "0" ] && return 1
 
@@ -60542,6 +61035,7 @@ wukongdaily_manage_backup_files() {
         log_info "使用命令行参数指定的备份目录: ${gl_huang}${backup_dir}${gl_bai}"
     else
         read -r -e -p "$(echo -e "${gl_bai}请输入备份目录(${gl_bai}默认: ${gl_lv}${DEFAULT_BACKUP_DIR}${gl_bai}/${gl_huang}0${gl_bai}返回): ")" user_input
+        [[ "$user_input" == "00" || "$user_input" == "000" || "$user_input" == "0000" ]] && exit_script
 
         [ "$user_input" = "0" ] && return 1
 
@@ -60597,8 +61091,11 @@ wukongdaily_manage_backup_files() {
             0)
                 return 0
                 ;;
+            00 | 000 | 0000) exit_script ;;
             1)
-                read -r -e -p "$(echo -e "${gl_bai}请输入要查看的备份编号: ")" file_idx
+                read -r -e -p "$(echo -e "${gl_bai}请输入要查看的备份编号(${gl_huang}0${gl_bai}返回): ")" file_idx
+                [[ "$file_idx" == "00" || "$file_idx" == "000" || "$file_idx" == "0000" ]] && exit_script
+                [ "$file_idx" == "0" ] && { cancel_return; return 1; }
                 if [[ "$file_idx" =~ ^[0-9]+$ ]] && [ "$file_idx" -ge 1 ] && [ "$file_idx" -le ${#backup_list[@]} ]; then
                     local idx=$((file_idx-1))
                     local selected_file="${backup_list[$idx]}"
@@ -60618,7 +61115,9 @@ wukongdaily_manage_backup_files() {
                 fi
                 ;;
             2)
-                read -r -e -p "$(echo -e "${gl_bai}请输入要删除的备份编号(${gl_huang}a${gl_bai}删除所有): ")" file_idx
+                read -r -e -p "$(echo -e "${gl_bai}请输入要删除的备份编号(${gl_huang}a${gl_bai}删除所有)(${gl_huang}0${gl_bai}返回): ")" file_idx
+                [[ "$file_idx" == "00" || "$file_idx" == "000" || "$file_idx" == "0000" ]] && exit_script
+                [ "$file_idx" == "0" ] && { cancel_return; return 1; }
 
                 if [ "$file_idx" = "a" ] || [ "$file_idx" = "A" ]; then
                     read -r -e -p "$(echo -e "${gl_hong}确定要删除所有备份文件吗? (${gl_lv}y${gl_hong}/${gl_hong}N${gl_hong}): ")" confirm
@@ -60654,7 +61153,9 @@ wukongdaily_manage_backup_files() {
                 fi
                 ;;
             3)
-                read -r -e -p "$(echo -e "${gl_bai}请输入要恢复的备份编号: ")" file_idx
+                read -r -e -p "$(echo -e "${gl_bai}请输入要恢复的备份编号(${gl_huang}0${gl_bai}返回): ")" file_idx
+                [[ "$file_idx" == "00" || "$file_idx" == "000" || "$file_idx" == "0000" ]] && exit_script
+                [ "$file_idx" == "0" ] && { cancel_return; return 1; }
                 if [[ "$file_idx" =~ ^[0-9]+$ ]] && [ "$file_idx" -ge 1 ] && [ "$file_idx" -le ${#backup_list[@]} ]; then
                     local idx=$((file_idx-1))
                     local selected_file="${backup_list[$idx]}"
@@ -60673,7 +61174,9 @@ wukongdaily_manage_backup_files() {
                 fi
                 ;;
             4)
-                read -r -e -p "$(echo -e "${gl_bai}请输入新的备份目录: ")" new_backup_dir
+                read -r -e -p "$(echo -e "${gl_bai}请输入新的备份目录(${gl_huang}0${gl_bai}返回): ")" new_backup_dir
+                [[ "$new_backup_dir" == "00" || "$new_backup_dir" == "000" || "$new_backup_dir" == "0000" ]] && exit_script
+                [ "$new_backup_dir" == "0" ] && { cancel_return; return 1; }
                 if [ -n "$new_backup_dir" ]; then
                     backup_dir="$new_backup_dir"
                     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -60708,6 +61211,7 @@ wukongdaily_restore_from_url() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
         read -r -e -p "$(echo -e "${gl_bai}请输入备份文件URL或路径(${gl_huang}0${gl_bai}返回): ")" backup_url
+        [[ "$backup_url" == "00" || "$backup_url" == "000" || "$backup_url" == "0000" ]] && exit_script
 
         [ "$backup_url" = "0" ] && return 1
 
@@ -60889,7 +61393,7 @@ wukongdaily_backup_restore_menu() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单             ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "请输入你的选择: " choice
+        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
 
         case $choice in
             1) wukongdaily_backup_system ;;                                         # 悟空系统备份
@@ -60924,6 +61428,7 @@ istoreos_backup_system() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
         read -r -e -p "$(echo -e "${gl_bai}请输入备份目录(${gl_huang}0${gl_bai}返回): ")" user_input
+        [[ "$user_input" == "00" || "$user_input" == "000" || "$user_input" == "0000" ]] && exit_script
 
         [ "$user_input" = "0" ] && return 1
 
@@ -61098,6 +61603,7 @@ istoreos_restore_system() {
                 echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
                 read -r -e -p "$(echo -e "${gl_bai}请输入备份文件路径(${gl_huang}0${gl_bai}返回): ")" file_path
+                [[ "$file_path" == "00" || "$file_path" == "000" || "$file_path" == "0000" ]] && exit_script
 
                 [ "$file_path" = "0" ] && return 1
 
@@ -61134,6 +61640,7 @@ istoreos_restore_system() {
 
                 while true; do
                     read -r -e -p "$(echo -e "${gl_bai}请输入备份文件序号(${gl_huang}1-${#restore_list[@]}${gl_bai})或路径(${gl_huang}0${gl_bai}返回): ")" user_input
+                    [[ "$user_input" == "00" || "$user_input" == "000" || "$user_input" == "0000" ]] && exit_script
 
                     [ "$user_input" = "0" ] && return 1
 
@@ -61175,6 +61682,7 @@ istoreos_restore_system() {
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
             read -r -e -p "$(echo -e "${gl_bai}请输入备份文件路径(${gl_huang}0${gl_bai}返回): ")" file_path
+            [[ "$file_path" == "00" || "$file_path" == "000" || "$file_path" == "0000" ]] && exit_script
 
             [ "$file_path" = "0" ] && return 1
 
@@ -61230,7 +61738,9 @@ istoreos_restore_system() {
     echo -e "${gl_bufan}2. ${gl_bai}手动提取模式 (tar -xzf) - 兼容旧格式"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
-    read -r -e -p "$(echo -e "${gl_bai}请选择恢复模式(${gl_huang}1${gl_bai}): ")" restore_mode
+    read -r -e -p "$(echo -e "${gl_bai}请选择恢复模式(${gl_huang}1${gl_bai})(${gl_huang}0${gl_bai}返回): ")" restore_mode
+    [[ "$restore_mode" == "00" || "$restore_mode" == "000" || "$restore_mode" == "0000" ]] && exit_script
+    [ "$restore_mode" == "0" ] && { cancel_return; return 1; }
     restore_mode="${restore_mode:-1}"
 
     read -r -e -p "$(echo -e "${gl_bai}确认要恢复系统吗? 此操作将覆盖当前系统配置(${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" confirm
@@ -61326,6 +61836,7 @@ istoreos_manage_backup_files() {
         log_info "使用命令行参数指定的备份目录: ${gl_huang}${backup_dir}${gl_bai}"
     else
         read -r -e -p "$(echo -e "${gl_bai}请输入备份目录(${gl_bai}默认: ${gl_lv}${DEFAULT_BACKUP_DIR}${gl_bai}/${gl_huang}0${gl_bai}返回): ")" user_input
+        [[ "$user_input" == "00" || "$user_input" == "000" || "$user_input" == "0000" ]] && exit_script
 
         [ "$user_input" = "0" ] && return 1
 
@@ -61380,8 +61891,11 @@ istoreos_manage_backup_files() {
 
         case "$choice" in
             0) cancel_return; return 0 ;;
+            00 | 000 | 0000) exit_script ;;
             1)
-                read -r -e -p "$(echo -e "${gl_bai}请输入要查看的备份编号: ")" file_idx
+                read -r -e -p "$(echo -e "${gl_bai}请输入要查看的备份编号(${gl_huang}0${gl_bai}返回): ")" file_idx
+                [[ "$file_idx" == "00" || "$file_idx" == "000" || "$file_idx" == "0000" ]] && exit_script
+                [ "$file_idx" == "0" ] && { cancel_return; return 1; }
                 if [[ "$file_idx" =~ ^[0-9]+$ ]] && [ "$file_idx" -ge 1 ] && [ "$file_idx" -le ${#backup_list[@]} ]; then
                     local idx=$((file_idx-1))
                     local selected_file="${backup_list[$idx]}"
@@ -61408,7 +61922,9 @@ istoreos_manage_backup_files() {
                 fi
                 ;;
             2)
-                read -r -e -p "$(echo -e "${gl_bai}请输入要删除的备份编号(${gl_huang}a${gl_bai}删除所有): ")" file_idx
+                read -r -e -p "$(echo -e "${gl_bai}请输入要删除的备份编号(${gl_huang}a${gl_bai}删除所有)(${gl_huang}0${gl_bai}返回): ")" file_idx
+                [[ "$file_idx" == "00" || "$file_idx" == "000" || "$file_idx" == "0000" ]] && exit_script
+                [ "$file_idx" == "0" ] && { cancel_return; return 1; }
 
                 if [ "$file_idx" = "a" ] || [ "$file_idx" = "A" ]; then
                     read -r -e -p "$(echo -e "${gl_hong}确定要删除所有备份文件吗? (${gl_lv}y${gl_hong}/${gl_hong}N${gl_hong}): ")" confirm
@@ -61444,7 +61960,9 @@ istoreos_manage_backup_files() {
                 fi
                 ;;
             3)
-                read -r -e -p "$(echo -e "${gl_bai}请输入要恢复的备份编号: ")" file_idx
+                read -r -e -p "$(echo -e "${gl_bai}请输入要恢复的备份编号(${gl_huang}0${gl_bai}返回): ")" file_idx
+                [[ "$file_idx" == "00" || "$file_idx" == "000" || "$file_idx" == "0000" ]] && exit_script
+                [ "$file_idx" == "0" ] && { cancel_return; return 1; }
                 if [[ "$file_idx" =~ ^[0-9]+$ ]] && [ "$file_idx" -ge 1 ] && [ "$file_idx" -le ${#backup_list[@]} ]; then
                     local idx=$((file_idx-1))
                     local selected_file="${backup_list[$idx]}"
@@ -61463,7 +61981,9 @@ istoreos_manage_backup_files() {
                 fi
                 ;;
             4)
-                read -r -e -p "$(echo -e "${gl_bai}请输入新的备份目录: ")" new_backup_dir
+                read -r -e -p "$(echo -e "${gl_bai}请输入新的备份目录(${gl_huang}0${gl_bai}返回): ")" new_backup_dir
+                [[ "$new_backup_dir" == "00" || "$new_backup_dir" == "000" || "$new_backup_dir" == "0000" ]] && exit_script
+                [ "$new_backup_dir" == "0" ] && { cancel_return; return 1; }
                 if [ -n "$new_backup_dir" ]; then
                     backup_dir="$new_backup_dir"
                     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -61471,7 +61991,9 @@ istoreos_manage_backup_files() {
                 fi
                 ;;
             5)
-                read -r -e -p "$(echo -e "${gl_bai}请输入要验证的备份编号: ")" file_idx
+                read -r -e -p "$(echo -e "${gl_bai}请输入要验证的备份编号(${gl_huang}0${gl_bai}返回): ")" file_idx
+                [[ "$file_idx" == "00" || "$file_idx" == "000" || "$file_idx" == "0000" ]] && exit_script
+                [ "$file_idx" == "0" ] && { cancel_return; return 1; }
                 if [[ "$file_idx" =~ ^[0-9]+$ ]] && [ "$file_idx" -ge 1 ] && [ "$file_idx" -le ${#backup_list[@]} ]; then
                     local idx=$((file_idx-1))
                     local selected_file="${backup_list[$idx]}"
@@ -61534,6 +62056,7 @@ istoreos_restore_from_url() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
         read -r -e -p "$(echo -e "${gl_bai}请输入备份文件URL或路径(${gl_huang}0${gl_bai}返回): ")" backup_url
+        [[ "$backup_url" == "00" || "$backup_url" == "000" || "$backup_url" == "0000" ]] && exit_script
 
         [ "$backup_url" = "0" ] && return 1
 
@@ -61607,7 +62130,9 @@ istoreos_restore_from_url() {
     echo -e "${gl_bufan}2. ${gl_bai}手动提取模式 (tar -xzf) - 兼容旧格式"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
-    read -r -e -p "$(echo -e "${gl_bai}请选择恢复模式(${gl_huang}1${gl_bai}): ")" restore_mode
+    read -r -e -p "$(echo -e "${gl_bai}请选择恢复模式(${gl_huang}1${gl_bai})(${gl_huang}0${gl_bai}返回): ")" restore_mode
+    [[ "$restore_mode" == "00" || "$restore_mode" == "000" || "$restore_mode" == "0000" ]] && exit_script
+    [ "$restore_mode" == "0" ] && { cancel_return; return 1; }
     restore_mode="${restore_mode:-1}"
 
     read -r -e -p "$(echo -e "${gl_bai}确认要使用此备份恢复系统吗? 此操作将覆盖当前系统配置(${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" confirm
@@ -61743,7 +62268,7 @@ istoreos_backup_restore_menu() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单           ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "请输入你的选择: " choice
+        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
 
         case $choice in
             1) istoreos_backup_system ;;                                            # 官方系统备份
@@ -61782,6 +62307,7 @@ istoreos_system_update() {
         echo ""
         log_info "请输入固件下载地址（按回车使用默认地址：${gl_lv}https://fw20.koolcenter.com/iStoreOS/x86_64_efi/istoreos-24.10.5-2026032011-x86-64-squashfs-combined-efi.img.gz${gl_bai}）"
         read -r -e -p "$(echo -e "${gl_bai}请输入下载地址 (${gl_huang}0${gl_bai}返回): ")" firmware_url
+        [[ "$firmware_url" == "00" || "$firmware_url" == "000" || "$firmware_url" == "0000" ]] && exit_script
 
         [ "$firmware_url" = "0" ] && { cancel_return "上一级选单"; break; }
 
@@ -61838,7 +62364,9 @@ istoreos_system_update() {
                 echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                 log_error "无法确定下载的固件文件位置"
                 echo ""
-                read -r -e -p "$(echo -e "${gl_bai}请输入下载的固件文件路径: ")" firmware_path
+                read -r -e -p "$(echo -e "${gl_bai}请输入下载的固件文件路径(${gl_huang}0${gl_bai}返回): ")" firmware_path
+                [[ "$firmware_path" == "00" || "$firmware_path" == "000" || "$firmware_path" == "0000" ]] && exit_script
+                [ "$firmware_path" == "0" ] && { cancel_return; return 1; }
                 if [[ ! -f "$firmware_path" ]]; then
                     log_error "指定的文件不存在: ${firmware_path}"
                     cd "$current_dir" || return
@@ -62175,7 +62703,7 @@ linux_istoreos_menu() {
 
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单      ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "请输入你的选择: " choice
+        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
 
         case $choice in
         1)  istoreos_install_custom ;;                          # iStoreOS安装软件
@@ -62240,7 +62768,7 @@ mobufan_sh() {
         echo -e "${gl_lv}66. ${gl_bai}脚本更新"
         echo -e "${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————${gl_bai}"
-        read -r -e -p "请输入你的选择: " choice
+        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
 
         case $choice in
         1)  linux_info ;;                   # 系统信息
@@ -62261,6 +62789,7 @@ mobufan_sh() {
         16) linux_work ;;                   # 后台工作
         66) mobufan_update ;;               # 更新脚本
         00) exit_script ;;
+        0) cancel_return; break ;;
         *)  handle_invalid_input ;;
         esac
     done
