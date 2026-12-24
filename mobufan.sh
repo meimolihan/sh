@@ -1,5 +1,5 @@
 #!/bin/bash
-sh_v="2.0.1"
+sh_v="2.0.2"
 
 list_color_init() {
     export gl_hui=$'\033[38;5;59m'
@@ -2837,7 +2837,7 @@ select_and_display_file_info() {
     echo -e "  ${gl_huang}[0]${gl_bai} 返回上一级选单"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
-    read -r -e -p "$(echo -e "${gl_bai}请输入你的选择(${gl_huang}0${gl_bai}返回): ")" user_choice
+    read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" user_choice
 
     case "$user_choice" in
         [1-9]|[1-9][0-9]|[1-9][0-9][0-9])
@@ -4517,7 +4517,7 @@ manual_file_search_and_process() {
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单      ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
-        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" choice
 
         case $choice in
         1) # 复制独立文件
@@ -5203,7 +5203,7 @@ remove_duplicate_files() {
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单    ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
-        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" choice
 
         case $choice in
         1) scan_duplicate_files ;;
@@ -6652,7 +6652,7 @@ linux_script_manager() {
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单         ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
-        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" choice
 
         case $choice in
         1)  show_docker_update_menu ;;                                          # Docker更新脚本
@@ -7235,7 +7235,7 @@ tv_rename_ultimate() {
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             echo -e "${gl_hong}0.  ${gl_bai}退出脚本${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            read -r -e -p "$(echo -e "${gl_bai}请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
+            read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" choice
             case $choice in
             1)
                 clear
@@ -8003,7 +8003,7 @@ tv_rename_ultimate() {
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单       ${gl_hong}00. ${gl_bai}退出脚本"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            read -r -e -p "$(echo -e "${gl_bai}请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
+            read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" choice
 
             case $choice in
             1)  enter_directory "电视剧文件重命名" ;;                  # 进入电视剧所在目录
@@ -9101,7 +9101,7 @@ file_transfer_manager() {
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单        ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
-        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" choice
 
         case $choice in
         1)  enter_directory "文件传输管理器" ;;                       # 进入指定目录
@@ -9244,7 +9244,7 @@ temp_dir_menu() {
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单       ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
-        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" choice
 
         case "$choice" in
         1)  enter_directory "常用工具" ;;                                     # 进入指定目录
@@ -10145,7 +10145,7 @@ docker_ps() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单           ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" sub_choice
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" sub_choice
         case $sub_choice in
         1)  docker_container_create ;;              # 创建新的容器
         2)  docker_container_start ;;               # 启动指定容器
@@ -10221,7 +10221,7 @@ show_prune_menu() {
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单"
         echo -e "${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择(${gl_huang}0${gl_bai}返回): ")" psel
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" psel
 
         case $psel in
         1) docker_image_cleanup_dangling ;;     # 清理悬空镜像
@@ -10641,7 +10641,7 @@ docker_image() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单           ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" sub_choice
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" sub_choice
         case $sub_choice in
         1)
             echo -e ""
@@ -11600,7 +11600,7 @@ linux_iptables_panel() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单          ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" sub_choice
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" sub_choice
         case $sub_choice in
         1)
             read -r -e -p "请输入开放的端口号: " o_port
@@ -12729,7 +12729,7 @@ iptables_manager() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单      ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" choice
 
         case $choice in
         1) iptables_on ;;  # 开启防火墙
@@ -13586,7 +13586,7 @@ web_security() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单        ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" sub_choice
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" sub_choice
 
         case $sub_choice in
         1)  fail2ban_stop ;;                    # 停止防御程序
@@ -13675,7 +13675,7 @@ web_optimization() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单        ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" sub_choice
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" sub_choice
         case $sub_choice in
         1)
             local cpu_cores
@@ -14072,7 +14072,7 @@ docker_app() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单   ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" choice
         case $choice in
         1)
             setup_docker_dir
@@ -15134,7 +15134,7 @@ install_panel() {
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单"
         echo -e "${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" choice
         case $choice in
         1)
             check_disk_space 1
@@ -15950,7 +15950,7 @@ linux_set_dns_ui() {
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单"
         echo -e "${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" Limiting
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" Limiting
         case "$Limiting" in
         1)
             local dns1_ipv4="1.1.1.1"
@@ -16579,7 +16579,7 @@ linux_elrepo() {
             echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单"
             echo -e "${gl_hong}00. ${gl_bai}退出脚本"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" sub_choice
+            read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" sub_choice
 
             case $sub_choice in
             1)
@@ -16685,7 +16685,7 @@ linux_clamav() {
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单"
         echo -e "${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" sub_choice
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" sub_choice
         case $sub_choice in
         1)
             install_docker
@@ -16899,7 +16899,7 @@ linux_Kernel_optimize() {
         echo -e "${gl_hong}00. ${gl_bai}退出脚本${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级菜单${gl_bai}"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" sub_choice
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" sub_choice
         case $sub_choice in
         1)
             cd ~ || return
@@ -17333,7 +17333,7 @@ linux_backup() {
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单"
         echo -e "${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" choice
 
         case $choice in
         1) create_backup ;;
@@ -17443,7 +17443,6 @@ mf_pick_sync_mode() {
     echo -e "${gl_bufan}4. ${gl_bai}严格模式 (-avhz --progress --delete --checksum) - 校验内容不一致才更新"
     echo -e "${gl_bufan}5. ${gl_bai}快速模式 (-avh) - 基本同步，不压缩"
     echo -e "${gl_bufan}6. ${gl_bai}权限友好模式 (-avh --no-perms --no-owner --no-group) - 忽略权限问题"
-    echo -e "${gl_bufan}0. ${gl_bai}返回"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     local mode
     read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" mode
@@ -18001,7 +18000,7 @@ linux_ssh_manager() {
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单"
         echo -e "${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" choice
         case $choice in
         1) add_connection ;;
         2) use_connection ;;
@@ -19335,7 +19334,7 @@ linux_disk_manager() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单       ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" choice
         case $choice in
         1)  mount_partition ;;                                  # 挂载分区
         2)  unmount_partition ;;                                # 卸载分区
@@ -19495,7 +19494,7 @@ remote_add_task() {
     echo -e "${gl_bufan}2. ${gl_bai}手动输入远程地址与认证信息"
     echo -e "${gl_bufan}0. ${gl_bai}返回"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-    read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" conn_choice
+    read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" conn_choice
     [[ "$conn_choice" == "00" || "$conn_choice" == "000" || "$conn_choice" == "0000" ]] && exit_script
     [[ "$conn_choice" == "0" || -z "$conn_choice" ]] && return 1
 
@@ -19579,7 +19578,7 @@ remote_add_task() {
     echo -e "${gl_bufan}2. ${gl_bai}密钥"
     echo -e "${gl_bufan}0. ${gl_bai}返回"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-    read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" auth_choice
+    read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" auth_choice
     [[ "$auth_choice" == "00" || "$auth_choice" == "000" || "$auth_choice" == "0000" ]] && exit_script
     [[ -z "$auth_choice" ]] && { cancel_empty "上一级选单"; return; }
     [[ "$auth_choice" == "0" ]] && return 1
@@ -20453,7 +20452,7 @@ remote_rsync_manager() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单        ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" choice
         case $choice in
         1)  remote_add_task ;;                      # 创建新任务
         2)  remote_show_task_details ;;             # 查看任务详情
@@ -21335,9 +21334,9 @@ linux_tools() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_bufan}41. ${gl_bai}安装指定工具     ${gl_bufan}42. ${gl_bai}卸载指定工具"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        echo -e "${gl_huang}0.  ${gl_bai}返回主菜单       ${gl_hong}00. ${gl_bai}退出脚本"
+        echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单   ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" sub_choice
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" sub_choice
 
         case $sub_choice in
         1)  tools_install_curl ;;               # curl下载工具
@@ -21393,7 +21392,7 @@ linux_bbr() {
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单        ${gl_hong}00. ${gl_bai}退出脚本"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" sub_choice
+            read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" sub_choice
 
             case $sub_choice in
             1) bbr_on ;;
@@ -21713,7 +21712,6 @@ docker_ssh_migration() {
             echo -e "${gl_bufan}3.  ${gl_bai}还原docker项目"
             echo -e "${gl_bufan}4.  ${gl_bai}删除docker项目的备份文件"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            echo -e "${gl_huang}0.  ${gl_bai}返回主菜单"
             echo -e "${gl_huang}0.  ${gl_bai}返回上一级菜单"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
@@ -22365,7 +22363,7 @@ docker_backup_manager() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单        ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" choice
 
         case "$choice" in
             1) docker_commit_interactive ;;                                 # 备份容器为镜像并压缩保存
@@ -22405,7 +22403,7 @@ linux_docker() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回主菜单           ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" sub_choice
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" sub_choice
 
         case $sub_choice in
         1)  show_docker_global_status ;;                # Docker全局状态
@@ -26181,7 +26179,7 @@ linux_panel() {
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             echo -e "${gl_huang}0.   ${gl_bai}返回上一级选单           ${gl_hong}00.  ${gl_bai}退出脚本"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" sub_choice
+            read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" sub_choice
         fi
 
         case $sub_choice in
@@ -26345,7 +26343,7 @@ linux_ldnmp() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回主菜单                  ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" sub_choice
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" sub_choice
 
         case $sub_choice in
         1)
@@ -27111,7 +27109,7 @@ linux_ldnmp() {
                 echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                 echo -e "${gl_huang}0. ${gl_bai}返回上一级选单"
                 echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-                read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" sub_choice
+                read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" sub_choice
                 [[ "$sub_choice" == "00" || "$sub_choice" == "000" || "$sub_choice" == "0000" ]] && exit_script
                 case $sub_choice in
                 1) nginx_upgrade ;;
@@ -30199,7 +30197,7 @@ linux_cifs_mgr_menu() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回主菜单         ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" choice
 
         case $choice in
         1) samba_install_menu ;;                # 安装Samba服务
@@ -31764,7 +31762,7 @@ menu_linux_ipv4() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单          ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" choice
 
         case $choice in
         1) configure_static_ip ;;               # 配置静态IP
@@ -31894,7 +31892,7 @@ linux_ssh_root_login() {
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单"
         echo -e "${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" choice
 
         set_param() {
             local key="$1" val="$2"
@@ -31974,7 +31972,7 @@ linux_sshkey_panel() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单        ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" host_dns
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" host_dns
 
         case $host_dns in
         1)
@@ -33867,7 +33865,7 @@ local_rsync_manager() {
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单       ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
-        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" choice
         case $choice in
         1)  local_add_task ;;                       # 创建新任务
         2)  local_show_task_details ;;              # 查看任务详情
@@ -34835,7 +34833,7 @@ linux_crontab_management() {
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单          ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
-        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" choice
 
         case "$choice" in
         1)  stop_cron_service ;;                        # 停止cron服务
@@ -34991,7 +34989,7 @@ linux_1panel_cli_menu() {
         echo -e "${gl_lv}66. ${gl_bai}安装1Panel            ${gl_hong}99. ${gl_bai}卸载1Panel"
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单        ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" choice
 
         case $choice in
         1) stop_1panel ;;                                           # 关闭1Panel
@@ -35071,7 +35069,7 @@ restart_1panel() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单      ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" choice
 
         case $choice in
         1)
@@ -35183,7 +35181,7 @@ restart_1panel() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单      ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" choice
 
         case $choice in
         1)
@@ -35224,7 +35222,7 @@ restart_1panel() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单      ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" choice
 
         case $choice in
         1)
@@ -35771,7 +35769,7 @@ dd_backup_restore_tool() {
             echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单      ${gl_hong}00. ${gl_bai}退出脚本"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
-            read -r -e -p "$(echo -e "${gl_bai}请输入你的选择(${gl_huang}0${gl_bai}返回): ")" mode_choice
+            read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" mode_choice
 
             case $mode_choice in
             0) cancel_return "DD备份恢复工具"; break ;;
@@ -35975,7 +35973,7 @@ dd_backup_restore_tool() {
             echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单      ${gl_hong}00. ${gl_bai}退出脚本"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
-            read -r -e -p "$(echo -e "${gl_bai}请输入你的选择(${gl_huang}0${gl_bai}返回): ")" mode_choice
+            read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" mode_choice
 
             case $mode_choice in
             1)
@@ -36260,7 +36258,7 @@ dd_backup_restore_tool() {
             echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单      ${gl_hong}00. ${gl_bai}退出脚本"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
-            read -r -e -p "$(echo -e "${gl_bai}请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
+            read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" choice
 
             case $choice in
             1)
@@ -36361,7 +36359,7 @@ image_converter_main() {
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单      ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
-        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" choice
 
         case $choice in
         1)  image_converter_convert_selected "jpg" image_files ;;   # 指定转JPG格式
@@ -37260,7 +37258,7 @@ linux_timezone_settings() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单           ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" sub_choice
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" sub_choice
 
         case $sub_choice in
         1)  set_timedate Asia/Shanghai ;;
@@ -37317,7 +37315,7 @@ linux_user_management() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单           ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" sub_choice
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" sub_choice
 
         case $sub_choice in
         1)
@@ -37480,7 +37478,7 @@ linux_set_swap() {
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单"
         echo -e "${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" choice
 
         case "$choice" in
         1)
@@ -37813,7 +37811,7 @@ linux_ssh_defense_management() {
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单"
         echo -e "${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" sub_choice
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" sub_choice
         case $sub_choice in
         1)
             f2b_install_sshd
@@ -37876,7 +37874,7 @@ linux_cron_management() {
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单"
         echo -e "${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" sub_choice
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" sub_choice
 
         case $sub_choice in
         1)
@@ -37979,7 +37977,7 @@ linux_limiting_shutdown() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单              ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" Limiting
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" Limiting
 
         case "$Limiting" in
         1)
@@ -38160,7 +38158,7 @@ linux_host_management() {
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单"
         echo -e "${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" host_dns
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" host_dns
 
         case $host_dns in
         1)
@@ -38197,7 +38195,7 @@ linux_privacy_security() {
     echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单"
     echo -e "${gl_hong}00. ${gl_bai}退出脚本"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-    read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" sub_choice
+    read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" sub_choice
     case "$sub_choice" in
     00 | 000 | 0000) exit_script ;;
     0) cancel_return; return ;;
@@ -38824,7 +38822,7 @@ linux_Settings() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回主菜单          ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" sub_choice
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" sub_choice
 
         case $sub_choice in
         1)  linux_shutdown_server ;;            # 关闭服务器
@@ -41737,7 +41735,7 @@ linux_file() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单           ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" Limiting
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" Limiting
 
         case "$Limiting" in
         1)  enter_directory "文件管理器" ;;              # 进入指定目录
@@ -41942,7 +41940,7 @@ mobufan_update() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回主菜单               ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" choice
 
         case "$choice" in
         1 | 2 | up)
@@ -42586,7 +42584,7 @@ pve_instance_management() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单    ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" choice
 
         case $choice in
         1)
@@ -46096,7 +46094,7 @@ linux_pve_menu() {
 
         echo -e "${gl_huang}0.  ${gl_bai}返回主菜单          ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" sub_choice
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" sub_choice
 
         case $sub_choice in
         1)  pve_shutdown_selector ;;                                            # 交互关闭虚拟机
@@ -47511,7 +47509,7 @@ docker_mirror_menu() {
         echo -e "${gl_huang}0.  ${gl_bai}返回主菜单"
         echo -e "${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" sel
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" sel
 
         case $sel in
         1)
@@ -48542,7 +48540,7 @@ EOF
             echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单"
             echo -e "${gl_hong}00. ${gl_bai}退出脚本"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
+            read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" choice
             case $choice in
             1) backup_compose_env ;;            # 备份 Compose 环境
             2) migrate_compose_env ;;           # 迁移 Compose 环境
@@ -49180,7 +49178,7 @@ EOF
         echo -e "${gl_huang}0.  ${gl_bai} 返回上一级选单"
         echo -e "${gl_hong}00. ${gl_bai} 退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" load_choice
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" load_choice
 
         case "$load_choice" in
         1)
@@ -49290,9 +49288,9 @@ EOF
             echo -e "${gl_bufan}3.  ${gl_bai} 清理未使用镜像    ${gl_bufan}4.  ${gl_bai} 导出单个镜像"
             echo -e "${gl_bufan}5.  ${gl_bai} 加载单个镜像      ${gl_bufan}6.  ${gl_bai} 管理导出的镜像"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            echo -e "${gl_hong}00.  ${gl_bai}退出脚本          ${gl_huang}0.  ${gl_bai} 返回上一级选单"
+            echo -e "${gl_huang}0.  ${gl_bai} 返回上一级选单    ${gl_hong}00.  ${gl_bai}退出脚本"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" manage_choice
+            read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" manage_choice
 
             case "$manage_choice" in
             1)
@@ -49706,7 +49704,7 @@ EOF
             echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单"
             echo -e "${gl_hong}00. ${gl_bai}退出脚本"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
+            read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" choice
             case $choice in
             1) backup_docker_images ;;
             2) migrate_docker_images ;;
@@ -52873,7 +52871,7 @@ random_wallpaper_menu() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回主菜单          ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" sub_choice
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" sub_choice
 
         case $sub_choice in
         1)  wallpaper_pc_organizer_python ;;                # 电脑壁纸整理PY
@@ -53003,7 +53001,7 @@ docker_network_manager() {
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单"
         echo -e "${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" sub_choice
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" sub_choice
 
         case $sub_choice in
             1)
@@ -53092,7 +53090,7 @@ docker_volume_manager() {
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单"
         echo -e "${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" sub_choice
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" sub_choice
 
         case $sub_choice in
             1)
@@ -54678,7 +54676,7 @@ linux_fnos_menu() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回主菜单           ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" sub_choice
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" sub_choice
 
         case $sub_choice in
         1)  enter_compose_dir ;;                                            # Compose容器管理
@@ -55004,7 +55002,7 @@ gateway_menu() {
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单"
         echo -e "${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" choice
 
         case "$choice" in
         1) switch_gateway 252 ;;
@@ -55697,7 +55695,7 @@ linux_nginx_menu() {
         echo -e "${gl_huang}0.  ${gl_bai}返回主菜单          ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
-        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" choice
 
         case $choice in
         1) stop_nginx_service ;;                                             # 停止Nginx
@@ -57223,7 +57221,7 @@ linux_git_menu() {
             echo -e "${gl_lv}66. ${gl_bai}安装 Git             ${gl_hong}99. ${gl_bai}卸载 Git"
             echo -e "${gl_huang}0.  ${gl_bai}返回主菜单           ${gl_hong}00. ${gl_bai}退出脚本"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
+            read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" choice
         else
             choice=$fast_jump
             local direct_exec=true
@@ -58454,7 +58452,7 @@ manage_trash_menu() {
         echo -e "${gl_lv}66. ${gl_bai}初始化回收站          ${gl_hong}99. ${gl_bai}卸载回收站"
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单        ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" sub_choice
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" sub_choice
         case $sub_choice in
         1) disable_trash ;;                                 # 关闭回收站
         2) enable_trash ;;                                  # 开启回收站
@@ -59467,7 +59465,7 @@ compress_tool() {
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单        ${gl_hong}00. ${gl_bai}退出脚本"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
+            read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" choice
             case $choice in
 
             1)  interactive_compress ;;                             # 压缩文件/目录
@@ -59834,7 +59832,7 @@ linux_work() {
         echo -e "${gl_huang}0.  ${gl_bai}返回主菜单"
         echo -e "${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" sub_choice
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" sub_choice
 
         case $sub_choice in
         1)
@@ -59912,7 +59910,7 @@ linux_work() {
                 echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                 echo -e "${gl_huang}0. ${gl_bai}返回上一级选单"
                 echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-                read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" gongzuoqu_del
+                read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" gongzuoqu_del
 
                 case "$gongzuoqu_del" in
                 1)
@@ -60314,7 +60312,7 @@ OpenClash_menu() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单         ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" choice
 
         case $choice in
         1)
@@ -61393,7 +61391,7 @@ wukongdaily_backup_restore_menu() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单             ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" choice
 
         case $choice in
             1) wukongdaily_backup_system ;;                                         # 悟空系统备份
@@ -62268,7 +62266,7 @@ istoreos_backup_restore_menu() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单           ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" choice
 
         case $choice in
             1) istoreos_backup_system ;;                                            # 官方系统备份
@@ -62703,7 +62701,7 @@ linux_istoreos_menu() {
 
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单      ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" choice
 
         case $choice in
         1)  istoreos_install_custom ;;                          # iStoreOS安装软件
@@ -62768,7 +62766,7 @@ mobufan_sh() {
         echo -e "${gl_lv}66. ${gl_bai}脚本更新"
         echo -e "${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————${gl_bai}"
-        read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" choice
 
         case $choice in
         1)  linux_info ;;                   # 系统信息
