@@ -1,5 +1,5 @@
 #!/bin/bash
-sh_v="2.0.2"
+sh_v="2.0.3"
 
 list_color_init() {
     export gl_hui=$'\033[38;5;59m'
@@ -62676,6 +62676,84 @@ istoreos_restart_network() {
     break_end
 }
 
+istoreos_disable_docker() {
+    local docker_init="/etc/init.d/dockerd"
+
+    echo -e ""
+    echo -e "${gl_zi}>>> 禁用 Dockerd 开机启动"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+
+    if [[ ! -x "$docker_init" ]]; then
+        echo -e "${gl_hong}[错误]${gl_bai} 未找到 dockerd 服务脚本：${gl_huang}${docker_init}${gl_bai}"
+        return 1
+    fi
+
+    echo -e "${gl_huang}[执行]${gl_bai} 停止 dockerd 服务"
+    if ! "$docker_init" stop; then
+        echo -e "${gl_hong}[警告]${gl_bai} 停止 dockerd 失败，继续禁用开机启动"
+    fi
+
+    echo -e "${gl_huang}[执行]${gl_bai} 禁用 dockerd 开机启动"
+    "$docker_init" disable
+
+    if "$docker_init" enabled; then
+        echo -e "${gl_hong}[失败]${gl_bai} dockerd 仍处于开机启动状态"
+        return 1
+    fi
+
+    echo -e "${gl_lv}[成功]${gl_bai} dockerd 已停止并禁用开机启动"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    break_end
+}
+
+istoreos_enable_docker() {
+    local docker_init="/etc/init.d/dockerd"
+
+    echo -e ""
+    echo -e "${gl_zi}>>> 启用 Dockerd 开机启动"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+
+    if [[ ! -x "$docker_init" ]]; then
+        echo -e "${gl_hong}[错误]${gl_bai} 未找到 dockerd 服务脚本：${gl_huang}${docker_init}${gl_bai}"
+        return 1
+    fi
+
+    echo -e "${gl_huang}[执行]${gl_bai} 启用 dockerd 开机启动"
+    "$docker_init" enable
+
+    if ! "$docker_init" enabled; then
+        echo -e "${gl_hong}[失败]${gl_bai} dockerd 开机启动启用失败"
+        return 1
+    fi
+
+    echo -e "${gl_lv}[成功]${gl_bai} dockerd 已启用开机启动"
+
+    echo -e "${gl_huang}[执行]${gl_bai} 启动 dockerd 服务"
+    if ! "$docker_init" start; then
+        echo -e "${gl_hong}[警告]${gl_bai} dockerd 开机启动已启用，但当前服务启动失败"
+        return 1
+    fi
+
+    echo -e "${gl_lv}[成功]${gl_bai} dockerd 已启用开机启动并启动"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    break_end
+}
+
+istoreos_get_docker_autostart_cn() {
+    local docker_init="/etc/init.d/dockerd"
+
+    if [[ ! -x "$docker_init" ]]; then
+        echo -e "${gl_hui}未知${gl_bai}"
+        return 1
+    fi
+
+    if "$docker_init" enabled; then
+        echo "${gl_lv}已启用${gl_bai}"
+    else
+        echo "${gl_hong}已禁用${gl_bai}"
+    fi
+}
+
 # iStoreOS 管理
 linux_istoreos_menu() {
     is_istoreos_system || return 1
@@ -62684,6 +62762,7 @@ linux_istoreos_menu() {
         echo -e "${gl_zi}>>> iStoreOS 管理${gl_bai}"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         istoreos_network_info
+        echo "Docker 开机启动状态：$(istoreos_get_docker_autostart_cn)"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
         echo -e "${gl_bufan}1.  ${gl_bai}iStoreOS安装软件    ${gl_bufan}2.  ${gl_bai}iStoreOS卸载软件"
@@ -62703,6 +62782,7 @@ linux_istoreos_menu() {
 
         echo -e "${gl_bufan}19. ${gl_bai}查看计划任务        ${gl_bufan}20. ${gl_bai}编辑计划任务"
         echo -e "${gl_bufan}21. ${gl_bai}删除计划任务        ${gl_bufan}22. ${gl_bai}查看计划任务帮助"
+        echo -e "${gl_bufan}23. ${gl_bai}禁用Docker开机自启  ${gl_bufan}24. ${gl_bai}开启Docker开机自启"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单      ${gl_hong}00. ${gl_bai}退出脚本"
@@ -62732,6 +62812,8 @@ linux_istoreos_menu() {
         20) istoreos_configure_editor ;;                        # 编辑计划任务
         21) remove_crontab_confirm ;;                           # 删除计划任务
         22) show_crontab_help ;;                                # 查看计划任务帮助
+        23) istoreos_disable_docker ;;                          # 禁用Docker开机自启
+        24) istoreos_enable_docker ;;                           # 开启Docker开机自启
         0)  cancel_return "主菜单"; break ;;
         00) exit_script ;;
         *) handle_invalid_input ;;
