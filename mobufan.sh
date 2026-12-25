@@ -3237,6 +3237,7 @@ deploy_self() {
 # 提示用户同意条款
 CheckUserAgreement() {
     local config="$HOME/.mobufan_license"
+    local input
 
     [[ -f "$config" && "$(cat "$config")" == "agreed" ]] && return 0
     # 非交互环境（cron / ssh 远程执行 / CI）不阻塞，也不替用户写入同意状态
@@ -3253,7 +3254,12 @@ CheckUserAgreement() {
     echo -e "${gl_huang}首次使用，请先阅读并同意用户许可协议：${gl_bai}"
     echo -e "${gl_lv}https://mobufan-license.vercel.app/license.html${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-    read -r -e -p "$(echo -e "${gl_bai}是否同意以上条款？(${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" input
+    # 强制绑定控制终端读：即便 stdin 被管道/前置命令占用，也能真正等待键盘；
+    # 校验 read 退出码，避免 EOF 被误判成"用户明确拒绝"
+    if ! read -r -e -p "$(echo -e "${gl_bai}是否同意以上条款？(${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" input </dev/tty; then
+        log_warn "无法从终端读取输入，跳过用户协议确认（未写入同意状态）" >&2
+        return 0
+    fi
 
     if [[ "$input" =~ ^[Yy]$ ]]; then
         echo "agreed" >"$config"
