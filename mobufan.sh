@@ -1,5 +1,5 @@
 #!/bin/bash
-sh_v="2.0.6"
+sh_v="2.0.7"
 
 # ===== 统一退出码常量（E01）=====
 readonly MF_EXIT_OK=0
@@ -22882,13 +22882,15 @@ docker_backup_manager() {
 linux_docker() {
     while true; do
         clear
-        echo -e "${gl_zi}>>> Docker管理${gl_bai}"
+        echo -e "${gl_zi}>>> Docker状态${gl_bai}"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "$(check_docker_version)"
         echo -e "$(docker_status)"
         echo -e "$(check_docker_compose)"
         echo -e "$(show_compose_root)"
         docker_tato
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        echo -e "${gl_huang}>>> Docker管理${gl_bai}"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_bufan}1.  ${gl_bai}Docker全局状态       ${gl_bufan}2.  ${gl_bai}Docker镜像加速"
         echo -e "${gl_bufan}3.  ${gl_bai}Docker容器管理       ${gl_bufan}4.  ${gl_bai}Docker镜像管理"
@@ -22899,7 +22901,15 @@ linux_docker() {
         echo -e "${gl_bufan}11. ${gl_bai}备份Docker环境       ${gl_bufan}12. ${gl_bai}清理镜像容器网络"
         echo -e "${gl_bufan}13. ${gl_bai}Docker磁盘使用       ${gl_bufan}14. ${gl_bai}Docker占用空间分析"
         echo -e "${gl_bufan}15. ${gl_bai}添加用户到Docker组   ${gl_bufan}16. ${gl_bai}从Docker组移除用户"
-        echo -e "${gl_bufan}17. ${gl_bai}容器备份与导入"
+        echo -e "${gl_bufan}17. ${gl_bai}容器备份与导入       ${gl_bufan}18. ${gl_bai}备份迁移Docker镜像"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        echo -e "${gl_huang}>>> Compose管理${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        echo -e "${gl_bufan}21. ${gl_bai}Compose容器管理      ${gl_bufan}22. ${gl_bai}配置文件管理器"
+        echo -e "${gl_bufan}23. ${gl_bai}Compose停止所有      ${gl_bufan}24. ${gl_bai}Compose启动所有"
+        echo -e "${gl_bufan}25. ${gl_bai}远程备份Compose      ${gl_bufan}26. ${gl_bai}远程恢复Compose"
+        echo -e "${gl_bufan}27. ${gl_bai}本地备份Compose      ${gl_bufan}28. ${gl_bai}本地恢复Compose"
+        echo -e "${gl_bufan}29. ${gl_bai}备份迁移Compose项目"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_lv}66. ${gl_bai}安装${gl_bufan}Docker${gl_bai}环境       ${gl_hong}99. ${gl_bai}卸载${gl_bufan}Docker${gl_bai}环境"
         echo -e "${gl_lv}666.${gl_bai}安装${gl_bufan}Compose${gl_bai}环境      ${gl_hong}999.${gl_bai}卸载${gl_bufan}Compose${gl_bai}环境"
@@ -22926,6 +22936,15 @@ linux_docker() {
         15) add_user_to_docker ;;                       # 添加用户到Docker组
         16) remove_user_from_docker ;;                  # 从Docker组移除用户
         17) docker_backup_manager ;;                    # Docker容器备份与导入
+        18) docker_image_backup_tools ;;                # 备份Docker镜像
+        21) enter_compose_dir ;;                        # Compose容器管理
+        22) docker_compose_manager ;;                   # 配置文件管理器
+        23) stop_all_compose_projects ;;                # Compose停止所有
+        24) start_all_compose_projects ;;               # Compose启动所有
+        25 | 27) backup_compose_project ;;              # 备份Compose项目
+        26) download_docker_repo ;;                     # 恢复Compose项目
+        28) compose_restore_local /vol2/1000/file/myfile/compose/downloads /vol1/1000/compose ;;  # 恢复Compose项目
+        29) docker_compose_env_tools ;;                 # 备份/迁移/还原 docker-compose 项目
         66) install_add_docker ;;                       # 安装更新Docker环境
         99) uninstall_docker_environment ;;             # 卸载Docker环境
         666) install_docker_compose ;;                  # 安装Compose
