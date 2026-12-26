@@ -1,5 +1,5 @@
 #!/bin/bash
-sh_v="2.0.8"
+sh_v="2.0.9"
 
 # ===== 统一退出码常量（E01）=====
 readonly MF_EXIT_OK=0
@@ -3210,8 +3210,62 @@ mobufan() {
     mobufan_sh "$@"
 }
 
-# GitHub 代理前缀：默认直连；国内服务器如需加速可改为 https://gh.kejilion.pro/
-gh_proxy="https://"
+# ===== GitHub 加速前缀自动选优（方案 2A）=====
+# 优先级：MF_GH_PROXY > 状态缓存（TTL 内）> 候选探测 > 直连
+# 拼接形式为 "${gh_proxy}github.com/..."，代理前缀必须以 https:// 结尾
+MF_GH_PROXY_CONF="$MF_STATE_DIR/gh_proxy.conf"
+MF_GH_PROXY_TTL=1800
+MF_GH_PROXY_CANDIDATES=(
+    "https://gh.kejilion.pro/https://"
+    "https://ghfast.top/https://"
+    "https://gh-proxy.com/https://"
+    "https://"
+)
+
+mf_gh_probe() {
+    command -v curl >/dev/null 2>&1 || return 1
+    local probe="${1}raw.githubusercontent.com/kejilion/sh/main/beifen.sh"
+    curl -fsSL --connect-timeout 2 --max-time 5 -o /dev/null "$probe" >/dev/null 2>&1
+}
+
+mf_gh_proxy_init() {
+    local cached="" ts="" now p tmp
+    if [[ -n "${MF_GH_PROXY:-}" ]]; then
+        gh_proxy="$MF_GH_PROXY"
+        return 0
+    fi
+    now=$(date +%s)
+    if [[ "${MF_GH_PROXY_RESET:-}" != "1" && -r "$MF_GH_PROXY_CONF" ]]; then
+        IFS='|' read -r cached ts < <(head -n1 "$MF_GH_PROXY_CONF")
+        if [[ "$cached" == https://* && "$cached" != *[[:space:]]* && "$ts" =~ ^[0-9]+$ ]] && \
+           (( now - ts < MF_GH_PROXY_TTL )); then
+            gh_proxy="$cached"
+            return 0
+        fi
+    fi
+    for p in "${MF_GH_PROXY_CANDIDATES[@]}"; do
+        if [[ "$p" == "https://" ]] || mf_gh_probe "$p"; then
+            gh_proxy="$p"
+            if mf_state_init; then
+                tmp=$(mktemp "$MF_STATE_DIR/.gh_proxy.XXXXXX" 2>/dev/null) || return 0
+                if printf '%s|%s\n' "$p" "$now" > "$tmp" 2>/dev/null; then
+                    chmod 600 "$tmp" 2>/dev/null
+                    mv -f "$tmp" "$MF_GH_PROXY_CONF" 2>/dev/null || rm -f "$tmp" 2>/dev/null
+                else
+                    rm -f "$tmp" 2>/dev/null
+                fi
+            fi
+            return 0
+        fi
+    done
+    gh_proxy="https://"
+    return 0
+}
+
+case "${1:-}" in
+-v | --version | -h | --help) gh_proxy="${MF_GH_PROXY:-https://}" ;;   # 只读命令不触发网络探测
+*) mf_gh_proxy_init ;;
+esac
 
 # ===== 安全辅助函数 =====
 # 阻断命令注入：禁止 shell 元字符进入 eval 字符串
@@ -15837,7 +15891,7 @@ yt_menu_pro() {
         1)
             echo -e "正在安装 yt-dlp ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
             mf_pkg_install ffmpeg
-            curl -L https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp -o /usr/local/bin/yt-dlp
+            curl -L ${gh_proxy}github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp -o /usr/local/bin/yt-dlp
             chmod a+rx /usr/local/bin/yt-dlp
 
             add_app_id
@@ -16281,7 +16335,7 @@ fetch_github_ssh_keys() {
         return 1
     fi
 
-    keys_url="https://gh.kejilion.pro/https://github.com/${username}.keys"
+    keys_url="${gh_proxy}github.com/${username}.keys"
 
     fetch_remote_ssh_keys "${keys_url}"
 }
@@ -47561,9 +47615,31 @@ check_mirror() {
     log_info "可执行 ${gl_huang}docker pull nginx${gl_bai} 实测速度"
 }
 
+show_compose_latest() {
+    local api_url="${gh_proxy}api.github.com/repos/docker/compose/releases/latest"
+    local latest_tag download_url
+
+    latest_tag=$(curl -fsSL --connect-timeout 8 --max-time 20 \
+        -H "Accept: application/vnd.github+json" \
+        -H "User-Agent: mobufan-script" \
+        "$api_url" 2>/dev/null |
+        grep -m1 '"tag_name"' |
+        sed -E 's/.*"tag_name"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/')
+
+    if [[ -z "$latest_tag" ]]; then
+        return 1
+    fi
+
+    download_url="${gh_proxy}github.com/docker/compose/releases/download/${latest_tag}/docker-compose-linux-x86_64"
+
+    # 只输出下载地址，不输出其他文字
+    printf '%s\n' "$download_url"
+}
+
 # 安装docker-compose
 install_docker_compose() {
-    local DEFAULT_URL="https://sh.meimolihan.eu.org/compose/download/v5.1.0/docker-compose-linux-x86_64"
+    # local DEFAULT_URL="https://sh.meimolihan.eu.org/compose/download/v5.1.0/docker-compose-linux-x86_64"
+    local DOWNLOAD_URL=$(show_compose_latest)
 
     clear
     echo -e "${gl_zi}>>> Docker Compose 安装${gl_bai}"
