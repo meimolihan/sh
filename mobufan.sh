@@ -39435,14 +39435,21 @@ mf_gh_proxy_menu() {
         [[ "$choice" == "00" || "$choice" == "000" || "$choice" == "0000" ]] && exit_script
         case "$choice" in
         1)
+            echo -e ""
+            echo -e "${gl_huang}>>> 候选清单与优先级${gl_bai}"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             echo -e "${gl_bai}当前候选优先级（从上到下，越靠前越优先）：${gl_bai}"
             for (( i = 0; i < ${#MF_GH_PROXY_CANDIDATES[@]}; i++ )); do
                 echo -e "  ${gl_lv}$((i + 1)).${gl_bai} ${MF_GH_PROXY_CANDIDATES[i]}"
             done
             echo -e "${gl_hui}  兜底: https://（全部加速候选失败时直连）${gl_bai}"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
             ;;
         2)
+            echo -e ""
+            echo -e "${gl_huang}>>> 添加加速链接${gl_bai}"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             read -r -e -p "$(echo -e "${gl_bai}请输入加速前缀 (必须以 https:// 结尾，0 取消): ")" url || return 130
             [[ -z "$url" || "$url" == "0" ]] && { log_warn "已取消"; continue; }
             url="${url//[[:space:]]/}"
@@ -39457,6 +39464,7 @@ mf_gh_proxy_menu() {
             done
             if (( act )); then
                 log_warn "该候选已存在，未重复添加"
+                echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                 break_end
                 continue
             fi
@@ -39472,9 +39480,13 @@ mf_gh_proxy_menu() {
                 fi
             fi
             echo -e "${gl_hui}新顺序在缓存过期或执行「立即重新探测并切换」后生效${gl_bai}"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
             ;;
         3)
+            echo -e ""
+            echo -e "${gl_huang}>>> 删除加速链接${gl_bai}"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             if (( ${#MF_GH_PROXY_CANDIDATES[@]} <= 1 )); then
                 log_warn "至少保留一个加速候选"
                 break_end
@@ -39499,9 +39511,13 @@ mf_gh_proxy_menu() {
             else
                 log_error "无效编号"
             fi
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
             ;;
         4)
+            echo -e ""
+            echo -e "${gl_huang}>>> 调整优先级${gl_bai}"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             echo -e "${gl_bai}选择要调整优先级的候选编号（0 取消）：${gl_bai}"
             for (( i = 0; i < ${#MF_GH_PROXY_CANDIDATES[@]}; i++ )); do
                 echo -e "  ${gl_lv}$((i + 1)).${gl_bai} ${MF_GH_PROXY_CANDIDATES[i]}"
@@ -39510,6 +39526,7 @@ mf_gh_proxy_menu() {
             [[ -z "$idx" || "$idx" == "0" ]] && { log_warn "已取消"; continue; }
             if [[ ! "$idx" =~ ^[0-9]+$ ]] || (( idx < 1 || idx > ${#MF_GH_PROXY_CANDIDATES[@]} )); then
                 log_error "无效编号"
+                echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                 break_end
                 continue
             fi
@@ -39548,18 +39565,26 @@ mf_gh_proxy_menu() {
             esac
             mf_gh_candidates_save "${MF_GH_PROXY_CANDIDATES[@]}" || log_error "写入候选清单失败"
             echo -e "${gl_hui}新顺序在缓存过期或执行「立即重新探测并切换」后生效${gl_bai}"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
             ;;
         5)
+            echo -e ""
+            echo -e "${gl_huang}>>> 立即重新探测并切换${gl_bai}"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             if [[ -n "${MF_GH_PROXY:-}" ]]; then
                 log_warn "当前由 MF_GH_PROXY 手动指定，重探不生效；请先取消该环境变量"
             else
                 MF_GH_PROXY_RESET=1 mf_gh_proxy_init
                 log_ok "已重新探测，当前加速: $gh_proxy"
             fi
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
             ;;
         6)
+            echo -e ""
+            echo -e "${gl_huang}>>> 逐个探测候选${gl_bai}"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             echo -e "${gl_bai}逐个探测候选（每个最多 5 秒）...${gl_bai}"
             for i in "${MF_GH_PROXY_CANDIDATES[@]}"; do
                 if mf_gh_probe "$i"; then
@@ -39568,9 +39593,13 @@ mf_gh_proxy_menu() {
                     echo -e "  ${gl_hong}[不可用]${gl_bai} $i"
                 fi
             done
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
             ;;
         7)
+            echo -e ""
+            echo -e "${gl_huang}>>> 恢复默认${gl_bai}"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             read -r -e -p "$(echo -e "${gl_bai}恢复默认将覆盖自定义清单，确认？(y/N): ")" act || return 130
             if [[ "$act" == "y" || "$act" == "Y" ]]; then
                 MF_GH_PROXY_CANDIDATES=(
@@ -39582,6 +39611,7 @@ mf_gh_proxy_menu() {
                 mf_gh_candidates_save "${MF_GH_PROXY_CANDIDATES[@]}" && log_ok "已恢复默认候选清单" || log_error "写入候选清单失败"
                 echo -e "${gl_hui}执行「立即重新探测并切换」可立刻按默认顺序生效${gl_bai}"
             fi
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
             ;;
         0) cancel_return "系统工具"; return 0 ;;
@@ -39639,7 +39669,7 @@ linux_Settings() {
         echo -e "${gl_bufan}69. ${gl_bai}CPU详细信息显示     ${gl_bufan}70. ${gl_bai}PCI设备信息显示"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_bufan}71. ${gl_bai}展示所有系统信息    ${gl_bufan}72. ${gl_bai}磁盘测试工具"
-        echo -e "${gl_bufan}73. ${gl_bai}设置默认备份根目录    ${gl_bufan}74. ${gl_bai}管理 GitHub 加速链接"
+        echo -e "${gl_bufan}73. ${gl_bai}设置默认备份根目录  ${gl_bufan}74. ${gl_bai}管理 GitHub 加速链接"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回主菜单          ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
