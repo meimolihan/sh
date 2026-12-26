@@ -1,5 +1,5 @@
 #!/bin/bash
-sh_v="2.0.7"
+sh_v="2.0.8"
 
 # ===== 统一退出码常量（E01）=====
 readonly MF_EXIT_OK=0
@@ -11,8 +11,8 @@ readonly MF_EXIT_INTERRUPT=130
 # ===== Compose 项目根目录默认常量（方案 1）=====
 MF_COMPOSE_ROOT_DEFAULT="/vol1/1000/compose"
 
-# ===== 统一状态配置层（方案 A）=====
-# 所有自有状态文件集中在 $HOME/.mobufan/，旧路径以软链桥接保持兼容
+# ===== 统一状态配置层（默认）=====
+# 所有自有状态文件集中在 $HOME/.mobufan/
 MF_STATE_DIR="${MF_STATE_DIR:-$HOME/.mobufan}"
 
 mf_state_dir() {
@@ -23,110 +23,6 @@ mf_state_init() {
     local dir="$MF_STATE_DIR"
     [[ -d "$dir" ]] || mkdir -p "$dir" 2>/dev/null || { printf '%s\n' "无法创建状态目录: $dir" >&2; return 1; }
     chmod 700 "$dir" 2>/dev/null
-    return 0
-}
-
-# 新路径优先；MF_STATE_LEGACY=1 时临时切回旧路径
-mf_state_path() {
-    if [[ "${MF_STATE_LEGACY:-0}" == "1" ]]; then
-        printf '%s' "$2"
-    else
-        printf '%s' "$1"
-    fi
-}
-
-# 一次性迁移旧状态文件到统一目录，并在旧路径留软链指向新文件
-# 同时兼容从 ~/.mobufan/state/ 升级到 ~/.mobufan/：上移旧目录内容并重建断链
-mf_state_migrate() {
-    [[ -n "${MF_STATE_NO_MIGRATE:-}" ]] && return 0
-    mf_state_init || return 1
-    local old_state_dir="$HOME/.mobufan/state"
-    local item src dst f link_target base dstf
-
-    # 旧版 state 子目录仍有内容时先上移一层，避免改为 $HOME/.mobufan 后旧软链悬空
-    if [[ "$MF_STATE_DIR" != "$old_state_dir" && -d "$old_state_dir" ]]; then
-        for f in "$old_state_dir"/* "$old_state_dir"/.[!.]*; do
-            [[ -e "$f" || -L "$f" ]] || continue
-            base="${f##*/}"
-            [[ -e "$MF_STATE_DIR/$base" || -L "$MF_STATE_DIR/$base" ]] && continue
-            mv "$f" "$MF_STATE_DIR/" 2>/dev/null || cp -a "$f" "$MF_STATE_DIR/" 2>/dev/null
-        done
-        rmdir "$old_state_dir" 2>/dev/null
-    fi
-
-    local -a pairs=(
-        "$HOME/.mobufan_paths|paths.conf"
-        "$HOME/.ssh_connections|ssh_connections"
-        "$HOME/.remote_rsync_tasks|remote_rsync_tasks"
-        "$HOME/.local_rsync_tasks|local_rsync_tasks"
-        "$HOME/.mobufan_smb_targets|smb_targets"
-        "$HOME/.mobufan_license|license"
-        "$HOME/.trash_config|trash.conf"
-        "$HOME/.ssh/mobufan_known_hosts|known_hosts"
-        "$HOME/.ssh/ssh_manager_keys|ssh_keys"
-        "$HOME/.smbcredentials|smbcredentials"
-    )
-    for item in "${pairs[@]}"; do
-        src="${item%%|*}"
-        dst="$MF_STATE_DIR/${item##*|}"
-        if [[ -L "$src" && ! -e "$src" ]]; then
-            # 只修复指向本脚本状态目录的断链，不碰用户自建软链
-            link_target=$(readlink "$src" 2>/dev/null || true)
-            if [[ "$link_target" == "$old_state_dir/"* || "$link_target" == "$MF_STATE_DIR/"* ]]; then
-                if [[ -e "$dst" ]]; then
-                    ln -sfn "$dst" "$src" 2>/dev/null
-                else
-                    rm -f "$src" 2>/dev/null
-                fi
-            fi
-            continue
-        fi
-        [[ -e "$src" || -L "$src" ]] || continue
-        [[ -L "$src" ]] && continue
-        if [[ ! -e "$dst" ]]; then
-            if mv "$src" "$dst" 2>/dev/null; then
-                if [[ -d "$dst" ]]; then
-                    chmod 700 "$dst" 2>/dev/null
-                else
-                    chmod 600 "$dst" 2>/dev/null
-                fi
-                if ! ln -s "$dst" "$src" 2>/dev/null; then
-                    if [[ -d "$dst" ]]; then
-                        cp -a "$dst" "$src" 2>/dev/null
-                    else
-                        cp -p "$dst" "$src" 2>/dev/null
-                    fi
-                    printf '%s\n' "[提示] 当前环境不支持软链，旧路径 $src 保留为副本（Linux 下为软链双向同步）" >&2
-                fi
-            fi
-        elif [[ ! -e "$src" ]]; then
-            ln -s "$dst" "$src" 2>/dev/null
-        fi
-    done
-    for f in "$HOME"/.mobufan_smb_*; do
-        [[ -f "$f" || -L "$f" ]] || continue
-        [[ "$f" == *.legacy ]] && continue
-        dstf="$MF_STATE_DIR/${f##*/}"
-        if [[ -L "$f" && ! -e "$f" ]]; then
-            link_target=$(readlink "$f" 2>/dev/null || true)
-            if [[ "$link_target" == "$old_state_dir/"* || "$link_target" == "$MF_STATE_DIR/"* ]]; then
-                base="${link_target##*/}"
-                if [[ -e "$MF_STATE_DIR/$base" ]]; then
-                    ln -sfn "$MF_STATE_DIR/$base" "$f" 2>/dev/null
-                elif [[ -e "$dstf" ]]; then
-                    ln -sfn "$dstf" "$f" 2>/dev/null
-                else
-                    rm -f "$f" 2>/dev/null
-                fi
-            fi
-            continue
-        fi
-        [[ -L "$f" ]] && continue
-        if [[ ! -e "$dstf" ]] && mv "$f" "$dstf" 2>/dev/null; then
-            chmod 600 "$dstf" 2>/dev/null
-            ln -s "$dstf" "$f" 2>/dev/null || cp -p "$dstf" "$f" 2>/dev/null
-        fi
-    done
     return 0
 }
 
@@ -166,12 +62,11 @@ mf_state_menu() {
         echo -e "${gl_zi}>>> 统一状态配置管理 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_bai}状态目录: ${gl_lv}${MF_STATE_DIR}${gl_bai}"
-        echo -e "${gl_bai}当前模式: ${gl_huang}$([[ "${MF_STATE_LEGACY:-0}" == "1" ]] && echo '旧路径兼容' || echo '统一目录')${gl_bai}"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_lv}1.${gl_bai} 查看状态目录与文件列表"
         echo -e "${gl_bufan}2.${gl_bai} 打包备份状态目录"
         echo -e "${gl_bufan}3.${gl_bai} 从备份包恢复（覆盖现有配置，高危）"
-        echo -e "${gl_bufan}4.${gl_bai} 查看兼容开关说明"
+        echo -e "${gl_bufan}4.${gl_bai} 查看状态目录说明"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.${gl_bai} 返回上一级选单"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -197,9 +92,8 @@ mf_state_menu() {
             break_end
             ;;
         4)
-            echo -e "${gl_bai}MF_STATE_DIR=${gl_huang}${MF_STATE_DIR}${gl_bai}"
-            echo -e "${gl_bai}MF_STATE_LEGACY=1     ${gl_hui}临时切回旧路径读取${gl_bai}"
-            echo -e "${gl_bai}MF_STATE_NO_MIGRATE=1 ${gl_hui}跳过自动迁移${gl_bai}"
+            echo -e "${gl_bai}默认状态目录: ${gl_huang}${MF_STATE_DIR}${gl_bai}"
+            echo -e "${gl_bai}可用环境变量: ${gl_hui}MF_STATE_DIR 覆盖默认目录${gl_bai}"
             echo -e "${gl_bai}命令行: ${gl_lv}m state list|path|backup|restore <包>|menu${gl_bai}"
             break_end
             ;;
@@ -255,11 +149,6 @@ EOF
     esac
 }
 
-case "${1:-}" in
--v | --version | -h | --help) ;;   # 只读版本/帮助不触发状态迁移
-*) mf_state_migrate ;;
-esac
-
 list_color_init() {
     export gl_hui=$'\033[38;5;59m'
     export gl_hong=$'\033[38;5;9m'
@@ -278,7 +167,7 @@ list_color_init() {
 }
 
 # ===== 凭据与主机密钥安全层（P04）=====
-MF_MOBUFAN_KNOWN_HOSTS="$(mf_state_path "$MF_STATE_DIR/known_hosts" "$HOME/.ssh/mobufan_known_hosts")"
+MF_MOBUFAN_KNOWN_HOSTS="$MF_STATE_DIR/known_hosts"
 
 mf_ssh_known_hosts_init() {
     local file="$MF_MOBUFAN_KNOWN_HOSTS" dir
@@ -340,7 +229,7 @@ sleep_fractional() {
 
 smb_load_cred() {
     local server="$1"
-    local cred_file="$(mf_state_path "$MF_STATE_DIR/smb_cred_${server//./_}" "$HOME/.mobufan_smb_${server//./_}")"
+    local cred_file="$MF_STATE_DIR/smb_cred_${server//./_}"
     local conn_line c_name c_user c_port secret
     SMB_USER=""
     SMB_PASS=""
@@ -3549,7 +3438,7 @@ deploy_self() {
 
 # 提示用户同意条款
 CheckUserAgreement() {
-    local config="$(mf_state_path "$MF_STATE_DIR/license" "$HOME/.mobufan_license")"
+    local config="$MF_STATE_DIR/license"
     local input
 
     [[ -f "$config" && "$(cat "$config")" == "agreed" ]] && return 0
@@ -17735,9 +17624,9 @@ linux_backup() {
 
 # ========== SSH 连接 / Rsync 任务共享连接解析层 ==========
 # 统一数据源：SSH 工具与 Rsync 工具共用，避免认证信息重复录入
-MF_SSH_CONN_FILE="$(mf_state_path "$MF_STATE_DIR/ssh_connections" "$HOME/.ssh_connections")"
-MF_SSH_KEY_DIR="$(mf_state_path "$MF_STATE_DIR/ssh_keys" "$HOME/.ssh/ssh_manager_keys")"
-MF_RSYNC_TASK_FILE="$(mf_state_path "$MF_STATE_DIR/remote_rsync_tasks" "$HOME/.remote_rsync_tasks")"
+MF_SSH_CONN_FILE="$MF_STATE_DIR/ssh_connections"
+MF_SSH_KEY_DIR="$MF_STATE_DIR/ssh_keys"
+MF_RSYNC_TASK_FILE="$MF_STATE_DIR/remote_rsync_tasks"
 
 declare -a MF_CONN=()
 declare -a MF_TASK=()
@@ -17967,7 +17856,7 @@ mf_ssh_conn_get_by_ip() {
 }
 
 # 固定 SMB 挂载目标表（label|ip），避免四处写死服务器 IP
-MF_SMB_TARGET_FILE="$(mf_state_path "$MF_STATE_DIR/smb_targets" "$HOME/.mobufan_smb_targets")"
+MF_SMB_TARGET_FILE="$MF_STATE_DIR/smb_targets"
 mf_smb_targets_init() {
     [[ -f "$MF_SMB_TARGET_FILE" ]] || : >"$MF_SMB_TARGET_FILE" 2>/dev/null || return 1
     chmod 600 "$MF_SMB_TARGET_FILE" 2>/dev/null
@@ -17993,8 +17882,8 @@ mf_smb_targets_edit() {
     break_end
 }
 
-# 默认备份根目录与 Compose 项目根目录（ ~/.mobufan_paths 中 KEY=VALUE ）
-MF_BACKUP_PATHS_FILE="$(mf_state_path "$MF_STATE_DIR/paths.conf" "$HOME/.mobufan_paths")"
+# 默认备份根目录与 Compose 项目根目录（ $MF_STATE_DIR/paths.conf 中 KEY=VALUE ）
+MF_BACKUP_PATHS_FILE="$MF_STATE_DIR/paths.conf"
 
 mf_paths_get() {
     local key="$1" fallback="${2:-}" val=""
@@ -20912,11 +20801,11 @@ remote_run_all_tasks_push() {
 }
 
 remote-rsync-task-list() {
-    mf_task_file_view "远程同步" "/root/.remote_rsync_tasks"
+    mf_task_file_view "远程同步" "$MF_RSYNC_TASK_FILE"
 }
 
 remote-rsync-task-edit() {
-    mf_task_file_edit "远程同步" "/root/.remote_rsync_tasks"
+    mf_task_file_edit "远程同步" "$MF_RSYNC_TASK_FILE"
 }
 
 # 任务管理主菜单
@@ -29604,7 +29493,7 @@ mount_cifs_share() {
         cred_dir="/etc/samba/credentials"
         mkdir -p "$cred_dir" 2>/dev/null || {
             log_warn "无法创建 $cred_dir，将使用用户主目录"
-            cred_dir="$(mf_state_path "$MF_STATE_DIR/smbcredentials" "$HOME/.smbcredentials")"
+            cred_dir="$MF_STATE_DIR/smbcredentials"
             mkdir -p "$cred_dir" 2>/dev/null
         }
 
@@ -33134,7 +33023,7 @@ linux_interactive_ping() {
 # 函数_rsync本地同步工具 - 修复优化版
 # 初始化目录结构和全局变量
 local_init_globals() {
-    LOCAL_SYNC_CONFIG="$(mf_state_path "$MF_STATE_DIR/local_rsync_tasks" "$HOME/.local_rsync_tasks")"
+    LOCAL_SYNC_CONFIG="$MF_STATE_DIR/local_rsync_tasks"
 
     mkdir -p "$(dirname "$LOCAL_SYNC_CONFIG")" 2>/dev/null || {
         echo -e "${gl_hong}错误: 无法创建配置目录${gl_bai}"
@@ -34349,11 +34238,11 @@ local_show_task_details() {
 }
 
 local-rsync-task-list() {
-    mf_task_file_view "本地同步" "/root/.local_rsync_tasks"
+    mf_task_file_view "本地同步" "$MF_STATE_DIR/local_rsync_tasks"
 }
 
 local-rsync-task-edit() {
-    mf_task_file_edit "本地同步" "/root/.local_rsync_tasks"
+    mf_task_file_edit "本地同步" "$MF_STATE_DIR/local_rsync_tasks"
 }
 
 # 本地同步任务管理主菜单 - 优化版 (已添加反向同步选项)
@@ -38887,7 +38776,7 @@ linux_uninstall_mobufan() {
         (crontab -l | grep -v "mobufan.sh") | crontab -
         rm -f /usr/local/bin/m
         rm /root/mobufan.sh
-        rm /root/.mobufan_license
+        rm -f "$MF_STATE_DIR/license"
         echo -e "${gl_lv}脚本已卸载，再见！${gl_bai}"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_bai}按任意键继续 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai} \c"
@@ -58195,7 +58084,7 @@ show_trash_contents_and_stats() {
 }
 
 ## 回收站配置文件
-TRASH_CONFIG_FILE="$(mf_state_path "$MF_STATE_DIR/trash.conf" "$HOME/.trash_config")"
+TRASH_CONFIG_FILE="$MF_STATE_DIR/trash.conf"
 
 # 保存回收站配置到文件
 save_trash_config() {
