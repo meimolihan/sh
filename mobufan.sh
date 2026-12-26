@@ -55296,7 +55296,12 @@ show_compose_root() {
     local conf="$HOME/.mobufan/paths.conf"
     local compose_root
 
-    compose_root=$(grep -E '^[[:space:]]*COMPOSE_ROOT=' "$conf" | head -n 1 | cut -d= -f2- | tr -d '"'"'"' \t\r')
+    if [[ ! -f "$conf" ]]; then
+        echo -e "${gl_lan}Compose${gl_bai}目录：${gl_hong}配置文件不存在：$conf${gl_bai}"
+        return 1
+    fi
+
+    compose_root=$(grep -E '^[[:space:]]*COMPOSE_ROOT=' "$conf" 2>/dev/null | head -n 1 | cut -d= -f2- | tr -d '"'"'"' \t\r')
 
     if [[ -z "$compose_root" ]]; then
         echo -e "${gl_lan}Compose${gl_bai}目录：${gl_hong}未读取到 COMPOSE_ROOT${gl_bai}"
