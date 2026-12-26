@@ -1,5 +1,12 @@
 #!/bin/bash
-sh_v="2.0.3"
+sh_v="2.0.4"
+
+# ===== 统一退出码常量（E01）=====
+readonly MF_EXIT_OK=0
+readonly MF_EXIT_FAIL=1
+readonly MF_EXIT_USAGE=2
+readonly MF_EXIT_PERM=3
+readonly MF_EXIT_INTERRUPT=130
 
 list_color_init() {
     export gl_hui=$'\033[38;5;59m'
@@ -16,6 +23,50 @@ list_color_init() {
     export gl_qing=$'\033[38;5;51m'
     export gl_ok=$'\033[38;5;46m'
     export gl_reset=$'\033[0m'
+}
+
+# ===== 凭据与主机密钥安全层（P04）=====
+MF_MOBUFAN_KNOWN_HOSTS="$HOME/.ssh/mobufan_known_hosts"
+
+mf_ssh_known_hosts_init() {
+    local dir="$HOME/.ssh" file="$MF_MOBUFAN_KNOWN_HOSTS"
+    [[ -d "$dir" ]] || mkdir -p "$dir" || return 1
+    chmod 700 "$dir" 2>/dev/null
+    [[ -f "$file" ]] || (umask 077; : >"$file") || return 1
+    chmod 600 "$file" 2>/dev/null
+    printf '%s' "$file"
+}
+
+# OpenSSH >= 7.6 支持 accept-new；旧版退回 ask（需预置 known_hosts）
+mf_ssh_hostkey_policy() {
+    command -v ssh &>/dev/null || { printf '%s' 'ask'; return 0; }
+    local ver
+    ver=$(ssh -V 2>&1 | sed -E 's/^OpenSSH_([0-9]+)\.([0-9]+).*/\1.\2/')
+    if [[ "$ver" =~ ^[0-9]+\.[0-9]+$ ]] && \
+        awk -v v="$ver" 'BEGIN{split(v,a,"."); exit !(a[1]>7 || (a[1]==7 && a[2]>=6))}'; then
+        printf '%s' 'accept-new'
+    else
+        printf '%s' 'ask'
+    fi
+}
+
+# 统一执行 rsync，密码仅经环境变量传给 sshpass -e，不进入 argv
+mf_rsync_run_with_secret() {
+    local auth="$1" secret="$2"
+    shift 2
+    [[ "$auth" == "password" || "$auth" == "key" ]] || { log_error "不支持的认证方式: $auth"; return 2; }
+    [[ -n "$secret" ]] || { log_error "凭据为空"; return 2; }
+    (( $# > 0 )) || { log_error "缺少待执行命令"; return 2; }
+    if [[ "$auth" == "password" ]]; then
+        command -v sshpass &>/dev/null || { log_error "未安装 sshpass"; return 127; }
+        SSHPASS="$secret" sshpass -e "$@"
+    else
+        [[ -f "$secret" ]] || { log_error "密钥文件不存在: $secret"; return 2; }
+        if [[ "$(stat -c %a "$secret" 2>/dev/null)" != "600" ]]; then
+            chmod 600 "$secret" 2>/dev/null || { log_error "无法收紧密钥权限: $secret"; return 1; }
+        fi
+        "$@"
+    fi
 }
 
 log_info() { echo -e "${gl_lan}[信息]${gl_bai} $*"; }
@@ -59,24 +110,30 @@ smb_load_cred() {
         read -r -e -p "请输入 SMB 服务器 ${server} 的用户名: " SMB_USER
         read -r -s -e -p "请输入 SMB 密码（输入不回显）: " SMB_PASS
         echo ""
-        printf 'username=%s\npassword=%s\n' "$SMB_USER" "$SMB_PASS" >"$cred_file"
-        chmod 600 "$cred_file"
+        (umask 077; printf 'username=%s\npassword=%s\n' "$SMB_USER" "$SMB_PASS" >"$cred_file") && chmod 600 "$cred_file"
         log_ok "凭据已保存到 ${cred_file}"
     fi
 }
 
 smb_cifs_cred_file() {
     smb_load_cred "$1"
-    SMB_CRED_FILE=$(mktemp /tmp/cifs_cred.XXXXXX)
-    printf 'username=%s\npassword=%s\n' "$SMB_USER" "$SMB_PASS" >"$SMB_CRED_FILE"
+    [[ -n "$SMB_USER" && -n "$SMB_PASS" ]] || { log_error "SMB 凭据不完整"; return 2; }
+    local old_umask
+    old_umask=$(umask)
+    umask 077
+    SMB_CRED_FILE=$(mktemp /tmp/cifs_cred.XXXXXX) || { umask "$old_umask"; return 1; }
+    printf 'username=%s\npassword=%s\n' "$SMB_USER" "$SMB_PASS" >"$SMB_CRED_FILE" || { umask "$old_umask"; return 1; }
     chmod 600 "$SMB_CRED_FILE"
-    # 明文凭据：中断时清理并立即退出，不要吞掉 Ctrl+C
+    umask "$old_umask"
+    # 明文凭据：任何退出路径都清理；不吞掉 Ctrl+C
     trap 'rm -f "$SMB_CRED_FILE"; exit 130' INT
     trap 'rm -f "$SMB_CRED_FILE"; exit 143' TERM
+    trap 'rm -f "$SMB_CRED_FILE"' EXIT
 }
 
 # 退出动画函数
 exit_animation() {
+    mf_is_interactive || return 0
     sleep_fractional 0.8
     local frames=("⠋" "⠙" "⠹" "⠸" "⠼" "⠴" "⠦" "⠧" "⠇" "⠏")
     local dots=(
@@ -106,6 +163,7 @@ exit_animation() {
 
 # 按任意键继续...
 break_end() {
+    mf_is_interactive || return 0
     echo -e "${gl_lv}操作完成${gl_bai}"
     echo -e "${gl_bai}按任意键继续 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}\c"
     read -r -n 1 -s -r -p ""
@@ -166,6 +224,7 @@ exit_script() {
 
 # 返回上一级
 cancel_empty() {
+    mf_is_interactive || return 0
     local menu_name="${1:-上一级选单}"
     local frames=("⠋" "⠙" "⠹" "⠸" "⠼" "⠴" "⠦" "⠧" "⠇" "⠏")
     local dots=(
@@ -195,6 +254,7 @@ cancel_empty() {
 
 
 cancel_return() {
+    mf_is_interactive || return 0
     local menu_name="${1:-上一级选单}"
     local frames=("⠋" "⠙" "⠹" "⠸" "⠼" "⠴" "⠦" "⠧" "⠇" "⠏")
     local dots=(
@@ -9630,15 +9690,15 @@ safe_read() {
         number)
             [[ $raw =~ ^[0-9]+$ ]] || {
                 echo "错误：请输入有效的数字"
-                return
+                return 2                                    # 2 = 校验失败，非零
             }
             [[ -n $min && $raw -lt $min ]] && {
                 echo "错误：数字不能小于 $min"
-                return
+                return 2
             }
             [[ -n $max && $raw -gt $max ]] && {
                 echo "错误：数字不能大于 $max"
-                return
+                return 2
             }
             ;;
         file)
@@ -9646,7 +9706,7 @@ safe_read() {
             expanded="${raw/#\~/$HOME}"
             [[ -f $expanded ]] || {
                 echo "错误：文件 '$raw' 不存在"
-                return
+                return 2
             }
             ;;
         dir)
@@ -9654,13 +9714,13 @@ safe_read() {
             expanded="${raw/#\~/$HOME}"
             [[ -d $expanded ]] || {
                 echo "错误：目录 '$raw' 不存在"
-                return
+                return 2
             }
             ;;
         any) ;;
         *)
             echo "错误：未知的验证类型: $validation"
-            return 1
+            return 2
             ;;
         esac
         printf -v "$var_name" "%s" "$raw" # 原样赋值
@@ -16265,7 +16325,64 @@ root_use() {
     return 0
 }
 
-linux_dd_xitong() {
+# ===== 高危操作确认框架（P03）=====
+mf_confirm_danger() {
+    local label="$1" target="$2" token="${3:-}"
+    [[ -n "$label" && -n "$target" ]] || { log_error "危险确认参数不完整"; return 2; }
+    if ! command -v hostname &>/dev/null; then
+        log_error "缺少 hostname 命令，无法校验目标主机，已取消"
+        return 1
+    fi
+    local current_host
+    current_host=$(hostname -f 2>/dev/null || hostname)
+    [[ -n "$current_host" ]] || { log_error "无法获取主机名，已取消"; return 1; }
+
+    if ! mf_is_interactive; then
+        local ack="${token:-${MF_DANGER_ACK:-}}"
+        if [[ -z "$ack" || "$ack" != "$current_host" ]]; then
+            log_error "非交互环境拒绝高危操作: ${label}"
+            log_error "必须显式授权: m dd --yes ${current_host} 或 MF_DANGER_ACK=${current_host}"
+            return 3
+        fi
+        log_warn "已通过显式授权执行高危操作: ${label} -> ${target}"
+        return 0
+    fi
+
+    [[ -n "$token" ]] && { log_error "交互模式不允许 --yes 跳过确认"; return 2; }
+    echo -e "${gl_hong}⚠ 高危操作确认${gl_bai}"
+    echo -e "${gl_bai}操作: ${gl_huang}${label}${gl_bai}"
+    echo -e "${gl_bai}目标: ${gl_huang}${target}${gl_bai}"
+    echo -e "${gl_bai}本机: ${gl_huang}${current_host}${gl_bai}"
+    echo -e "${gl_hong}此操作不可逆，可能导致数据永久丢失与主机失联！${gl_bai}"
+    local input
+    read -r -e -p "$(echo -e "${gl_bai}请输入当前主机名 ${gl_huang}${current_host}${gl_bai} 确认，输入 ${gl_huang}q${gl_bai} 或回车取消: ")" input || return 130
+    if [[ -z "$input" || "$input" == "q" || "$input" == "Q" ]]; then
+        log_warn "已取消: ${label}"
+        return 130
+    fi
+    if [[ "$input" != "$current_host" ]]; then
+        log_error "输入与当前主机名不匹配，已取消: ${label}"
+        return 3
+    fi
+    log_warn "确认通过，即将执行: ${label}"
+    return 0
+}
+
+mf_dd_guard() {
+    local token="${1:-}"
+    if [[ "$EUID" -ne 0 ]]; then
+        log_error "重装系统需要 root 权限"
+        return 3
+    fi
+    local os_info="未知系统"
+    if [[ -r /etc/os-release ]]; then
+        # shellcheck disable=SC1091
+        os_info=$(. /etc/os-release; printf '%s %s' "${PRETTY_NAME:-}" "${VERSION_ID:-}")
+    fi
+    mf_confirm_danger "一键重装操作系统（不可逆）" "${os_info} @ $(hostname -f 2>/dev/null || hostname)" "$token"
+}
+
+linux_dd_xitong_legacy() {
     dd_xitong_MollyLau() {
         wget -q --timeout=15 -O InstallNET.sh "${gh_proxy}raw.githubusercontent.com/leitbogioro/Tools/master/Linux_reinstall/InstallNET.sh" && chmod a+x InstallNET.sh && bash -n InstallNET.sh || return 1
 
@@ -16532,6 +16649,17 @@ linux_dd_xitong() {
         *) handle_invalid_input ;;
         esac
     done
+}
+
+# 重装系统统一入口：确认通过后才进入原交互菜单
+linux_dd_xitong() {
+    local token=""
+    if [[ "${1:-}" == "--yes" ]]; then
+        token="${2:-}"
+        shift 2
+    fi
+    mf_dd_guard "$token" || return $?
+    linux_dd_xitong_legacy "$@"
 }
 
 elrepo_install() {
@@ -17953,7 +18081,7 @@ use_connection() {
 
     echo -e "正在连接到 $name ($ip) ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
     if [[ "$password_or_key" == "$MF_SSH_KEY_DIR"* && -f "$password_or_key" ]]; then
-        if ! ssh -o StrictHostKeyChecking=no -i "$password_or_key" -p "$port" "$user@$ip"; then
+        if ! ssh -o "StrictHostKeyChecking=$(mf_ssh_hostkey_policy)" -o "UserKnownHostsFile=$(mf_ssh_known_hosts_init)" -i "$password_or_key" -p "$port" "$user@$ip"; then
             echo "连接失败！请检查以下内容："
             echo -e "${gl_bufan}1. ${gl_bai}密钥文件路径是否正确：$password_or_key"
             echo -e "${gl_bufan}2. ${gl_bai}密钥文件权限是否正确（应为 600）。"
@@ -17971,7 +18099,7 @@ use_connection() {
             break_end
             return
         fi
-        if ! sshpass -p "$password_or_key" ssh -o StrictHostKeyChecking=no -p "$port" "$user@$ip"; then
+        if ! SSHPASS="$password_or_key" sshpass -e ssh -o "StrictHostKeyChecking=$(mf_ssh_hostkey_policy)" -o "UserKnownHostsFile=$(mf_ssh_known_hosts_init)" -p "$port" "$user@$ip"; then
             echo -e "${gl_bufan}连接失败！请检查以下内容：${gl_bai}"
             echo -e "${gl_bufan}1. ${gl_bai}用户名和密码是否正确。"
             echo -e "${gl_bufan}2. ${gl_bai}目标服务器是否允许密码登录。"
@@ -19427,7 +19555,11 @@ mf_rsync_resolve_task() {
 # 构造安全的 rsync -e 字符串（含空格的密钥路径不会被错误拆分）
 mf_rsync_build_rsh() {
     local port="$1" auth="$2" key="$3"
-    local -a parts=(ssh -p "$port" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null)
+    command -v ssh &>/dev/null || { log_error "未安装 ssh"; return 127; }
+    local known_hosts policy
+    known_hosts=$(mf_ssh_known_hosts_init) || return 1
+    policy=$(mf_ssh_hostkey_policy)
+    local -a parts=(ssh -p "$port" -o "StrictHostKeyChecking=$policy" -o "UserKnownHostsFile=$known_hosts" -o ConnectTimeout=10)
     [[ "$auth" == "key" ]] && parts+=(-i "$key")
     printf -v MF_RSYNC_RSH '%q ' "${parts[@]}"
     MF_RSYNC_RSH="${MF_RSYNC_RSH% }"
@@ -19772,7 +19904,7 @@ remote_run_task() {
             exit_animation
             return
         fi
-        sshpass -p "$password_or_key" rsync $options -e "$MF_RSYNC_RSH" "$source" "$destination"
+        mf_rsync_run_with_secret "$auth_method" "$password_or_key" rsync $options -e "$MF_RSYNC_RSH" "$source" "$destination"
     else
         if [[ ! -f "$password_or_key" ]]; then
             echo -e "${gl_hong}错误：密钥文件不存在：${gl_huang}$password_or_key${gl_bai}"
@@ -20239,17 +20371,17 @@ remote_show_task_details() {
         local -a mf_ssh_test=()
         if [[ "$auth_method" == "password" ]]; then
             if command -v sshpass &>/dev/null; then
-                mf_ssh_test=(sshpass -p "$password_or_key" ssh -p "$port" -o StrictHostKeyChecking=no -o ConnectTimeout=5 "$remote" "echo connected")
+                mf_ssh_test=(sshpass -e ssh -p "$port" -o "StrictHostKeyChecking=$(mf_ssh_hostkey_policy)" -o "UserKnownHostsFile=$(mf_ssh_known_hosts_init)" -o ConnectTimeout=5 "$remote" "echo connected")
             else
                 echo -e "  ${gl_hong}  - sshpass 未安装，无法测试密码连接${gl_bai}"
             fi
         else
-            mf_ssh_test=(ssh -i "$password_or_key" -p "$port" -o StrictHostKeyChecking=no -o ConnectTimeout=5 "$remote" "echo connected")
+            mf_ssh_test=(ssh -i "$password_or_key" -p "$port" -o "StrictHostKeyChecking=$(mf_ssh_hostkey_policy)" -o "UserKnownHostsFile=$(mf_ssh_known_hosts_init)" -o ConnectTimeout=5 "$remote" "echo connected")
         fi
 
         if ((${#mf_ssh_test[@]} > 0)); then
             local ssh_output
-            ssh_output=$("${mf_ssh_test[@]}" 2>&1)
+            ssh_output=$(SSHPASS="$password_or_key" "${mf_ssh_test[@]}" 2>&1)
             if echo "$ssh_output" | grep -q "connected"; then
                 echo -e "  ${gl_bai}  - SSH 连接: ${gl_lv}成功${gl_bai}"
             else
@@ -20262,14 +20394,14 @@ remote_show_task_details() {
         echo -e "  ${gl_bai}执行同步命令:${gl_bai}"
         if [[ "$auth_method" == "password" ]]; then
             if command -v sshpass &>/dev/null; then
-                echo -e "  ${gl_bai}  - 推送到远端: ${gl_zi}sshpass -p '******' rsync $options -e \"ssh -p $port -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null\" \"$local_path\" \"$remote:$remote_path\"${gl_bai}"
-                echo -e "  ${gl_bai}  - 从远端拉取: ${gl_zi}sshpass -p '******' rsync $options -e \"ssh -p $port -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null\" \"$remote:$remote_path\" \"$local_path\"${gl_bai}"
+                echo -e "  ${gl_bai}  - 推送到远端: ${gl_zi}sshpass -e rsync $options -e \"ssh -p $port -o StrictHostKeyChecking=accept-new\" \"$local_path\" \"$remote:$remote_path\"${gl_bai}"
+                echo -e "  ${gl_bai}  - 从远端拉取: ${gl_zi}sshpass -e rsync $options -e \"ssh -p $port -o StrictHostKeyChecking=accept-new\" \"$remote:$remote_path\" \"$local_path\"${gl_bai}"
             else
                 echo -e "  ${gl_hong}  - sshpass 未安装，请先安装${gl_bai}"
             fi
         else
-            echo -e "  ${gl_bai}  - 推送到远端: ${gl_zi}rsync $options -e \"ssh -i '$password_or_key' -p $port -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null\" \"$local_path\" \"$remote:$remote_path\"${gl_bai}"
-            echo -e "  ${gl_bai}  - 从远端拉取: ${gl_zi}rsync $options -e \"ssh -i '$password_or_key' -p $port -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null\" \"$remote:$remote_path\" \"$local_path\"${gl_bai}"
+            echo -e "  ${gl_bai}  - 推送到远端: ${gl_zi}rsync $options -e \"ssh -i '$password_or_key' -p $port -o StrictHostKeyChecking=accept-new\" \"$local_path\" \"$remote:$remote_path\"${gl_bai}"
+            echo -e "  ${gl_bai}  - 从远端拉取: ${gl_zi}rsync $options -e \"ssh -i '$password_or_key' -p $port -o StrictHostKeyChecking=accept-new\" \"$remote:$remote_path\" \"$local_path\"${gl_bai}"
         fi
     fi
 
@@ -20368,7 +20500,7 @@ remote_run_all_tasks_push() {
         local sync_result=0
 
         if [[ "$auth_method" == "password" ]]; then
-            sshpass -p "$password_or_key" rsync $options -e "$MF_RSYNC_RSH" "$local_path" "$remote:$remote_path" >"$output_file" 2>&1
+            mf_rsync_run_with_secret "$auth_method" "$password_or_key" rsync $options -e "$MF_RSYNC_RSH" "$local_path" "$remote:$remote_path" >"$output_file" 2>&1
             sync_result=$?
         else
             if [[ "$(stat -c %a "$password_or_key")" != "600" ]]; then
@@ -62855,6 +62987,7 @@ mobufan_sh() {
         echo -e "${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————${gl_bai}"
         read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" choice
+        mf_is_interactive || { log_error "非交互环境无法使用菜单，建议使用 m <子命令>"; return 2; }
 
         case $choice in
         1)  linux_info ;;                   # 系统信息
@@ -62969,8 +63102,75 @@ linux_m_info() {
     break_end
 }
 
+# ===== 非交互守卫（P02）=====
+mf_is_interactive() {
+    [[ -t 0 && -t 1 ]]
+}
+
+mf_cli_guard() {
+    if mf_is_interactive; then
+        return 0
+    fi
+    if [[ $# -eq 0 ]]; then
+        echo -e "${gl_hong}[错误]${gl_bai} 非交互环境（cron / 管道 / 远程执行）不支持打开交互菜单" >&2
+        echo -e "${gl_bufan}用法: ${gl_lv}m <子命令>${gl_bai}  查看帮助: ${gl_lv}m --help${gl_bai}" >&2
+        return 2
+    fi
+    return 0
+}
+
+# ===== 版本与简明帮助（E01）=====
+mf_version() {
+    printf 'mobufan.sh v%s\n' "${sh_v:-unknown}"
+}
+
+mf_usage() {
+    cat <<EOF
+mobufan.sh v${sh_v:-unknown} — 服务器运维菜单与命令行工具
+
+用法:
+  m                       启动交互菜单（仅终端）
+  m --help | -h           显示本简明帮助（完整命令表用 m h）
+  m --version | -v        显示版本号
+  m <子命令> [参数...]    执行指定命令，适合 cron / 远程调用
+
+常用子命令:
+  m h                     完整命令参考
+  m info                  系统信息
+  m cron                  定时任务总览
+  m rsync                 远程同步管理
+  m ssh                   远程连接管理
+  m docker                容器管理
+  m fnos                  FnOS Compose 管理
+  m update                系统更新
+  m clean                 系统清理
+  m dd [--yes <主机名>]    重装系统（高危，需二次确认）
+
+退出码:
+  ${MF_EXIT_OK} 成功  ${MF_EXIT_FAIL} 失败  ${MF_EXIT_USAGE} 用法/非交互无参  ${MF_EXIT_PERM} 权限/授权拒绝  ${MF_EXIT_INTERRUPT} 用户取消
+
+非交互说明:
+  无参数且非 TTY 时直接返回 ${MF_EXIT_USAGE}，不进入交互菜单；
+  高危操作须显式 --yes <当前主机名> 或 MF_DANGER_ACK=<当前主机名>。
+EOF
+}
+
 main() {
     list_color_init
+    mf_cli_guard "$@" || exit $?
+    case "${1:-}" in
+    -v | --version)
+        mf_version
+        exit "$MF_EXIT_OK"
+        ;;
+    -h | --help)
+        mf_usage
+        exit "$MF_EXIT_OK"
+        ;;
+    esac
+    if ! mf_is_interactive; then
+        clear() { :; }   # 非 TTY 下 507 处 clear 全部变 no-op，避免污染日志
+    fi
     deploy_self "$0"
     CheckUserAgreement
     if [ "$#" -eq 0 ]; then
@@ -63076,7 +63276,7 @@ else
         linux_clean
         ;;
     dd | 重装)
-        linux_dd_xitong
+        linux_dd_xitong "${@:2}"
         ;;
     bbr3 | bbrv3)
         linux_install_bbr3
