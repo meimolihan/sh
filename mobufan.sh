@@ -3217,10 +3217,33 @@ MF_GH_PROXY_CONF="$MF_STATE_DIR/gh_proxy.conf"
 MF_GH_PROXY_LIST="$MF_STATE_DIR/gh_proxy_candidates.conf"
 MF_GH_PROXY_TTL=1800
 MF_GH_PROXY_CANDIDATES=(
-    "https://gh.kejilion.pro/https://"
-    "https://ghfast.top/https://"
     "https://gh-proxy.com/https://"
+    "https://ghfast.top/https://"
+    "https://gh.kejilion.pro/https://"
 )
+# 首次运行自动生成默认候选清单（用户可自由增删，脚本自更新不覆盖）
+mf_gh_candidates_init() {
+    [[ -e "$MF_GH_PROXY_LIST" ]] && return 0
+    mf_state_init || return 1
+    local tmp
+    tmp=$(mktemp "$MF_STATE_DIR/.gh_candidates.XXXXXX" 2>/dev/null) || return 1
+    cat > "$tmp" <<'EOF'
+# GitHub 加速候选清单：一行一个，必须以 https:// 结尾，# 后为注释
+# 2A 启动选优与 2B 下载故障转移共用；脚本自更新不会覆盖本文件
+https://gh-proxy.com/https://
+https://ghfast.top/https://
+https://gh.kejilion.pro/https://
+https://gh-proxy.net/https://
+EOF
+    chmod 600 "$tmp" 2>/dev/null
+    mv -f "$tmp" "$MF_GH_PROXY_LIST" 2>/dev/null || { rm -f "$tmp"; return 1; }
+    return 0
+}
+case "${1:-}" in
+-v | --version | -h | --help) ;;   # 只读命令不创建候选清单
+*) mf_gh_candidates_init ;;
+esac
+
 # 追加状态目录中的自定义候选（一行一个，# 后为注释，自动去重）；全失败时末尾兜底直连
 if [[ -r "$MF_GH_PROXY_LIST" ]]; then
     while IFS= read -r _mf_gh_cand || [[ -n "$_mf_gh_cand" ]]; do
