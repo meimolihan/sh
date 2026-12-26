@@ -1,5 +1,5 @@
 #!/bin/bash
-sh_v="2.1.1"
+sh_v="2.1.2"
 
 # ===== 统一退出码常量（E01）=====
 readonly MF_EXIT_OK=0
@@ -16530,7 +16530,7 @@ fetch_remote_ssh_keys() {
     echo -e "${gl_bai}待导入公钥指纹:${gl_bai}"
     ssh-keygen -lf "${temp_file}" 2>/dev/null || log_warn "无法解析指纹，请确认文件来源可信"
     if [[ -t 0 ]]; then
-        read -r -p "确认导入以上公钥？(y/N): " mf_confirm
+        read -r -e -p "$(echo -e "${gl_bai}确认导入以上公钥？ (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" mf_confirm
         [[ "$mf_confirm" =~ ^[Yy]$ ]] || { rm -f "${temp_file}"; log_warn "已取消导入"; return 1; }
     else
         log_error "非交互环境禁止从 URL 导入公钥，请改用 m sshkey <公钥内容>"
@@ -19447,7 +19447,7 @@ format_disk() {
                             log_error "无法卸载 $mountpoint，可能有进程正在使用"
                             echo -e "  ${gl_bai}尝试查找占用进程 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
                             lsof "$mountpoint" 2>/dev/null | head -10
-                            read -r -e -p "$(echo -e "${gl_hong}是否终止占用进程？(y/N): ")" KILL_PROC
+                            read -r -e -p "$(echo -e "${gl_bai}是否终止占用进程？ (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" KILL_PROC
                             if [ "$KILL_PROC" = "y" ] || [ "$KILL_PROC" = "Y" ]; then
                                 fuser -km "$mountpoint" 2>/dev/null
                                 sleep_fractional 2
@@ -33300,7 +33300,7 @@ local_add_task() {
         fi
         if [[ ! -d "$source_path" ]]; then
             echo -e "${gl_huang}警告: 源目录不存在，请确认路径是否正确${gl_bai}"
-            read -r -e -p "是否继续创建任务? (y/n): " confirm
+            read -r -e -p "$(echo -e "${gl_bai}是否继续创建任务? (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" confirm
             if [[ "$confirm" != "y" && "$confirm" != "Y" ]]; then
                 continue
             fi
@@ -39472,7 +39472,7 @@ mf_gh_proxy_menu() {
                 MF_GH_PROXY_CANDIDATES+=("$url")
                 mf_gh_candidates_save "${MF_GH_PROXY_CANDIDATES[@]}" && log_ok "已添加并通过探测: $url" || log_error "写入候选清单失败"
             else
-                log_warn "探测未通过，是否仍强制添加？(y/N)"
+                log_warn "探测未通过，是否仍强制添加？(${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai})"
                 read -r -e -p "$(echo -e "${gl_bai}请输入: ")" act || return 130
                 if [[ "$act" == "y" || "$act" == "Y" ]]; then
                     MF_GH_PROXY_CANDIDATES+=("$url")
@@ -39496,6 +39496,7 @@ mf_gh_proxy_menu() {
             for (( i = 0; i < ${#MF_GH_PROXY_CANDIDATES[@]}; i++ )); do
                 echo -e "  ${gl_lv}$((i + 1)).${gl_bai} ${MF_GH_PROXY_CANDIDATES[i]}"
             done
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             read -r -e -p "$(echo -e "${gl_bai}请输入编号: ")" idx || return 130
             [[ -z "$idx" || "$idx" == "0" ]] && { log_warn "已取消"; continue; }
             if [[ "$idx" =~ ^[0-9]+$ ]] && (( idx >= 1 && idx <= ${#MF_GH_PROXY_CANDIDATES[@]} )); then
@@ -39522,6 +39523,7 @@ mf_gh_proxy_menu() {
             for (( i = 0; i < ${#MF_GH_PROXY_CANDIDATES[@]}; i++ )); do
                 echo -e "  ${gl_lv}$((i + 1)).${gl_bai} ${MF_GH_PROXY_CANDIDATES[i]}"
             done
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             read -r -e -p "$(echo -e "${gl_bai}请输入编号: ")" idx || return 130
             [[ -z "$idx" || "$idx" == "0" ]] && { log_warn "已取消"; continue; }
             if [[ ! "$idx" =~ ^[0-9]+$ ]] || (( idx < 1 || idx > ${#MF_GH_PROXY_CANDIDATES[@]} )); then
@@ -39530,7 +39532,9 @@ mf_gh_proxy_menu() {
                 break_end
                 continue
             fi
-            echo -e "${gl_bai}1. 上移    2. 下移    3. 置顶    0. 取消${gl_bai}"
+            echo -e ""
+            echo -e "${gl_bufan}1. ${gl_bai}上移    ${gl_bufan}2. ${gl_bai}下移    ${gl_bufan}3. ${gl_bai}置顶    ${gl_huang}0. ${gl_bai}取消"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             read -r -e -p "$(echo -e "${gl_bai}请输入操作: ")" act || return 130
             pos=$((idx - 1))
             case "$act" in
@@ -39585,7 +39589,7 @@ mf_gh_proxy_menu() {
             echo -e ""
             echo -e "${gl_huang}>>> 逐个探测候选${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            echo -e "${gl_bai}逐个探测候选（每个最多 5 秒）...${gl_bai}"
+            echo -e "${gl_bai}逐个探测候选（每个最多 5 秒）${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
             for i in "${MF_GH_PROXY_CANDIDATES[@]}"; do
                 if mf_gh_probe "$i"; then
                     echo -e "  ${gl_lv}[可用]${gl_bai} $i"
@@ -39600,7 +39604,7 @@ mf_gh_proxy_menu() {
             echo -e ""
             echo -e "${gl_huang}>>> 恢复默认${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            read -r -e -p "$(echo -e "${gl_bai}恢复默认将覆盖自定义清单，确认？(y/N): ")" act || return 130
+            read -r -e -p "$(echo -e "${gl_bai}恢复默认将覆盖自定义清单，确认？(${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" act || return 130
             if [[ "$act" == "y" || "$act" == "Y" ]]; then
                 MF_GH_PROXY_CANDIDATES=(
                     "https://gh-proxy.com/https://"
@@ -56301,7 +56305,7 @@ nginx_ops_apply() {
     if ! nginx_ops_test "$mode"; then
         # 校验失败也要回滚：调用方很可能已经把坏配置写入磁盘
         if [[ -n "$pre_backup" ]]; then
-            log_error "Nginx 配置校验失败，正在回滚到修改前配置..."
+            log_error "Nginx 配置校验失败，正在回滚到修改前配置 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
             nginx_ops_rollback "$rollback_point" "silent" || log_warn "回滚失败，请手工恢复：$rollback_point"
         else
             log_error "Nginx 配置校验失败，已中止生效（当前配置未改动）"
@@ -56327,7 +56331,7 @@ nginx_ops_apply() {
     esac
 
     if [[ "$ok" -eq 0 ]]; then
-        log_error "${mode} nginx ${action} 失败，正在回滚到${rollback_desc}..."
+        log_error "${mode} nginx ${action} 失败，正在回滚到${rollback_desc} ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
         nginx_ops_rollback "$rollback_point" "silent" || log_warn "回滚失败，请手工恢复：$rollback_point"
         return 1
     fi
