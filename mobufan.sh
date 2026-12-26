@@ -47616,7 +47616,8 @@ check_mirror() {
 }
 
 show_compose_latest() {
-    local api_url="${gh_proxy}api.github.com/repos/docker/compose/releases/latest"
+    # api.github.com 是 API 域名，不能套 ghproxy 内容镜像，必须直连
+    local api_url="https://api.github.com/repos/docker/compose/releases/latest"
     local latest_tag download_url
 
     latest_tag=$(curl -fsSL --connect-timeout 8 --max-time 20 \
@@ -47638,8 +47639,12 @@ show_compose_latest() {
 
 # 安装docker-compose
 install_docker_compose() {
-    # local DEFAULT_URL="https://sh.meimolihan.eu.org/compose/download/v5.1.0/docker-compose-linux-x86_64"
-    local DOWNLOAD_URL=$(show_compose_latest)
+    # 默认下载地址：优先 GitHub API 取最新 tag；API 不可用时回退 GitHub latest 重定向
+    local DEFAULT_URL
+    DEFAULT_URL=$(show_compose_latest)
+    if [[ -z "$DEFAULT_URL" ]]; then
+        DEFAULT_URL="https://github.com/docker/compose/releases/latest/download/docker-compose-linux-x86_64"
+    fi
 
     clear
     echo -e "${gl_zi}>>> Docker Compose 安装${gl_bai}"
@@ -47714,13 +47719,13 @@ install_docker_compose() {
     [[ "$custom_url" == "00" || "$custom_url" == "000" || "$custom_url" == "0000" ]] && exit_script
 
     if [ -z "$custom_url" ]; then
-        local DOWNLOAD_URL="$DEFAULT_URL"
+        DOWNLOAD_URL="$DEFAULT_URL"
         log_info "使用默认下载地址"
     elif [ "$custom_url" = "0" ]; then
         cancel_return
         return
     else
-        local DOWNLOAD_URL="$custom_url"
+        DOWNLOAD_URL="$custom_url"
         log_info "使用自定义下载地址"
     fi
 
