@@ -1,5 +1,5 @@
 #!/bin/bash
-sh_v="2.0.4"
+sh_v="2.0.6"
 
 # ===== 统一退出码常量（E01）=====
 readonly MF_EXIT_OK=0
@@ -7,6 +7,258 @@ readonly MF_EXIT_FAIL=1
 readonly MF_EXIT_USAGE=2
 readonly MF_EXIT_PERM=3
 readonly MF_EXIT_INTERRUPT=130
+
+# ===== Compose 项目根目录默认常量（方案 1）=====
+MF_COMPOSE_ROOT_DEFAULT="/vol1/1000/compose"
+
+# ===== 统一状态配置层（方案 A）=====
+# 所有自有状态文件集中在 $HOME/.mobufan/，旧路径以软链桥接保持兼容
+MF_STATE_DIR="${MF_STATE_DIR:-$HOME/.mobufan}"
+
+mf_state_dir() {
+    printf '%s' "$MF_STATE_DIR"
+}
+
+mf_state_init() {
+    local dir="$MF_STATE_DIR"
+    [[ -d "$dir" ]] || mkdir -p "$dir" 2>/dev/null || { printf '%s\n' "无法创建状态目录: $dir" >&2; return 1; }
+    chmod 700 "$dir" 2>/dev/null
+    return 0
+}
+
+# 新路径优先；MF_STATE_LEGACY=1 时临时切回旧路径
+mf_state_path() {
+    if [[ "${MF_STATE_LEGACY:-0}" == "1" ]]; then
+        printf '%s' "$2"
+    else
+        printf '%s' "$1"
+    fi
+}
+
+# 一次性迁移旧状态文件到统一目录，并在旧路径留软链指向新文件
+# 同时兼容从 ~/.mobufan/state/ 升级到 ~/.mobufan/：上移旧目录内容并重建断链
+mf_state_migrate() {
+    [[ -n "${MF_STATE_NO_MIGRATE:-}" ]] && return 0
+    mf_state_init || return 1
+    local old_state_dir="$HOME/.mobufan/state"
+    local item src dst f link_target base dstf
+
+    # 旧版 state 子目录仍有内容时先上移一层，避免改为 $HOME/.mobufan 后旧软链悬空
+    if [[ "$MF_STATE_DIR" != "$old_state_dir" && -d "$old_state_dir" ]]; then
+        for f in "$old_state_dir"/* "$old_state_dir"/.[!.]*; do
+            [[ -e "$f" || -L "$f" ]] || continue
+            base="${f##*/}"
+            [[ -e "$MF_STATE_DIR/$base" || -L "$MF_STATE_DIR/$base" ]] && continue
+            mv "$f" "$MF_STATE_DIR/" 2>/dev/null || cp -a "$f" "$MF_STATE_DIR/" 2>/dev/null
+        done
+        rmdir "$old_state_dir" 2>/dev/null
+    fi
+
+    local -a pairs=(
+        "$HOME/.mobufan_paths|paths.conf"
+        "$HOME/.ssh_connections|ssh_connections"
+        "$HOME/.remote_rsync_tasks|remote_rsync_tasks"
+        "$HOME/.local_rsync_tasks|local_rsync_tasks"
+        "$HOME/.mobufan_smb_targets|smb_targets"
+        "$HOME/.mobufan_license|license"
+        "$HOME/.trash_config|trash.conf"
+        "$HOME/.ssh/mobufan_known_hosts|known_hosts"
+        "$HOME/.ssh/ssh_manager_keys|ssh_keys"
+        "$HOME/.smbcredentials|smbcredentials"
+    )
+    for item in "${pairs[@]}"; do
+        src="${item%%|*}"
+        dst="$MF_STATE_DIR/${item##*|}"
+        if [[ -L "$src" && ! -e "$src" ]]; then
+            # 只修复指向本脚本状态目录的断链，不碰用户自建软链
+            link_target=$(readlink "$src" 2>/dev/null || true)
+            if [[ "$link_target" == "$old_state_dir/"* || "$link_target" == "$MF_STATE_DIR/"* ]]; then
+                if [[ -e "$dst" ]]; then
+                    ln -sfn "$dst" "$src" 2>/dev/null
+                else
+                    rm -f "$src" 2>/dev/null
+                fi
+            fi
+            continue
+        fi
+        [[ -e "$src" || -L "$src" ]] || continue
+        [[ -L "$src" ]] && continue
+        if [[ ! -e "$dst" ]]; then
+            if mv "$src" "$dst" 2>/dev/null; then
+                if [[ -d "$dst" ]]; then
+                    chmod 700 "$dst" 2>/dev/null
+                else
+                    chmod 600 "$dst" 2>/dev/null
+                fi
+                if ! ln -s "$dst" "$src" 2>/dev/null; then
+                    if [[ -d "$dst" ]]; then
+                        cp -a "$dst" "$src" 2>/dev/null
+                    else
+                        cp -p "$dst" "$src" 2>/dev/null
+                    fi
+                    printf '%s\n' "[提示] 当前环境不支持软链，旧路径 $src 保留为副本（Linux 下为软链双向同步）" >&2
+                fi
+            fi
+        elif [[ ! -e "$src" ]]; then
+            ln -s "$dst" "$src" 2>/dev/null
+        fi
+    done
+    for f in "$HOME"/.mobufan_smb_*; do
+        [[ -f "$f" || -L "$f" ]] || continue
+        [[ "$f" == *.legacy ]] && continue
+        dstf="$MF_STATE_DIR/${f##*/}"
+        if [[ -L "$f" && ! -e "$f" ]]; then
+            link_target=$(readlink "$f" 2>/dev/null || true)
+            if [[ "$link_target" == "$old_state_dir/"* || "$link_target" == "$MF_STATE_DIR/"* ]]; then
+                base="${link_target##*/}"
+                if [[ -e "$MF_STATE_DIR/$base" ]]; then
+                    ln -sfn "$MF_STATE_DIR/$base" "$f" 2>/dev/null
+                elif [[ -e "$dstf" ]]; then
+                    ln -sfn "$dstf" "$f" 2>/dev/null
+                else
+                    rm -f "$f" 2>/dev/null
+                fi
+            fi
+            continue
+        fi
+        [[ -L "$f" ]] && continue
+        if [[ ! -e "$dstf" ]] && mv "$f" "$dstf" 2>/dev/null; then
+            chmod 600 "$dstf" 2>/dev/null
+            ln -s "$dstf" "$f" 2>/dev/null || cp -p "$dstf" "$f" 2>/dev/null
+        fi
+    done
+    return 0
+}
+
+mf_state_list() {
+    mf_state_init || return 1
+    printf '状态目录: %s\n' "$MF_STATE_DIR"
+    ls -la "$MF_STATE_DIR"
+}
+
+mf_state_backup() {
+    local out="${1:-$HOME/.mobufan_state_backup_$(date +%Y%m%d_%H%M%S).tar.gz}"
+    mf_state_init || return 1
+    command -v tar &>/dev/null || { printf '%s\n' "缺少 tar 命令" >&2; return 127; }
+    tar -czf "$out" -C "$(dirname "$MF_STATE_DIR")" "$(basename "$MF_STATE_DIR")" || { printf '%s\n' "状态备份失败" >&2; return 1; }
+    printf '%s\n' "状态已备份到: $out"
+    return 0
+}
+
+mf_state_restore() {
+    local archive="$1" token="${2:-}"
+    [[ -n "$archive" && -f "$archive" ]] || { printf '%s\n' "用法: mf_state_restore <备份包> [确认令牌]" >&2; return 2; }
+    command -v tar &>/dev/null || { printf '%s\n' "缺少 tar 命令" >&2; return 127; }
+    mf_confirm_danger "恢复 mf_state 状态目录（会覆盖现有配置）" "$MF_STATE_DIR" "$token" || return $?
+    tar -xzf "$archive" -C "$(dirname "$MF_STATE_DIR")" || { printf '%s\n' "状态恢复失败" >&2; return 1; }
+    printf '%s\n' "状态已从 $archive 恢复"
+    return 0
+}
+
+# 统一状态层交互菜单（m state）
+mf_state_menu() {
+    if ! mf_is_interactive; then
+        mf_state_list
+        return $?
+    fi
+    while :; do
+        clear
+        echo -e "${gl_zi}>>> 统一状态配置管理 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        echo -e "${gl_bai}状态目录: ${gl_lv}${MF_STATE_DIR}${gl_bai}"
+        echo -e "${gl_bai}当前模式: ${gl_huang}$([[ "${MF_STATE_LEGACY:-0}" == "1" ]] && echo '旧路径兼容' || echo '统一目录')${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        echo -e "${gl_lv}1.${gl_bai} 查看状态目录与文件列表"
+        echo -e "${gl_bufan}2.${gl_bai} 打包备份状态目录"
+        echo -e "${gl_bufan}3.${gl_bai} 从备份包恢复（覆盖现有配置，高危）"
+        echo -e "${gl_bufan}4.${gl_bai} 查看兼容开关说明"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        echo -e "${gl_huang}0.${gl_bai} 返回上一级选单"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+
+        local choice archive out
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择 (${gl_huang}0${gl_bai}-${gl_lv}4${gl_bai}): ")" choice || return 130
+        [[ "$choice" == "00" || "$choice" == "000" || "$choice" == "0000" ]] && exit_script
+        case "$choice" in
+        1)
+            mf_state_list
+            break_end
+            ;;
+        2)
+            read -r -e -p "$(echo -e "${gl_bai}备份包路径 (回车使用默认): ")" out || return 130
+            [[ "$out" == "0" ]] && { cancel_return; continue; }
+            mf_state_backup "${out:-}"
+            break_end
+            ;;
+        3)
+            read -r -e -p "$(echo -e "${gl_bai}请输入备份包路径 (0 取消): ")" archive || return 130
+            [[ -z "$archive" || "$archive" == "0" ]] && { log_warn "已取消"; continue; }
+            mf_state_restore "$archive"
+            break_end
+            ;;
+        4)
+            echo -e "${gl_bai}MF_STATE_DIR=${gl_huang}${MF_STATE_DIR}${gl_bai}"
+            echo -e "${gl_bai}MF_STATE_LEGACY=1     ${gl_hui}临时切回旧路径读取${gl_bai}"
+            echo -e "${gl_bai}MF_STATE_NO_MIGRATE=1 ${gl_hui}跳过自动迁移${gl_bai}"
+            echo -e "${gl_bai}命令行: ${gl_lv}m state list|path|backup|restore <包>|menu${gl_bai}"
+            break_end
+            ;;
+        0) cancel_return; return 0 ;;
+        *) log_warn "无效选择"; continue ;;
+        esac
+    done
+}
+
+# 统一状态层参数模式：m state [list|path|backup|restore|menu]
+mf_state_cli() {
+    local sub="${1:-}"
+    case "$sub" in
+    "" | list | 查看)
+        mf_state_list
+        return $?
+        ;;
+    path | 目录)
+        printf '%s\n' "$MF_STATE_DIR"
+        return 0
+        ;;
+    backup | 备份)
+        mf_state_backup "${2:-}"
+        return $?
+        ;;
+    restore | 恢复)
+        mf_state_restore "${2:-}" "${3:-}"
+        return $?
+        ;;
+    menu | 菜单)
+        mf_state_menu
+        return $?
+        ;;
+    help | -h | --help)
+        cat <<EOF
+用法:
+  m state                   交互菜单（终端）/ 查看状态目录（非 TTY）
+  m state list              查看状态目录与文件列表
+  m state path              仅输出状态目录路径
+  m state backup [输出包]   打包备份状态目录
+  m state restore <备份包> [确认令牌]
+                            恢复状态目录（需 mf_confirm_danger 确认）
+  m state menu              强制打开交互菜单
+  m state help              显示本帮助
+EOF
+        return 0
+        ;;
+    *)
+        log_error "未知 state 子命令: $sub"
+        mf_state_cli help
+        return "${MF_EXIT_USAGE:-2}"
+        ;;
+    esac
+}
+
+case "${1:-}" in
+-v | --version | -h | --help) ;;   # 只读版本/帮助不触发状态迁移
+*) mf_state_migrate ;;
+esac
 
 list_color_init() {
     export gl_hui=$'\033[38;5;59m'
@@ -26,10 +278,11 @@ list_color_init() {
 }
 
 # ===== 凭据与主机密钥安全层（P04）=====
-MF_MOBUFAN_KNOWN_HOSTS="$HOME/.ssh/mobufan_known_hosts"
+MF_MOBUFAN_KNOWN_HOSTS="$(mf_state_path "$MF_STATE_DIR/known_hosts" "$HOME/.ssh/mobufan_known_hosts")"
 
 mf_ssh_known_hosts_init() {
-    local dir="$HOME/.ssh" file="$MF_MOBUFAN_KNOWN_HOSTS"
+    local file="$MF_MOBUFAN_KNOWN_HOSTS" dir
+    dir=$(dirname "$file")
     [[ -d "$dir" ]] || mkdir -p "$dir" || return 1
     chmod 700 "$dir" 2>/dev/null
     [[ -f "$file" ]] || (umask 077; : >"$file") || return 1
@@ -87,7 +340,7 @@ sleep_fractional() {
 
 smb_load_cred() {
     local server="$1"
-    local cred_file="$HOME/.mobufan_smb_${server//./_}"
+    local cred_file="$(mf_state_path "$MF_STATE_DIR/smb_cred_${server//./_}" "$HOME/.mobufan_smb_${server//./_}")"
     local conn_line c_name c_user c_port secret
     SMB_USER=""
     SMB_PASS=""
@@ -3296,7 +3549,7 @@ deploy_self() {
 
 # 提示用户同意条款
 CheckUserAgreement() {
-    local config="$HOME/.mobufan_license"
+    local config="$(mf_state_path "$MF_STATE_DIR/license" "$HOME/.mobufan_license")"
     local input
 
     [[ -f "$config" && "$(cat "$config")" == "agreed" ]] && return 0
@@ -17482,9 +17735,9 @@ linux_backup() {
 
 # ========== SSH 连接 / Rsync 任务共享连接解析层 ==========
 # 统一数据源：SSH 工具与 Rsync 工具共用，避免认证信息重复录入
-MF_SSH_CONN_FILE="$HOME/.ssh_connections"
-MF_SSH_KEY_DIR="$HOME/.ssh/ssh_manager_keys"
-MF_RSYNC_TASK_FILE="$HOME/.remote_rsync_tasks"
+MF_SSH_CONN_FILE="$(mf_state_path "$MF_STATE_DIR/ssh_connections" "$HOME/.ssh_connections")"
+MF_SSH_KEY_DIR="$(mf_state_path "$MF_STATE_DIR/ssh_keys" "$HOME/.ssh/ssh_manager_keys")"
+MF_RSYNC_TASK_FILE="$(mf_state_path "$MF_STATE_DIR/remote_rsync_tasks" "$HOME/.remote_rsync_tasks")"
 
 declare -a MF_CONN=()
 declare -a MF_TASK=()
@@ -17714,7 +17967,7 @@ mf_ssh_conn_get_by_ip() {
 }
 
 # 固定 SMB 挂载目标表（label|ip），避免四处写死服务器 IP
-MF_SMB_TARGET_FILE="$HOME/.mobufan_smb_targets"
+MF_SMB_TARGET_FILE="$(mf_state_path "$MF_STATE_DIR/smb_targets" "$HOME/.mobufan_smb_targets")"
 mf_smb_targets_init() {
     [[ -f "$MF_SMB_TARGET_FILE" ]] || : >"$MF_SMB_TARGET_FILE" 2>/dev/null || return 1
     chmod 600 "$MF_SMB_TARGET_FILE" 2>/dev/null
@@ -17740,17 +17993,65 @@ mf_smb_targets_edit() {
     break_end
 }
 
-# 默认备份根目录（ ~/.mobufan_paths 中 BACKUP_ROOT=... ）
-MF_BACKUP_PATHS_FILE="$HOME/.mobufan_paths"
-mf_backup_root() {
-    local root=""
+# 默认备份根目录与 Compose 项目根目录（ ~/.mobufan_paths 中 KEY=VALUE ）
+MF_BACKUP_PATHS_FILE="$(mf_state_path "$MF_STATE_DIR/paths.conf" "$HOME/.mobufan_paths")"
+
+mf_paths_get() {
+    local key="$1" fallback="${2:-}" val=""
+    [[ -n "$key" ]] || { printf '%s' "$fallback"; return 0; }
     if [[ -r "$MF_BACKUP_PATHS_FILE" ]]; then
-        root=$(sed -n 's/^BACKUP_ROOT=//p' "$MF_BACKUP_PATHS_FILE" | head -1)
-        root="${root%\"}"; root="${root#\"}"
-        root="${root%\'}"; root="${root#\'}"
+        val=$(awk -F= -v k="$key" '$1 == k { sub(/^[^=]*=/, ""); print; exit }' "$MF_BACKUP_PATHS_FILE")
+        val="${val%\"}"; val="${val#\"}"
+        val="${val%\'}"; val="${val#\'}"
     fi
-    printf '%s' "${root:-/mnt/backup}"
+    printf '%s' "${val:-$fallback}"
 }
+
+mf_paths_set() {
+    local key="$1" value="$2" tmp line k found=0
+    [[ "$key" =~ ^[A-Z_][A-Z0-9_]*$ ]] || { log_error "无效的配置键: $key"; return 2; }
+    [[ -n "$value" ]] || { log_error "配置值不能为空: $key"; return 2; }
+    tmp=$(mktemp "${MF_BACKUP_PATHS_FILE}.XXXXXX") || { log_error "无法创建临时配置文件"; return 1; }
+    if [[ -r "$MF_BACKUP_PATHS_FILE" ]]; then
+        while IFS= read -r line || [[ -n "$line" ]]; do
+            k="${line%%=*}"
+            if [[ "$k" == "$key" ]]; then
+                printf '%s=%s\n' "$key" "$value" >>"$tmp"
+                found=1
+            else
+                printf '%s\n' "$line" >>"$tmp"
+            fi
+        done <"$MF_BACKUP_PATHS_FILE"
+    fi
+    (( found )) || printf '%s=%s\n' "$key" "$value" >>"$tmp"
+    if mv -f "$tmp" "$MF_BACKUP_PATHS_FILE"; then
+        chmod 600 "$MF_BACKUP_PATHS_FILE" 2>/dev/null
+        return 0
+    fi
+    rm -f "$tmp"
+    log_error "保存配置失败: $MF_BACKUP_PATHS_FILE"
+    return 1
+}
+
+mf_paths_unset() {
+    local key="$1" tmp line k
+    [[ "$key" =~ ^[A-Z_][A-Z0-9_]*$ ]] || return 2
+    [[ -r "$MF_BACKUP_PATHS_FILE" ]] || return 0
+    tmp=$(mktemp "${MF_BACKUP_PATHS_FILE}.XXXXXX") || return 1
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        k="${line%%=*}"
+        [[ "$k" == "$key" ]] && continue
+        printf '%s\n' "$line" >>"$tmp"
+    done <"$MF_BACKUP_PATHS_FILE"
+    mv -f "$tmp" "$MF_BACKUP_PATHS_FILE" || { rm -f "$tmp"; return 1; }
+    chmod 600 "$MF_BACKUP_PATHS_FILE" 2>/dev/null
+    return 0
+}
+
+mf_backup_root() {
+    mf_paths_get BACKUP_ROOT "/mnt/backup"
+}
+
 mf_backup_root_set() {
     local current root
     current=$(mf_backup_root)
@@ -17760,12 +18061,73 @@ mf_backup_root_set() {
     [[ "$root" == "00" || "$root" == "000" || "$root" == "0000" ]] && exit_script
     [[ "$root" == "0" ]] && { cancel_return "系统设置"; return 0; }
     root="${root:-$current}"
-    printf 'BACKUP_ROOT=%s\n' "$root" >"$MF_BACKUP_PATHS_FILE" || {
-        echo -e "${gl_hong}保存失败${gl_bai}"; return 1;
-    }
-    chmod 600 "$MF_BACKUP_PATHS_FILE" 2>/dev/null
+    mf_paths_set BACKUP_ROOT "$root" || return 1
     echo -e "${gl_lv}默认备份根目录已设为: $root${gl_bai}"
     break_end
+}
+
+# Compose 项目根目录：解析优先级 本地配置 > 环境变量 > 脚本默认常量 > IP 映射
+mf_compose_root_resolve() {
+    local root
+    root=$(mf_paths_get COMPOSE_ROOT "")
+    [[ -n "$root" ]] && { printf '%s' "$root"; return 0; }
+    root="${MF_COMPOSE_ROOT:-}"
+    [[ -n "$root" && -d "$root" ]] && { printf '%s' "$root"; return 0; }
+    root="${MF_COMPOSE_ROOT_DEFAULT:-}"
+    [[ -n "$root" && -d "$root" ]] && { printf '%s' "$root"; return 0; }
+    mf_compose_default_dir
+}
+
+mf_compose_root_set() {
+    local dir="$1" confirm
+    [[ -n "$dir" ]] || { log_error "Compose 根目录不能为空"; return 2; }
+    [[ "$dir" == /* ]] || { log_error "Compose 根目录必须为绝对路径: $dir"; return 2; }
+    dir="${dir%/}"; [[ -n "$dir" ]] || dir="/"
+    if [[ ! -d "$dir" ]]; then
+        read -r -e -p "$(echo -e "${gl_bai}目录不存在，是否创建 ${gl_huang}$dir${gl_bai}? (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" confirm
+        [[ "$confirm" =~ ^[Yy]$ ]] || return 1
+        mkdir -p "$dir" || { log_error "创建目录失败: $dir"; return 1; }
+    fi
+    [[ -w "$dir" ]] || { log_error "目录不可写: $dir"; return 1; }
+    mf_paths_set COMPOSE_ROOT "$dir" || return 1
+    log_ok "Compose 项目根目录已设为: ${gl_huang}$dir${gl_bai}"
+    return 0
+}
+
+# 统一的 Compose 预设目录列表：已设置的 COMPOSE_ROOT 置顶并去重，其余沿用原预设
+mf_compose_preset_dirs() {
+    local -a dirs=()
+    local root
+    root=$(mf_paths_get COMPOSE_ROOT "")
+    if [[ -z "$root" && -n "${MF_COMPOSE_ROOT:-}" && -d "$MF_COMPOSE_ROOT" ]]; then
+        root="$MF_COMPOSE_ROOT"
+    fi
+    if [[ "$root" == /* ]]; then
+        root="${root%/}"
+        [[ -n "$root" ]] && dirs+=("$root")
+    fi
+    local p d dup
+    for p in /compose /mnt/compose /vol1/1000/compose /vol2/1000/compose; do
+        dup=0
+        for d in "${dirs[@]}"; do
+            [[ "$d" == "$p" ]] && { dup=1; break; }
+        done
+        (( dup )) || dirs+=("$p")
+    done
+    printf '%s\n' "${dirs[@]}"
+}
+
+# 首次设置时的常见 NAS / Linux 推荐目录（格式：路径|平台说明）
+mf_compose_root_candidates() {
+    cat <<EOF
+${MF_COMPOSE_ROOT_DEFAULT:-/vol1/1000/compose}|飞牛 fnOS
+/mnt/compose|Linux 通用
+/volume1/docker|绿联 UGOS Pro / 群晖 DSM
+/vol2/1000/compose|飞牛 fnOS 数据卷 2
+/share/Container|威联通 QNAP
+/compose|Linux 通用根目录
+/home/docker|Linux 通用软链目录
+EOF
 }
 
 # 按本机 IP 返回 compose 默认目录（单一来源）
@@ -22522,7 +22884,10 @@ linux_docker() {
         clear
         echo -e "${gl_zi}>>> Docker管理${gl_bai}"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        echo -e "$(check_docker_version) | $(docker_status) | $(check_docker_compose)"
+        echo -e "$(check_docker_version)"
+        echo -e "$(docker_status)"
+        echo -e "$(check_docker_compose)"
+        echo -e "$(show_compose_root)"
         docker_tato
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_bufan}1.  ${gl_bai}Docker全局状态       ${gl_bufan}2.  ${gl_bai}Docker镜像加速"
@@ -29220,7 +29585,7 @@ mount_cifs_share() {
         cred_dir="/etc/samba/credentials"
         mkdir -p "$cred_dir" 2>/dev/null || {
             log_warn "无法创建 $cred_dir，将使用用户主目录"
-            cred_dir="$HOME/.smbcredentials"
+            cred_dir="$(mf_state_path "$MF_STATE_DIR/smbcredentials" "$HOME/.smbcredentials")"
             mkdir -p "$cred_dir" 2>/dev/null
         }
 
@@ -32750,7 +33115,7 @@ linux_interactive_ping() {
 # 函数_rsync本地同步工具 - 修复优化版
 # 初始化目录结构和全局变量
 local_init_globals() {
-    LOCAL_SYNC_CONFIG="$HOME/.local_rsync_tasks"
+    LOCAL_SYNC_CONFIG="$(mf_state_path "$MF_STATE_DIR/local_rsync_tasks" "$HOME/.local_rsync_tasks")"
 
     mkdir -p "$(dirname "$LOCAL_SYNC_CONFIG")" 2>/dev/null || {
         echo -e "${gl_hong}错误: 无法创建配置目录${gl_bai}"
@@ -47195,12 +47560,12 @@ check_docker_version() {
 check_docker_compose() {
     if command -v docker-compose &>/dev/null; then
         version=$(docker-compose --version | sed -n 's/.*version[[:space:]]*\([^, ]*\).*/\1/p')
-        echo -e "${gl_bufan}Compose${gl_bai}版本：${gl_lv}${version:-未知}${gl_bai}"
+        echo -e "${gl_lan}Compose${gl_bai}版本：${gl_lv}${version:-未知}${gl_bai}"
     elif docker compose version &>/dev/null; then
         version=$(docker compose version | sed -n 's/.*\(v[0-9]\+\.[0-9]\+\.[0-9]\+\).*/\1/p')
-        echo -e "${gl_bufan}Compose${gl_bai}版本：${gl_lv}${version:-未知}${gl_bai}"
+        echo -e "${gl_lan}Compose${gl_bai}版本：${gl_lv}${version:-未知}${gl_bai}"
     else
-        echo -e "${gl_bufan}Compose${gl_bai}版本：${gl_hong}未安装${gl_bai}"
+        echo -e "${gl_lan}Compose${gl_bai}版本：${gl_hong}未安装${gl_bai}"
     fi
 }
 
@@ -47902,8 +48267,169 @@ docker_mirror_menu() {
     done
 }
 
+# ===== Compose 根目录首次设置与自动读取（方案 1）=====
+mf_compose_dir_picker() {
+    check_and_install_docker || return 1
+    mf_is_interactive || { log_error "Compose 目录选择需要交互终端"; return 2; }
+    clear
+
+    local configured_root suggested
+    configured_root=$(mf_paths_get COMPOSE_ROOT "")
+    suggested=$(mf_compose_root_resolve)
+
+    # 首次管理：未记录 COMPOSE_ROOT 时展示常见 NAS 推荐目录并引导设置
+    if [[ -z "$configured_root" ]]; then
+        echo -e "${gl_zi}>>> 首次管理 Compose 项目，请设置项目根目录 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        echo -e "${gl_bai}脚本默认: ${gl_huang}${MF_COMPOSE_ROOT_DEFAULT:-未设置}${gl_bai}"
+        echo -e "${gl_bai}自动推荐: ${gl_huang}$suggested${gl_bai}"
+        echo -e "${gl_hui}设置后保存到 ${MF_BACKUP_PATHS_FILE}，以后进入自动读取${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        echo -e "${gl_zi}常见 NAS / Linux 推荐目录:${gl_bai}"
+        local -a cand_paths=() cand_labels=()
+        local c_path c_label
+        while IFS='|' read -r c_path c_label; do
+            [[ -z "$c_path" ]] && continue
+            cand_paths+=("$c_path")
+            cand_labels+=("$c_label")
+        done < <(mf_compose_root_candidates)
+        local idx
+        for (( idx = 0; idx < ${#cand_paths[@]}; idx++ )); do
+            local status="${gl_hui}[未找到]${gl_bai}"
+            [[ -d "${cand_paths[idx]}" ]] && status="${gl_lv}[存在]${gl_bai}"
+            local tag=""
+            [[ "${cand_paths[idx]}" == "$suggested" ]] && tag=" ${gl_huang}(自动推荐)${gl_bai}"
+            echo -e "  ${gl_bufan}$((idx + 1)).${gl_bai} ${gl_huang}${cand_paths[idx]}${gl_bai}  ${gl_hui}[${cand_labels[idx]}]${gl_bai}  ${status}${tag}"
+        done
+        echo -e "  ${gl_bufan}$(( ${#cand_paths[@]} + 1 )).${gl_bai} 自定义路径"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        local first_input
+        read -r -e -p "$(echo -e "${gl_bai}选择编号 (回车采用推荐 ${gl_huang}$suggested${gl_bai})，或直接输入路径，0 返回: ")" first_input || return 130
+        [[ "$first_input" == "00" || "$first_input" == "000" || "$first_input" == "0000" ]] && exit_script
+        [[ "$first_input" == "0" ]] && { cancel_return; return 0; }
+        if [[ -z "$first_input" ]]; then
+            first_input="$suggested"
+        elif [[ "$first_input" =~ ^[0-9]+$ ]]; then
+            if (( first_input >= 1 && first_input <= ${#cand_paths[@]} )); then
+                first_input="${cand_paths[$((first_input - 1))]}"
+            elif (( first_input == ${#cand_paths[@]} + 1 )); then
+                read -r -e -p "$(echo -e "${gl_bai}请输入自定义绝对路径 (0 返回): ")" first_input || return 130
+                [[ "$first_input" == "00" || "$first_input" == "000" || "$first_input" == "0000" ]] && exit_script
+                [[ -z "$first_input" || "$first_input" == "0" ]] && { cancel_return; return 0; }
+            else
+                log_warn "无效选择"; exit_animation; return 1
+            fi
+        fi
+        mf_compose_root_set "$first_input" || { exit_animation; return 1; }
+        configured_root=$(mf_paths_get COMPOSE_ROOT "")
+    fi
+
+    while :; do
+        clear
+        echo -e "${gl_zi}>>> 进入 Compose 工作目录 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        echo -e "${gl_bai}已记录的项目根目录: ${gl_lv}$configured_root${gl_bai}"
+        [[ -d "$configured_root" ]] && echo -e "${gl_lv}✓ 目录可用${gl_bai}" || echo -e "${gl_hong}✗ 目录不存在或不可访问${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        echo -e "${gl_lv}1.${gl_bai} 直接进入已记录目录 ${gl_huang}(回车默认)${gl_bai}"
+        echo -e "${gl_bufan}2.${gl_bai} 本次临时选择其他目录"
+        echo -e "${gl_bufan}3.${gl_bai} 修改默认项目根目录"
+        echo -e "${gl_bufan}4.${gl_bai} 清除默认项目根目录设置"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        echo -e "${gl_huang}0.${gl_bai} 返回上一级选单"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+
+        local choice work_dir
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择 (${gl_huang}0${gl_bai}-${gl_hong}4${gl_bai})，回车直接进入: ")" choice || return 130
+        [[ "$choice" == "00" || "$choice" == "000" || "$choice" == "0000" ]] && exit_script
+        choice="${choice:-1}"
+
+        case "$choice" in
+        1)
+            work_dir="$configured_root"
+            ;;
+        2)
+            # 本次临时选择：沿用原有预设列表与自定义路径
+            local current_dir
+            local -a preset_dirs=(/compose /mnt/compose /vol1/1000/compose /vol2/1000/compose)
+            current_dir=$(pwd)
+            echo -e "${gl_bai}当前目录: ${gl_lv}$current_dir${gl_bai}"
+            local i custom_option_index=$((${#preset_dirs[@]} + 2))
+            echo -e "${gl_bufan}1.${gl_bai} ${current_dir}"
+            for i in "${!preset_dirs[@]}"; do
+                echo -e "${gl_bufan}$((i + 2)).${gl_bai} ${preset_dirs[i]}"
+            done
+            echo -e "${gl_bufan}${custom_option_index}.${gl_bai} 自定义路径"
+            local pick
+            read -r -e -p "$(echo -e "${gl_bai}请选择 (${gl_huang}0${gl_bai}-${gl_hong}${custom_option_index}${gl_bai}): ")" pick || return 130
+            [[ "$pick" == "00" || "$pick" == "000" || "$pick" == "0000" ]] && exit_script
+            case "$pick" in
+            0) cancel_return; return 0 ;;
+            1) work_dir="$current_dir" ;;
+            2|3|4|5) work_dir="${preset_dirs[$((pick - 2))]}" ;;
+            "$custom_option_index")
+                read -r -e -p "$(echo -e "${gl_bai}请输入自定义路径 (${gl_huang}0${gl_bai}返回): ")" work_dir || return 130
+                [[ "$work_dir" == "00" || "$work_dir" == "000" || "$work_dir" == "0000" ]] && exit_script
+                [[ "$work_dir" == "0" ]] && { cancel_return; return 0; }
+                ;;
+            *) log_warn "无效选择"; continue ;;
+            esac
+            ;;
+        3)
+            local new_root
+            read -r -e -p "$(echo -e "${gl_bai}请输入新的 Compose 项目根目录 (0 取消): ")" new_root || return 130
+            [[ "$new_root" == "00" || "$new_root" == "000" || "$new_root" == "0000" ]] && exit_script
+            [[ -z "$new_root" || "$new_root" == "0" ]] && { log_warn "已取消"; continue; }
+            mf_compose_root_set "$new_root" && configured_root=$(mf_paths_get COMPOSE_ROOT "")
+            continue
+            ;;
+        4)
+            mf_paths_unset COMPOSE_ROOT
+            log_warn "已清除默认项目根目录，下次进入将重新引导设置"
+            return 0
+            ;;
+        0) cancel_return; return 0 ;;
+        *) log_warn "无效选择"; continue ;;
+        esac
+
+        if [[ -z "$work_dir" ]]; then
+            log_error "路径不能为空"
+            exit_animation
+            return 1
+        fi
+        if [[ ! -d "$work_dir" ]]; then
+            echo -e "${gl_huang}目录不存在: ${gl_hong}$work_dir${gl_bai}"
+            local confirm
+            read -r -e -p "$(echo -e "是否创建? (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" confirm || return 130
+            if [[ "$confirm" =~ ^[Yy]$ ]]; then
+                mkdir -p "$work_dir" || { log_error "创建目录失败"; exit_animation; return 1; }
+                log_ok "已创建目录: $work_dir"
+            else
+                log_warn "已取消"
+                exit_animation
+                return 1
+            fi
+        fi
+        echo -e "${gl_bai}进入目录: ${gl_huang}$work_dir${gl_bai}"
+        if cd "$work_dir" 2>/dev/null; then
+            log_ok "进入目录成功"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            sleep_fractional 0.5
+            show_compose_project_menu
+            return 0
+        fi
+        log_error "进入目录失败: $work_dir"
+        exit_animation
+        return 1
+    done
+}
+
 # 函数_进入Docker Compose工作目录
 enter_compose_dir() {
+    if [[ -z "${MF_COMPOSE_LEGACY_PICKER:-}" ]]; then
+        mf_compose_dir_picker "$@" || return $?
+        return 0
+    fi
     check_and_install_docker || return 1
     clear
     echo -e ""
@@ -48045,12 +48571,7 @@ docker_compose_env_tools() {
                 sort -u
         )
 
-        local preset_dirs=(
-            "/compose"
-            "/mnt/compose"
-            "/vol1/1000/compose"
-            "/vol2/1000/compose"
-        )
+        local -a preset_dirs=(); mapfile -t preset_dirs < <(mf_compose_preset_dirs)
 
         if [[ ${#PROJECT_DIRS[@]} -gt 0 ]]; then
             log_info "${gl_bai}扫描到以下运行中的 docker-compose 项目:${gl_bai}"
@@ -49872,12 +50393,7 @@ stop_all_compose_projects() {
         return 1
     fi
 
-    local preset_dirs=(
-        "/compose"
-        "/mnt/compose"
-        "/vol1/1000/compose"
-        "/vol2/1000/compose"
-    )
+    local -a preset_dirs=(); mapfile -t preset_dirs < <(mf_compose_preset_dirs)
 
     log_info "正在扫描运行中的 docker-compose 项目 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
 
@@ -50098,12 +50614,7 @@ start_all_compose_projects() {
         return 1
     fi
 
-    local preset_dirs=(
-        "/compose"
-        "/mnt/compose"
-        "/vol1/1000/compose"
-        "/vol2/1000/compose"
-    )
+    local -a preset_dirs=(); mapfile -t preset_dirs < <(mf_compose_preset_dirs)
 
     log_info "正在扫描所有 docker-compose 项目 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
 
@@ -53093,6 +53604,7 @@ show_docker_global_status() {
     echo -e "$(check_docker_version)"
     echo -e "$(docker_status)"
     echo -e "$(check_docker_compose)"
+    echo -e "$(show_compose_root)"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     echo ""
     echo -e "${gl_huang}Docker镜像: ${gl_lv}$image_count${gl_bai} "
@@ -54780,6 +55292,20 @@ compose_restore_local() {
     mf_run_remote "https://gitee.com/meimolihan/cmdbox/raw/master/sh/compose_restore_local.sh" "${src_dir}" "${dst_dir}"
 }
 
+show_compose_root() {
+    local conf="$HOME/.mobufan/paths.conf"
+    local compose_root
+
+    compose_root=$(grep -E '^[[:space:]]*COMPOSE_ROOT=' "$conf" | head -n 1 | cut -d= -f2- | tr -d '"'"'"' \t\r')
+
+    if [[ -z "$compose_root" ]]; then
+        echo -e "${gl_lan}Compose${gl_bai}目录：${gl_hong}未读取到 COMPOSE_ROOT${gl_bai}"
+        return 1
+    fi
+
+    echo -e "${gl_lan}Compose${gl_bai}目录：${gl_lv}$compose_root${gl_bai}"
+}
+
 # 函数_FnOS命令
 linux_fnos_menu() {
     while true; do
@@ -54787,8 +55313,11 @@ linux_fnos_menu() {
         echo -e ""
         echo -e "${gl_zi}>>> FnOS 管理${gl_bai}"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        echo -e "$(check_fnos_version)  |  $(check_docker_compose)"
-        echo -e "$(check_docker_version)   |  $(docker_status)"
+        echo -e "$(check_fnos_version)"
+        echo -e "$(check_docker_compose)"
+        echo -e "$(show_compose_root)"
+        echo -e "$(check_docker_version)"
+        echo -e "$(docker_status)"
         docker_tato
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_bufan}1.  ${gl_bai}Compose容器管理      ${gl_bufan}2.  ${gl_bai}Docker 全局状态"
@@ -56570,12 +57099,7 @@ fix_git_safe_directories() {
     echo -e "${gl_zi}>>> 修复 Git 仓库安全目录 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
-    local preset_dirs=(
-        "/compose"
-        "/mnt/compose"
-        "/vol1/1000/compose"
-        "/vol2/1000/compose"
-    )
+    local -a preset_dirs=(); mapfile -t preset_dirs < <(mf_compose_preset_dirs)
 
     local safe_dirs_list
     safe_dirs_list=$(git config --global --get-all safe.directory 2>/dev/null)
@@ -57647,7 +58171,7 @@ show_trash_contents_and_stats() {
 }
 
 ## 回收站配置文件
-TRASH_CONFIG_FILE="$HOME/.trash_config"
+TRASH_CONFIG_FILE="$(mf_state_path "$MF_STATE_DIR/trash.conf" "$HOME/.trash_config")"
 
 # 保存回收站配置到文件
 save_trash_config() {
@@ -63098,6 +63622,7 @@ linux_m_info() {
     echo -e "${gl_bufan}定时任务总览${gl_bai}        ${gl_huang}m cron ${gl_hong}| ${gl_huang}m 定时任务${gl_bai}"
     echo -e "${gl_bufan}SMB目标表管理${gl_bai}       ${gl_huang}m smbtarget ${gl_hong}| ${gl_huang}m SMB目标表${gl_bai}"
     echo -e "${gl_bufan}默认备份根目录${gl_bai}      ${gl_huang}m backupdir ${gl_hong}| ${gl_huang}m 备份目录${gl_bai}"
+    echo -e "${gl_bufan}统一状态配置管理${gl_bai}    ${gl_huang}m state ${gl_hong}| ${gl_huang}m 状态管理 ${gl_bai}${gl_lv}list|path|backup|restore|menu${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     break_end
 }
@@ -63145,6 +63670,7 @@ mobufan.sh v${sh_v:-unknown} — 服务器运维菜单与命令行工具
   m update                系统更新
   m clean                 系统清理
   m dd [--yes <主机名>]    重装系统（高危，需二次确认）
+  m state                 统一状态目录管理（查看/备份/恢复）
 
 退出码:
   ${MF_EXIT_OK} 成功  ${MF_EXIT_FAIL} 失败  ${MF_EXIT_USAGE} 用法/非交互无参  ${MF_EXIT_PERM} 权限/授权拒绝  ${MF_EXIT_INTERRUPT} 用户取消
@@ -63474,6 +64000,14 @@ else
         ;;
     backupdir | 备份目录)
         mf_backup_root_set
+        ;;
+    state | 状态管理)
+        shift
+        if [[ $# -eq 0 ]] && mf_is_interactive; then
+            mf_state_menu
+        else
+            mf_state_cli "$@"
+        fi
         ;;
     info)
         linux_info
