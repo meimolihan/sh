@@ -3214,13 +3214,25 @@ mobufan() {
 # 优先级：MF_GH_PROXY > 状态缓存（TTL 内）> 候选探测 > 直连
 # 拼接形式为 "${gh_proxy}github.com/..."，代理前缀必须以 https:// 结尾
 MF_GH_PROXY_CONF="$MF_STATE_DIR/gh_proxy.conf"
+MF_GH_PROXY_LIST="$MF_STATE_DIR/gh_proxy_candidates.conf"
 MF_GH_PROXY_TTL=1800
 MF_GH_PROXY_CANDIDATES=(
     "https://gh.kejilion.pro/https://"
     "https://ghfast.top/https://"
     "https://gh-proxy.com/https://"
-    "https://"
 )
+# 追加状态目录中的自定义候选（一行一个，# 后为注释，自动去重）；全失败时末尾兜底直连
+if [[ -r "$MF_GH_PROXY_LIST" ]]; then
+    while IFS= read -r _mf_gh_cand || [[ -n "$_mf_gh_cand" ]]; do
+        _mf_gh_cand="${_mf_gh_cand%%#*}"
+        _mf_gh_cand="${_mf_gh_cand//[[:space:]]/}"
+        [[ "$_mf_gh_cand" == https://* && "$_mf_gh_cand" != "https://" ]] || continue
+        for _mf_gh_seen in "${MF_GH_PROXY_CANDIDATES[@]}"; do
+            [[ "$_mf_gh_seen" == "$_mf_gh_cand" ]] && continue 2
+        done
+        MF_GH_PROXY_CANDIDATES+=("$_mf_gh_cand")
+    done < "$MF_GH_PROXY_LIST"
+fi
 
 mf_gh_probe() {
     command -v curl >/dev/null 2>&1 || return 1
@@ -3244,7 +3256,7 @@ mf_gh_proxy_init() {
         fi
     fi
     for p in "${MF_GH_PROXY_CANDIDATES[@]}"; do
-        if [[ "$p" == "https://" ]] || mf_gh_probe "$p"; then
+        if mf_gh_probe "$p"; then
             gh_proxy="$p"
             if mf_state_init; then
                 tmp=$(mktemp "$MF_STATE_DIR/.gh_proxy.XXXXXX" 2>/dev/null) || return 0
@@ -3266,6 +3278,81 @@ case "${1:-}" in
 -v | --version | -h | --help) gh_proxy="${MF_GH_PROXY:-https://}" ;;   # 只读命令不触发网络探测
 *) mf_gh_proxy_init ;;
 esac
+
+# ===== 2B：下载层主动故障转移 =====
+# 调用方传原始 GitHub URL 或已拼 ${gh_proxy} 的地址均可，先归一化再按候选池逐个重试
+mf_gh_prefix_list() {
+    if [[ -n "${MF_GH_PROXY:-}" ]]; then
+        printf '%s\n' "$MF_GH_PROXY"          # 手动指定时不自动切走
+    else
+        printf '%s\n' "${MF_GH_PROXY_CANDIDATES[@]}"
+        printf '%s\n' "https://"              # 全部失败时直连兜底
+    fi
+}
+
+mf_gh_accelerable() {
+    case "$1" in
+    https://raw.githubusercontent.com/* | \
+    https://github.com/*/raw/* | \
+    https://github.com/*/releases/download/* | \
+    https://github.com/*/archive/* | \
+    https://github.com/*.keys) return 0 ;;
+    esac
+    return 1
+}
+
+mf_gh_normalize_url() {
+    local url="$1" p
+    if [[ -n "${gh_proxy:-}" && "${gh_proxy}" != "https://" ]]; then
+        case "$url" in
+        "${gh_proxy}raw.githubusercontent.com/"*) printf 'https://%s' "${url#"$gh_proxy"}"; return 0 ;;
+        "${gh_proxy}github.com/"*)                 printf 'https://%s' "${url#"$gh_proxy"}"; return 0 ;;
+        esac
+    fi
+    while IFS= read -r p; do
+        [[ -n "$p" && "$p" != "https://" ]] || continue
+        case "$url" in
+        "${p}raw.githubusercontent.com/"*) printf 'https://%s' "${url#"$p"}"; return 0 ;;
+        "${p}github.com/"*)                 printf 'https://%s' "${url#"$p"}"; return 0 ;;
+        esac
+    done < <(mf_gh_prefix_list)
+    printf '%s' "$url"
+}
+
+mf_gh_target_url() {
+    local url="$1" prefix="${2:-https://}"
+    case "$url" in
+    https://raw.githubusercontent.com/* | \
+    https://github.com/*.keys) printf '%s' "${prefix}${url#https://}" ;;
+    https://github.com/*/raw/* | \
+    https://github.com/*/releases/download/* | \
+    https://github.com/*/archive/*) printf '%s' "${prefix}${url}" ;;
+    *) printf '%s' "$url" ;;   # api.github.com / releases 页面 / 非 GitHub 保持直连
+    esac
+}
+
+# 用法: mf_gh_download <url> <输出文件> [额外 curl 参数...]
+mf_gh_download() {
+    local url="$1" out="$2" p target ok=0
+    shift 2
+    command -v curl >/dev/null 2>&1 || return 1
+    url="$(mf_gh_normalize_url "$url")"
+    if ! mf_gh_accelerable "$url"; then
+        curl -fsSL --connect-timeout 8 --max-time 180 -A "Mozilla/5.0" "$@" -o "$out" "$url" 2>/dev/null
+        return $?
+    fi
+    while IFS= read -r p; do
+        [[ -n "$p" ]] || continue
+        target="$(mf_gh_target_url "$url" "$p")"
+        if curl -fsSL --connect-timeout 8 --max-time 180 -A "Mozilla/5.0" "$@" -o "$out" "$target" 2>/dev/null && [[ -s "$out" ]]; then
+            [[ "$p" == "https://" ]] || gh_proxy="$p"
+            ok=1
+            break
+        fi
+        rm -f "$out"
+    done < <(mf_gh_prefix_list)
+    [[ "$ok" -eq 1 ]]
+}
 
 # ===== 安全辅助函数 =====
 # 阻断命令注入：禁止 shell 元字符进入 eval 字符串
@@ -3401,7 +3488,7 @@ mf_run_remote() {
     fi
     local tmp rc=0
     tmp=$(mktemp /tmp/mf_remote.XXXXXX) || return 1
-    if ! curl -fsSL -A "Mozilla/5.0" --retry 2 --retry-delay 1 --connect-timeout 10 --max-time 180 -o "$tmp" "$url"; then
+    if ! mf_gh_download "$url" "$tmp"; then
         log_error "远程脚本下载失败: $url"
         rc=1
     elif [[ ! -s "$tmp" ]]; then
@@ -16313,14 +16400,14 @@ fetch_github_ssh_keys() {
     local username="$1"
 
     echo "操作前，请确保您已在 GitHub 账户中添加了 SSH 公钥："
-    echo "  1. 登录 https://gh.kejilion.pro/https://github.com/settings/keys"
+    echo "  1. 登录 https://github.com/settings/keys"
     echo "  2. 点击 New SSH key 或 Add SSH key"
     echo "  3. Title 可随意填写（例如：Home Laptop 2026）"
     echo "  4. 将本地公钥内容（通常是 ~/.ssh/id_ed25519.pub 或 id_rsa.pub 的全部内容）粘贴到 Key 字段"
     echo "  5. 点击 Add SSH key 完成添加"
     echo ""
     echo "添加完成后，GitHub 会公开提供您的所有公钥，地址为："
-    echo "  https://gh.kejilion.pro/https://github.com/您的用户名.keys"
+    echo "  ${gh_proxy}github.com/您的用户名.keys"
     echo ""
 
     if [[ -z "${username}" ]]; then
@@ -25148,7 +25235,29 @@ docker_install_jitsi() {
     docker_app_install() {
         add_yuming
         mkdir -p /home/docker/jitsi && cd /home/docker/jitsi || return
-        wget "$(wget -q -O - https://api.github.com/repos/jitsi/docker-jitsi-meet/releases/latest | grep zip | cut -d\" -f4)"
+        # API 保持直连；失败时回退 releases 页面解析，避免空 URL 传给 wget
+        local jitsi_zip_url=""
+        jitsi_zip_url="$(wget -q -O - https://api.github.com/repos/jitsi/docker-jitsi-meet/releases/latest 2>/dev/null \
+            | grep -o '"browser_download_url": *"[^"]*\.zip"' | head -n1 | cut -d\" -f4)"
+        if [[ -z "$jitsi_zip_url" ]]; then
+            jitsi_zip_url="$(wget -q -O - https://github.com/jitsi/docker-jitsi-meet/releases/latest 2>/dev/null \
+                | grep -o '/jitsi/docker-jitsi-meet/releases/download/[^"]*\.zip' | head -n1)"
+            [[ -n "$jitsi_zip_url" ]] && jitsi_zip_url="https://github.com${jitsi_zip_url}"
+        fi
+        # 只对取到的 zip 下载链接套加速前缀，API 与 releases 页面仍直连
+        if [[ -n "$jitsi_zip_url" && "${gh_proxy:-https://}" != "https://" ]]; then
+            case "$jitsi_zip_url" in
+            https://github.com/* | https://raw.githubusercontent.com/*)
+                jitsi_zip_url="${gh_proxy}${jitsi_zip_url#https://}" ;;
+            esac
+        fi
+        if [[ -z "$jitsi_zip_url" ]]; then
+            log_warn "无法获取 Jitsi 下载链接，已取消安装，请检查网络后重试"
+            return 1
+        fi
+        local jitsi_zip_file="${jitsi_zip_url%%\?*}"
+        jitsi_zip_file="${jitsi_zip_file##*/}"
+        mf_gh_download "$jitsi_zip_url" "$jitsi_zip_file" || return 1
         unzip "$(ls -t | head -n 1)"
         cd "$(find . -maxdepth 1 -type d -printf '%T@ %p\n' | sort -nr | head -1 | cut -d' ' -f2-)" || return
         cp env.example .env
@@ -42249,6 +42358,9 @@ linux_file() {
 
 
 # mobufan.sh 脚本更新
+# GitHub 备源跟随 2A 加速选优；加速镜像失效时回退直连官方源
+MF_UPDATE_GH_BACKUP_URL="${gh_proxy}raw.githubusercontent.com/meimolihan/sh/master/mobufan.sh"
+MF_UPDATE_GH_BACKUP_DIRECT="https://raw.githubusercontent.com/meimolihan/sh/master/mobufan.sh"
 # 更新校验策略（fail-closed，但不再因官方未提供 .sha256 而完全失效）：
 #   1) 取到官方 ${url}.sha256  -> 强校验，不符即拒绝
 #   2) 未取到且 MF_STRICT_UPDATE=1 -> 直接拒绝
@@ -42282,16 +42394,24 @@ verify_script_checksum() {
         return 1
     fi
 
-    tmp_second=$(mktemp "$HOME/.mobufan_crosscheck.XXXXXX") || return 1
-    if ! curl -fsSL --connect-timeout 10 --max-time 90 -A "Mozilla/5.0" -o "$tmp_second" "$backup_url" 2>/dev/null || [[ ! -s "$tmp_second" ]]; then
-        log_error "备用源不可用，无法完成双源交叉校验，已中止更新"
+    local -a check_urls=("$backup_url")
+    [[ "$backup_url" != "$MF_UPDATE_GH_BACKUP_DIRECT" ]] && check_urls+=("$MF_UPDATE_GH_BACKUP_DIRECT")
+    local check_url ok=0
+    for check_url in "${check_urls[@]}"; do
+        tmp_second=$(mktemp "$HOME/.mobufan_crosscheck.XXXXXX") || return 1
+        if mf_gh_download "$check_url" "$tmp_second" && [[ -s "$tmp_second" ]]; then
+            second_sum=$(sha256sum "$tmp_second" 2>/dev/null | awk '{print $1}')
+        else
+            second_sum=""
+        fi
         rm -f "$tmp_second"
-        return 1
-    fi
-    second_sum=$(sha256sum "$tmp_second" 2>/dev/null | awk '{print $1}')
-    rm -f "$tmp_second"
-    if [[ -z "$second_sum" || "$local_sum" != "$second_sum" ]]; then
-        log_error "两个官方源内容不一致，已中止更新（可能镜像延迟或仓库投毒）"
+        if [[ -n "$second_sum" && "$local_sum" == "$second_sum" ]]; then
+            ok=1
+            break
+        fi
+    done
+    if [[ "$ok" -ne 1 ]]; then
+        log_error "备用源不可用或与主源内容不一致，已中止更新（可能镜像延迟或仓库投毒）"
         return 1
     fi
     log_warn "官方未提供 .sha256，已通过双源内容一致性校验"
@@ -42302,11 +42422,11 @@ verify_script_checksum() {
 install_downloaded_script() {
     local tmp_sh="$HOME/.mobufan_update.sh"
     local dl_url="${download_url:-https://gitee.com/meimolihan/sh/raw/master/mobufan.sh}"
-    local bk_url="${backup_url:-https://raw.githubusercontent.com/meimolihan/sh/master/mobufan.sh}"
+    local bk_url="${backup_url:-$MF_UPDATE_GH_BACKUP_URL}"
     local used_url="$dl_url"
     rm -f "$tmp_sh"
     if ! curl -fsSL --connect-timeout 10 -A "Mozilla/5.0" -o "$tmp_sh" "$dl_url" 2>/dev/null; then
-        curl -fsSL --connect-timeout 10 -A "Mozilla/5.0" -o "$tmp_sh" "$bk_url" 2>/dev/null || {
+        mf_gh_download "$bk_url" "$tmp_sh" || {
             log_error "下载失败，请检查网络"
             rm -f "$tmp_sh"
             return 1
@@ -42328,7 +42448,7 @@ install_downloaded_script() {
 
     if ! verify_script_checksum "$tmp_sh" \
         "https://gitee.com/meimolihan/sh/raw/master/mobufan.sh" \
-        "https://raw.githubusercontent.com/meimolihan/sh/master/mobufan.sh"; then
+        "$MF_UPDATE_GH_BACKUP_URL"; then
         log_error "更新文件校验失败，已取消更新"
         rm -f "$tmp_sh"
         return 1
@@ -42364,7 +42484,7 @@ RESET=$'\033[0m'
 mobufan_update() {
     cd ~ || return
     local download_url="https://gitee.com/meimolihan/sh/raw/master/mobufan.sh"
-    local backup_url="https://raw.githubusercontent.com/meimolihan/sh/master/mobufan.sh"
+    local backup_url="$MF_UPDATE_GH_BACKUP_URL"
     local log_url="https://gitee.com/meimolihan/sh/raw/master/log/mobufan_sh_log.txt"
 
     while true; do
@@ -42459,7 +42579,8 @@ mobufan_update() {
 # mobufan.sh 自动更新任务（由 mobufan_update 生成）
 # 官方 .sha256 优先强校验；缺失时改为双源内容交叉校验，任一失败都保留旧版本
 download_url="https://gitee.com/meimolihan/sh/raw/master/mobufan.sh"
-backup_url="https://raw.githubusercontent.com/meimolihan/sh/master/mobufan.sh"
+backup_url="__MF_GH_BACKUP_URL__"
+backup_direct="https://raw.githubusercontent.com/meimolihan/sh/master/mobufan.sh"
 tmp="$HOME/.mobufan_auto_update.download"
 tmp2="$HOME/.mobufan_auto_update.crosscheck"
 curl -fsSL -A "Mozilla/5.0" --connect-timeout 10 --max-time 120 -o "$tmp" "$download_url" || exit 1
@@ -42478,15 +42599,24 @@ sum=$(curl -fsSL -A "Mozilla/5.0" --connect-timeout 5 --max-time 20 "${download_
 if [ -n "$sum" ]; then
     [ "$(sha256sum "$tmp" | awk '{print $1}')" = "$sum" ] || exit 1
 else
-    curl -fsSL -A "Mozilla/5.0" --connect-timeout 10 --max-time 120 -o "$tmp2" "$backup_url" || exit 1
-    [ -s "$tmp2" ] || { rm -f "$tmp2"; exit 1; }
-    [ "$(sha256sum "$tmp" | awk '{print $1}')" = "$(sha256sum "$tmp2" | awk '{print $1}')" ] || { rm -f "$tmp2"; exit 1; }
-    rm -f "$tmp2"
+    ok=0
+    for bu in "$backup_url" "$backup_direct"; do
+        curl -fsSL -A "Mozilla/5.0" --connect-timeout 10 --max-time 120 -o "$tmp2" "$bu" 2>/dev/null || continue
+        [ -s "$tmp2" ] || continue
+        if [ "$(sha256sum "$tmp" | awk '{print $1}')" = "$(sha256sum "$tmp2" | awk '{print $1}')" ]; then
+            ok=1
+        fi
+        rm -f "$tmp2"
+        [ "$ok" = 1 ] && break
+    done
+    [ "$ok" = 1 ] || exit 1
 fi
 
 cp -f "$HOME/mobufan.sh" "$HOME/mobufan.sh.bak" 2>/dev/null
 mv -f "$tmp" "$HOME/mobufan.sh" && chmod +x "$HOME/mobufan.sh"
 EOF
+            # 展开当前 2A 选中的加速备源到自动生成脚本（heredoc 为不展开模式）
+            sed -i "s|__MF_GH_BACKUP_URL__|${MF_UPDATE_GH_BACKUP_URL}|" "$updater"
             chmod +x "$updater"
 
             check_crontab_installed
@@ -47733,7 +47863,7 @@ install_docker_compose() {
 
     local TEMP_FILE="/tmp/docker-compose-$$"
 
-    if wget -c -O "$TEMP_FILE" "$DOWNLOAD_URL"; then
+    if mf_gh_download "$DOWNLOAD_URL" "$TEMP_FILE"; then
         if [ ! -s "$TEMP_FILE" ]; then
             log_error "下载的文件为空，可能URL无效"
             rm -f "$TEMP_FILE"
@@ -60737,18 +60867,14 @@ OpenClash_download() {
 
     OpenClash_get_latest_version
 
-    OPENCLASH_DOWNLOAD_URL="https://github.com/vernesong/OpenClash/releases/download/${OPENCLASH_LATEST_VERSION}/luci-app-openclash_${OPENCLASH_VERSION_NUMBER}_all.${OPENCLASH_PKG_EXT}"
+    OPENCLASH_DOWNLOAD_URL="${gh_proxy}github.com/vernesong/OpenClash/releases/download/${OPENCLASH_LATEST_VERSION}/luci-app-openclash_${OPENCLASH_VERSION_NUMBER}_all.${OPENCLASH_PKG_EXT}"
     OPENCLASH_OUTPUT_FILE="/tmp/openclash.${OPENCLASH_PKG_EXT}"
 
     log_info "正在下载: ${OPENCLASH_DOWNLOAD_URL}"
 
     rm -f "$OPENCLASH_OUTPUT_FILE"
 
-    if command -v wget >/dev/null 2>&1; then
-        wget -O "$OPENCLASH_OUTPUT_FILE" "$OPENCLASH_DOWNLOAD_URL"
-    else
-        curl -L -o "$OPENCLASH_OUTPUT_FILE" "$OPENCLASH_DOWNLOAD_URL"
-    fi
+    mf_gh_download "$OPENCLASH_DOWNLOAD_URL" "$OPENCLASH_OUTPUT_FILE"
 
     if [ $? -eq 0 ] && [ -f "$OPENCLASH_OUTPUT_FILE" ]; then
         if [ -f "$OPENCLASH_OUTPUT_FILE" ]; then
