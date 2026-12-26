@@ -1,5 +1,5 @@
 #!/bin/bash
-sh_v="2.1.0"
+sh_v="2.1.1"
 
 # ===== 统一退出码常量（E01）=====
 readonly MF_EXIT_OK=0
@@ -3216,12 +3216,8 @@ mobufan() {
 MF_GH_PROXY_CONF="$MF_STATE_DIR/gh_proxy.conf"
 MF_GH_PROXY_LIST="$MF_STATE_DIR/gh_proxy_candidates.conf"
 MF_GH_PROXY_TTL=1800
-MF_GH_PROXY_CANDIDATES=(
-    "https://gh-proxy.com/https://"
-    "https://ghfast.top/https://"
-    "https://gh.kejilion.pro/https://"
-)
-# 首次运行自动生成默认候选清单（用户可自由增删，脚本自更新不覆盖）
+MF_GH_PROXY_CANDIDATES=()
+# 首次运行自动生成默认候选清单（用户可自由增删排序，脚本自更新不覆盖）
 mf_gh_candidates_init() {
     [[ -e "$MF_GH_PROXY_LIST" ]] && return 0
     mf_state_init || return 1
@@ -3244,18 +3240,48 @@ case "${1:-}" in
 *) mf_gh_candidates_init ;;
 esac
 
-# 追加状态目录中的自定义候选（一行一个，# 后为注释，自动去重）；全失败时末尾兜底直连
-if [[ -r "$MF_GH_PROXY_LIST" ]]; then
-    while IFS= read -r _mf_gh_cand || [[ -n "$_mf_gh_cand" ]]; do
-        _mf_gh_cand="${_mf_gh_cand%%#*}"
-        _mf_gh_cand="${_mf_gh_cand//[[:space:]]/}"
-        [[ "$_mf_gh_cand" == https://* && "$_mf_gh_cand" != "https://" ]] || continue
-        for _mf_gh_seen in "${MF_GH_PROXY_CANDIDATES[@]}"; do
-            [[ "$_mf_gh_seen" == "$_mf_gh_cand" ]] && continue 2
-        done
-        MF_GH_PROXY_CANDIDATES+=("$_mf_gh_cand")
-    done < "$MF_GH_PROXY_LIST"
-fi
+# 候选清单是唯一顺序来源（去注释/空白/去重）；文件缺失或为空时回退内置默认，不写盘
+mf_gh_candidates_load() {
+    MF_GH_PROXY_CANDIDATES=()
+    local _mf_gh_cand _mf_gh_seen _mf_gh_dup
+    if [[ -r "$MF_GH_PROXY_LIST" ]]; then
+        while IFS= read -r _mf_gh_cand || [[ -n "$_mf_gh_cand" ]]; do
+            _mf_gh_cand="${_mf_gh_cand%%#*}"
+            _mf_gh_cand="${_mf_gh_cand//[[:space:]]/}"
+            [[ "$_mf_gh_cand" == https://* && "$_mf_gh_cand" != "https://" ]] || continue
+            _mf_gh_dup=0
+            for _mf_gh_seen in "${MF_GH_PROXY_CANDIDATES[@]}"; do
+                [[ "$_mf_gh_seen" == "$_mf_gh_cand" ]] && { _mf_gh_dup=1; break; }
+            done
+            (( _mf_gh_dup )) || MF_GH_PROXY_CANDIDATES+=("$_mf_gh_cand")
+        done < "$MF_GH_PROXY_LIST"
+    fi
+    if (( ${#MF_GH_PROXY_CANDIDATES[@]} == 0 )); then
+        MF_GH_PROXY_CANDIDATES=(
+            "https://gh-proxy.com/https://"
+            "https://ghfast.top/https://"
+            "https://gh.kejilion.pro/https://"
+            "https://gh-proxy.net/https://"
+        )
+    fi
+}
+mf_gh_candidates_load
+
+# 原子保存候选清单并同步刷新内存数组
+mf_gh_candidates_save() {
+    mf_state_init || return 1
+    local tmp
+    tmp=$(mktemp "$MF_STATE_DIR/.gh_candidates.XXXXXX" 2>/dev/null) || return 1
+    {
+        printf '# GitHub 加速候选清单：一行一个，必须以 https:// 结尾，# 后为注释\n'
+        printf '# 2A 启动选优与 2B 下载故障转移共用；脚本自更新不会覆盖本文件\n'
+        if (( $# > 0 )); then printf '%s\n' "$@"; fi
+    } > "$tmp" 2>/dev/null || { rm -f "$tmp"; return 1; }
+    chmod 600 "$tmp" 2>/dev/null
+    mv -f "$tmp" "$MF_GH_PROXY_LIST" 2>/dev/null || { rm -f "$tmp"; return 1; }
+    mf_gh_candidates_load
+    return 0
+}
 
 mf_gh_probe() {
     command -v curl >/dev/null 2>&1 || return 1
@@ -39366,6 +39392,204 @@ disk_dd_test() {
     break_end
 }
 
+# ===== 管理 GitHub 加速链接菜单 =====
+mf_gh_proxy_menu() {
+    if ! mf_is_interactive; then
+        printf '当前加速: %s\n候选清单: %s\n' "$gh_proxy" "$MF_GH_PROXY_LIST"
+        printf '%s\n' "${MF_GH_PROXY_CANDIDATES[@]}"
+        return 0
+    fi
+    local choice url idx act i pos swap removed cur cache_info now ts left _cached
+    local -a tmp_arr=()
+    while :; do
+        clear
+        echo -e "${gl_zi}>>> 管理 GitHub 加速链接${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        cur="$gh_proxy"
+        [[ -n "${MF_GH_PROXY:-}" ]] && cur="${MF_GH_PROXY}（手动指定）"
+        cache_info="无缓存"
+        if [[ -r "$MF_GH_PROXY_CONF" ]]; then
+            IFS='|' read -r _cached ts < <(head -n1 "$MF_GH_PROXY_CONF")
+            if [[ "$ts" =~ ^[0-9]+$ ]]; then
+                now=$(date +%s)
+                left=$(( MF_GH_PROXY_TTL - (now - ts) ))
+                if (( left > 0 )); then cache_info="有效，剩余 ${left}s"; else cache_info="已过期"; fi
+            fi
+        fi
+        echo -e "${gl_bai}当前加速: ${gl_lv}${cur}${gl_bai}"
+        echo -e "${gl_bai}缓存状态: ${gl_hui}${cache_info}${gl_bai}"
+        echo -e "${gl_bai}候选清单: ${gl_hui}${MF_GH_PROXY_LIST}${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        echo -e "${gl_lv}1.${gl_bai} 查看候选清单与优先级"
+        echo -e "${gl_bufan}2.${gl_bai} 添加加速链接"
+        echo -e "${gl_bufan}3.${gl_bai} 删除加速链接"
+        echo -e "${gl_bufan}4.${gl_bai} 调整优先级（上移/下移/置顶）"
+        echo -e "${gl_bufan}5.${gl_bai} 立即重新探测并切换"
+        echo -e "${gl_bufan}6.${gl_bai} 逐个测试候选可用性"
+        echo -e "${gl_bufan}7.${gl_bai} 恢复默认候选清单"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        echo -e "${gl_huang}0.${gl_bai} 返回系统工具${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择 (${gl_huang}0${gl_bai}-${gl_lv}7${gl_bai}): ")" choice || return 130
+        [[ "$choice" == "00" || "$choice" == "000" || "$choice" == "0000" ]] && exit_script
+        case "$choice" in
+        1)
+            echo -e "${gl_bai}当前候选优先级（从上到下，越靠前越优先）：${gl_bai}"
+            for (( i = 0; i < ${#MF_GH_PROXY_CANDIDATES[@]}; i++ )); do
+                echo -e "  ${gl_lv}$((i + 1)).${gl_bai} ${MF_GH_PROXY_CANDIDATES[i]}"
+            done
+            echo -e "${gl_hui}  兜底: https://（全部加速候选失败时直连）${gl_bai}"
+            break_end
+            ;;
+        2)
+            read -r -e -p "$(echo -e "${gl_bai}请输入加速前缀 (必须以 https:// 结尾，0 取消): ")" url || return 130
+            [[ -z "$url" || "$url" == "0" ]] && { log_warn "已取消"; continue; }
+            url="${url//[[:space:]]/}"
+            if [[ "$url" != https://* || "$url" == "https://" ]]; then
+                log_error "格式错误：必须以 https:// 开头且不能是裸 https://"
+                break_end
+                continue
+            fi
+            act=0
+            for i in "${MF_GH_PROXY_CANDIDATES[@]}"; do
+                [[ "$i" == "$url" ]] && { act=1; break; }
+            done
+            if (( act )); then
+                log_warn "该候选已存在，未重复添加"
+                break_end
+                continue
+            fi
+            if mf_gh_probe "$url"; then
+                MF_GH_PROXY_CANDIDATES+=("$url")
+                mf_gh_candidates_save "${MF_GH_PROXY_CANDIDATES[@]}" && log_ok "已添加并通过探测: $url" || log_error "写入候选清单失败"
+            else
+                log_warn "探测未通过，是否仍强制添加？(y/N)"
+                read -r -e -p "$(echo -e "${gl_bai}请输入: ")" act || return 130
+                if [[ "$act" == "y" || "$act" == "Y" ]]; then
+                    MF_GH_PROXY_CANDIDATES+=("$url")
+                    mf_gh_candidates_save "${MF_GH_PROXY_CANDIDATES[@]}" && log_ok "已强制添加: $url" || log_error "写入候选清单失败"
+                fi
+            fi
+            echo -e "${gl_hui}新顺序在缓存过期或执行「立即重新探测并切换」后生效${gl_bai}"
+            break_end
+            ;;
+        3)
+            if (( ${#MF_GH_PROXY_CANDIDATES[@]} <= 1 )); then
+                log_warn "至少保留一个加速候选"
+                break_end
+                continue
+            fi
+            echo -e "${gl_bai}选择要删除的候选编号（0 取消）：${gl_bai}"
+            for (( i = 0; i < ${#MF_GH_PROXY_CANDIDATES[@]}; i++ )); do
+                echo -e "  ${gl_lv}$((i + 1)).${gl_bai} ${MF_GH_PROXY_CANDIDATES[i]}"
+            done
+            read -r -e -p "$(echo -e "${gl_bai}请输入编号: ")" idx || return 130
+            [[ -z "$idx" || "$idx" == "0" ]] && { log_warn "已取消"; continue; }
+            if [[ "$idx" =~ ^[0-9]+$ ]] && (( idx >= 1 && idx <= ${#MF_GH_PROXY_CANDIDATES[@]} )); then
+                removed="${MF_GH_PROXY_CANDIDATES[idx - 1]}"
+                tmp_arr=()
+                for (( i = 0; i < ${#MF_GH_PROXY_CANDIDATES[@]}; i++ )); do
+                    (( i == idx - 1 )) && continue
+                    tmp_arr+=("${MF_GH_PROXY_CANDIDATES[i]}")
+                done
+                MF_GH_PROXY_CANDIDATES=("${tmp_arr[@]}")
+                mf_gh_candidates_save "${MF_GH_PROXY_CANDIDATES[@]}" && log_ok "已删除: $removed" || log_error "写入候选清单失败"
+                echo -e "${gl_hui}新顺序在缓存过期或执行「立即重新探测并切换」后生效${gl_bai}"
+            else
+                log_error "无效编号"
+            fi
+            break_end
+            ;;
+        4)
+            echo -e "${gl_bai}选择要调整优先级的候选编号（0 取消）：${gl_bai}"
+            for (( i = 0; i < ${#MF_GH_PROXY_CANDIDATES[@]}; i++ )); do
+                echo -e "  ${gl_lv}$((i + 1)).${gl_bai} ${MF_GH_PROXY_CANDIDATES[i]}"
+            done
+            read -r -e -p "$(echo -e "${gl_bai}请输入编号: ")" idx || return 130
+            [[ -z "$idx" || "$idx" == "0" ]] && { log_warn "已取消"; continue; }
+            if [[ ! "$idx" =~ ^[0-9]+$ ]] || (( idx < 1 || idx > ${#MF_GH_PROXY_CANDIDATES[@]} )); then
+                log_error "无效编号"
+                break_end
+                continue
+            fi
+            echo -e "${gl_bai}1. 上移    2. 下移    3. 置顶    0. 取消${gl_bai}"
+            read -r -e -p "$(echo -e "${gl_bai}请输入操作: ")" act || return 130
+            pos=$((idx - 1))
+            case "$act" in
+            1)
+                if (( pos > 0 )); then
+                    swap="${MF_GH_PROXY_CANDIDATES[pos - 1]}"
+                    MF_GH_PROXY_CANDIDATES[pos - 1]="${MF_GH_PROXY_CANDIDATES[pos]}"
+                    MF_GH_PROXY_CANDIDATES[pos]="$swap"
+                    log_ok "已上移"
+                else log_warn "已在最前"; fi
+                ;;
+            2)
+                if (( pos < ${#MF_GH_PROXY_CANDIDATES[@]} - 1 )); then
+                    swap="${MF_GH_PROXY_CANDIDATES[pos + 1]}"
+                    MF_GH_PROXY_CANDIDATES[pos + 1]="${MF_GH_PROXY_CANDIDATES[pos]}"
+                    MF_GH_PROXY_CANDIDATES[pos]="$swap"
+                    log_ok "已下移"
+                else log_warn "已在最后"; fi
+                ;;
+            3)
+                if (( pos > 0 )); then
+                    tmp_arr=("${MF_GH_PROXY_CANDIDATES[pos]}")
+                    for (( i = 0; i < ${#MF_GH_PROXY_CANDIDATES[@]}; i++ )); do
+                        (( i == pos )) && continue
+                        tmp_arr+=("${MF_GH_PROXY_CANDIDATES[i]}")
+                    done
+                    MF_GH_PROXY_CANDIDATES=("${tmp_arr[@]}")
+                    log_ok "已置顶"
+                else log_warn "已在最前"; fi
+                ;;
+            *) log_warn "已取消"; break_end; continue ;;
+            esac
+            mf_gh_candidates_save "${MF_GH_PROXY_CANDIDATES[@]}" || log_error "写入候选清单失败"
+            echo -e "${gl_hui}新顺序在缓存过期或执行「立即重新探测并切换」后生效${gl_bai}"
+            break_end
+            ;;
+        5)
+            if [[ -n "${MF_GH_PROXY:-}" ]]; then
+                log_warn "当前由 MF_GH_PROXY 手动指定，重探不生效；请先取消该环境变量"
+            else
+                MF_GH_PROXY_RESET=1 mf_gh_proxy_init
+                log_ok "已重新探测，当前加速: $gh_proxy"
+            fi
+            break_end
+            ;;
+        6)
+            echo -e "${gl_bai}逐个探测候选（每个最多 5 秒）...${gl_bai}"
+            for i in "${MF_GH_PROXY_CANDIDATES[@]}"; do
+                if mf_gh_probe "$i"; then
+                    echo -e "  ${gl_lv}[可用]${gl_bai} $i"
+                else
+                    echo -e "  ${gl_hong}[不可用]${gl_bai} $i"
+                fi
+            done
+            break_end
+            ;;
+        7)
+            read -r -e -p "$(echo -e "${gl_bai}恢复默认将覆盖自定义清单，确认？(y/N): ")" act || return 130
+            if [[ "$act" == "y" || "$act" == "Y" ]]; then
+                MF_GH_PROXY_CANDIDATES=(
+                    "https://gh-proxy.com/https://"
+                    "https://ghfast.top/https://"
+                    "https://gh.kejilion.pro/https://"
+                    "https://gh-proxy.net/https://"
+                )
+                mf_gh_candidates_save "${MF_GH_PROXY_CANDIDATES[@]}" && log_ok "已恢复默认候选清单" || log_error "写入候选清单失败"
+                echo -e "${gl_hui}执行「立即重新探测并切换」可立刻按默认顺序生效${gl_bai}"
+            fi
+            break_end
+            ;;
+        0) cancel_return "系统工具"; return 0 ;;
+        *) handle_invalid_input ;;
+        esac
+    done
+}
+
 # 系统工具菜单
 linux_Settings() {
     while true; do
@@ -39415,7 +39639,7 @@ linux_Settings() {
         echo -e "${gl_bufan}69. ${gl_bai}CPU详细信息显示     ${gl_bufan}70. ${gl_bai}PCI设备信息显示"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_bufan}71. ${gl_bai}展示所有系统信息    ${gl_bufan}72. ${gl_bai}磁盘测试工具"
-        echo -e "${gl_bufan}73. ${gl_bai}设置默认备份根目录"
+        echo -e "${gl_bufan}73. ${gl_bai}设置默认备份根目录    ${gl_bufan}74. ${gl_bai}管理 GitHub 加速链接"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回主菜单          ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -39495,6 +39719,7 @@ linux_Settings() {
         71) list_beautify_all ;;                # 展示所有系统信息
         72) disk_dd_test ;;                     # 磁盘测速工具
         73) mf_backup_root_set ;;               # 设置默认备份根目录
+        74) mf_gh_proxy_menu ;;                 # 管理 GitHub 加速链接
         0) cancel_return "主菜单"; mobufan ;;
         00 | 000 | 0000) exit_script ;;
         *) handle_invalid_input ;;
