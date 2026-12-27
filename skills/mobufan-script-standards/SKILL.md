@@ -8,7 +8,7 @@ description: "扩展或修改 mobufan.sh（服务器运维菜单脚本）时必�
 > 规范源文件：本目录 `skills/mobufan-script-standards/`（项目根目录下）。  
 > `~/.workbuddy/skills/` 与项目 `.workbuddy/skills/` 下的同名副本为镜像，修改时以本目录为准。
 
-目标脚本：`C:\Users\meimo\Downloads\sh\mobufan.sh`（单文件 Bash，65,232 行，`sh_v="2.2.3"`）。  
+目标脚本：`C:\Users\meimo\Downloads\sh\mobufan.sh`（单文件 Bash，65,304 行，`sh_v="2.2.4"`）。  
 本技能是**修改该脚本时的强制约束**，不是风格建议。违反规范的改动会导致脚本在 fnOS / iStoreOS / PVE 上行为不一致或引入安全缺陷。
 
 ## 使用流程
@@ -460,6 +460,37 @@ list_beautify_example() {
 
 **N78** 只读探测类命令（`docker ps` / `docker network ls` / `docker inspect` 等）的 stderr 必须静默（`2>/dev/null`），避免 Docker daemon 未启动时把英文错误直接打到中文菜单界面上；已有的 `(无网络)` / `(无运行中容器)` 提示即为降级兜底。
 
+**N79** 下载统一走 `mf_curl_download <输出文件> <url> [额外 curl 参数...]`，**禁止裸写 `curl ... 2>/dev/null`**（静默失败会让用户以为菜单卡死）：
+- 必须带 `--connect-timeout` + `--max-time` + `--speed-time` + `--speed-limit`，低速时立刻中断并给出可读错误，而不是耗满 `--max-time` 无反馈
+- 默认显示 `--progress-bar`；非交互环境（`mf_is_interactive` 为假）或 `MF_DL_QUIET=1` 时自动切 `--silent --show-error`
+- 环境变量：`MF_DL_MAX_TIME`（默认 180）、`MF_DL_SPEED_TIME`（默认 30）、`MF_DL_SPEED_LIMIT`（默认 1024 B/s）、`MF_DL_QUIET`
+- `mf_gh_download` 的两条分支（GitHub 加速池 / 非 GitHub 直连）均已改走该封装
+
+**N80** 远程脚本统一走 `mf_run_remote "<https-url>" [参数...]`，其内部**必须有执行超时上限**，避免远程脚本是交互式 TUI 或内部死循环时把整个菜单无限期挂住：
+- 下载前打印「正在下载远程脚本 + 地址」（`MF_REMOTE_PROMPT=0` 可跳过），避免长时间无反馈
+- 执行用 `timeout --foreground --kill-after=10 "$MF_REMOTE_MAX_TIME"`，默认 1800s；`rc=124` 报「执行超时已中止」、`rc=137` 报「被强制终止」
+- 仍保留 HTTPS 白名单（拒绝非 HTTPS）、空文件、`bash -n` 语法检查、sha256 校验四道闸门
+
+**N81** 调用**交互式远程脚本**时必须传参关闭其内部交互（LinuxMirrors 系列用 `--lang zh --source <源> --use-intranet-source false --protocol https --install-latest true --pure-mode`），不得裸调用：裸调用会让脚本停在语言/镜像源/版本选择器上，在菜单中表现为「卡死」。脚本内同源 `main.sh` 的调用已采用该模式（`--pure-mode`），`docker.sh` 的调用此前遗漏。
+- 需要保留交互时用环境变量显式开启（如 `MF_DOCKER_MIRROR_INTERACTIVE=1`），不允许默认走交互
+
+**N82** GitHub 链接按用途分两类，**加速前缀只用于下载，展示链接一律直连**：
+
+| 用途 | 判定 | 写法 |
+|---|---|---|
+| **下载**（脚本执行、文件拉取） | 目标含 `/raw/`、`releases/download`、`/archive/`、`.keys`，或由 `mf_gh_download` / `mf_run_remote` 处理 | 走 `${gh_proxy}` 加速前缀 |
+| **浏览器打开**（官网介绍、项目地址、应用商店链接、给用户照抄的提示地址） | 变量最终被 `echo` 打印，或写入 `docker_url` / `app_url` / `panelurl` | **写死 `https://github.com/...`，不套 `${gh_proxy}`** |
+
+- 原因：GitHub 加速站只转发文件下载路径，**代理前缀拼在仓库主页上会 403 或跳到落地页**，用户点「官网介绍」打不开
+- 同时禁止把 `${gh_proxy}` 套在**非 GitHub 域名**（如 `gitee.com`）上——加速池只认 `github.com` / `raw.githubusercontent.com`，套错等于拼出一个无效 URL
+- 归一化函数 `mf_gh_normalize_url` / `mf_gh_target_url` **内部必须保留 `${gh_proxy}`**，它们负责前缀剥离与重建，不是展示链接
+- 已落地：应用市场 23 处 `docker_url` / `app_url` / `panelurl` 与 1 处 fail2ban 提示改为直连；4 处 `gitee.com` 下载去掉误套的加速前缀
+
+**N83** 加速前缀拼接必须**剥掉目标 URL 自带的 `https://`**，否则会拼出 `https://gh.kejilion.pro/https://https://github.com/...`（双协议头，实测返回 403，而单协议头返回 200）：
+- `mf_gh_target_url` 统一用 `"${prefix}${url#https://}"`
+- `mf_gh_normalize_url` 同样用 `"${url#"$gh_proxy"}"` 反向剥离
+- 自检：`mf_gh_target_url "https://github.com/o/r/releases/download/v/f.zip" "https://gh.kejilion.pro/https://"` 的结果中**不得出现两个 `https://`**
+
 ## 扩展与既有代码的关系
 
 N26 / N27 / N29 / N62 / N63 / N64 / N65 / N70 已收敛（`sshpass -p`、`StrictHostKeyChecking=no`、`eval`、裸读 `/etc/os-release`、`EUID -ne 0` 均为 0；服务管理、容器探测与 Compose 命令走统一封装），剩余裸调用均为 N63/N65 明列的保留例外。
@@ -487,6 +518,11 @@ N26 / N27 / N29 / N62 / N63 / N64 / N65 / N70 已收敛（`sshpass -p`、`Strict
 - [ ] 自循环子菜单「0. 返回」`return 3`，调用方不补分隔线/ `break_end`（N76 补充）
 - [ ] 无伪命令残留（连字符拼词的非真实命令），列表输出走 `list_beautify_*`（N77）
 - [ ] 只读探测命令的 stderr 已静默，daemon 未启动时界面不出现英文错误（N78）
+- [ ] 下载走 `mf_curl_download`，带进度条与低速中断保护，不裸写 `curl ... 2>/dev/null`（N79）
+- [ ] 远程脚本走 `mf_run_remote`，有执行超时上限与下载提示（N80）
+- [ ] 交互式远程脚本已传参关闭内部交互，不裸调用（N81）
+- [ ] 展示用 GitHub 链接直连、下载链接才套加速前缀，非 GitHub 域名不套 `${gh_proxy}`（N82）
+- [ ] 加速前缀拼接无双 `https://`（N83）
 - [ ] 菜单项序号用 `${gl_bufan}`，例外项走白名单（N47）
 - [ ] 新增菜单项的显示行与 case 编号同步（N23）
 - [ ] 新增 `m` 别名同步进 `linux_m_info` 帮助表，且 `main()` 无遗漏分发（N23 补充）

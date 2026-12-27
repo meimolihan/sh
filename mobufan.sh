@@ -1,5 +1,5 @@
 #!/bin/bash
-sh_v="2.2.4"
+sh_v="2.2.5"
 
 # ===== 统一退出码常量（E01）=====
 readonly MF_EXIT_OK=0
@@ -3418,9 +3418,33 @@ mf_gh_target_url() {
     https://github.com/*.keys) printf '%s' "${prefix}${url#https://}" ;;
     https://github.com/*/raw/* | \
     https://github.com/*/releases/download/* | \
-    https://github.com/*/archive/*) printf '%s' "${prefix}${url}" ;;
+    https://github.com/*/archive/*) printf '%s' "${prefix}${url#https://}" ;;
     *) printf '%s' "$url" ;;   # api.github.com / releases 页面 / 非 GitHub 保持直连
     esac
+}
+
+# 用法: mf_curl_download <输出文件> <url> [额外 curl 参数...]
+# 统一下载：显示进度条 + 低速中断保护（弱网/大文件时避免长时间无反馈，表现为界面卡死）
+# 环境变量：MF_DL_MAX_TIME（单次最大秒数，默认 180）、MF_DL_SPEED_TIME（低速判定秒数，默认 30）
+#           MF_DL_SPEED_LIMIT（最低速率 B/s，默认 1024）、MF_DL_QUIET（设为 1 时不显示进度条）
+mf_curl_download() {
+    local out="$1" url="$2"
+    shift 2
+    local max_time="${MF_DL_MAX_TIME:-180}"
+    local speed_time="${MF_DL_SPEED_TIME:-30}"
+    local speed_limit="${MF_DL_SPEED_LIMIT:-1024}"
+    local progress=(--progress-bar)
+    # 非交互环境或显式静默时不显示进度条（进度条依赖 stderr 终端）
+    if [[ "${MF_DL_QUIET:-0}" == "1" ]] || ! mf_is_interactive; then
+        progress=(--silent --show-error)
+    fi
+    curl -fL "${progress[@]}" \
+        --connect-timeout 8 \
+        --max-time "$max_time" \
+        --speed-time "$speed_time" \
+        --speed-limit "$speed_limit" \
+        -A "Mozilla/5.0" \
+        "$@" -o "$out" "$url"
 }
 
 # 用法: mf_gh_download <url> <输出文件> [额外 curl 参数...]
@@ -3430,13 +3454,14 @@ mf_gh_download() {
     command -v curl &>/dev/null || return 1
     url="$(mf_gh_normalize_url "$url")"
     if ! mf_gh_accelerable "$url"; then
-        curl -fsSL --connect-timeout 8 --max-time 180 -A "Mozilla/5.0" "$@" -o "$out" "$url" 2>/dev/null
+        # 非 GitHub 地址：带进度条 + 低速中断保护，避免弱网下长时间无反馈（表现为界面卡死）
+        mf_curl_download "$out" "$url" "$@"
         return $?
     fi
     while IFS= read -r p; do
         [[ -n "$p" ]] || continue
         target="$(mf_gh_target_url "$url" "$p")"
-        if curl -fsSL --connect-timeout 8 --max-time 180 -A "Mozilla/5.0" "$@" -o "$out" "$target" 2>/dev/null && [[ -s "$out" ]]; then
+        if mf_curl_download "$out" "$target" "$@" && [[ -s "$out" ]]; then
             [[ "$p" == "https://" ]] || gh_proxy="$p"
             ok=1
             break
@@ -3580,6 +3605,12 @@ mf_run_remote() {
     fi
     local tmp rc=0
     tmp=$(mktemp /tmp/mf_remote.XXXXXX) || return 1
+    if [[ "${MF_REMOTE_PROMPT:-1}" == "1" ]]; then
+        echo -e "${gl_huang}正在下载远程脚本 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        echo -e "${gl_bai}地址: ${gl_lv}${url}${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    fi
     if ! mf_gh_download "$url" "$tmp"; then
         log_error "远程脚本下载失败: $url"
         rc=1
@@ -3600,7 +3631,19 @@ mf_run_remote() {
         fi
     fi
     if ((rc == 0)); then
-        bash "$tmp" "$@" || rc=$?
+        # 远程脚本可能是交互式 TUI：加执行超时上限，避免异常时无限期挂起整个菜单
+        local max_time="${MF_REMOTE_MAX_TIME:-1800}"
+        if command -v timeout &>/dev/null; then
+            timeout --foreground --kill-after=10 "$max_time" bash "$tmp" "$@" || rc=$?
+        else
+            bash "$tmp" "$@" || rc=$?
+        fi
+        # 124 = timeout 触发；137 = 被 KILL
+        if ((rc == 124)); then
+            log_error "远程脚本执行超时（${max_time}s）已中止: $url"
+        elif ((rc == 137)); then
+            log_error "远程脚本被强制终止: $url"
+        fi
     fi
     rm -f "$tmp"
     return "$rc"
@@ -12309,7 +12352,7 @@ ldnmp_v() {
 install_ldnmp_conf() {
 
     cd /home && mkdir -p web/html web/mysql web/certs web/conf.d web/stream.d web/redis web/log/nginx && touch web/docker-compose.yml
-    wget -O /etc/nginx/nginx.conf "${gh_proxy}gitee.com/meimolihan/script/raw/master/nginx/nginx.conf"
+    wget -O /etc/nginx/nginx.conf "https://gitee.com/meimolihan/script/raw/master/nginx/nginx.conf"
 
     default_server_ssl
 
@@ -12557,7 +12600,7 @@ add_db() {
 
 reverse_proxy() {
     ip_address
-    wget -O "/etc/nginx/conf.d/$yuming.conf" "${gh_proxy}gitee.com/meimolihan/script/raw/master/nginx/reverse-proxy.conf"
+    wget -O "/etc/nginx/conf.d/$yuming.conf" "https://gitee.com/meimolihan/script/raw/master/nginx/reverse-proxy.conf"
     sed -i "s|yuming.com|${yuming}|g" "/etc/nginx/conf.d/${yuming}.conf"
     sed -i "s/0.0.0.0/$ipv4_address/g" /etc/nginx/conf.d/"$yuming".conf
     sed -i "s|0000|$duankou|g" /etc/nginx/conf.d/"$yuming".conf
@@ -12677,7 +12720,7 @@ nginx_waf() {
     local mode=$1
 
     if ! grep -q "kjlion/nginx:alpine" /etc/nginx/docker-compose.yml; then
-        wget -O /etc/nginx/nginx.conf "${gh_proxy}gitee.com/meimolihan/script/raw/master/nginx/nginx.conf"
+        wget -O /etc/nginx/nginx.conf "https://gitee.com/meimolihan/script/raw/master/nginx/nginx.conf"
     fi
 
     if [ "$mode" == "on" ]; then
@@ -12825,7 +12868,7 @@ nginx_zstd() {
     local mode=$1
 
     if ! grep -q "kjlion/nginx:alpine" /etc/nginx/docker-compose.yml; then
-        wget -O /etc/nginx/nginx.conf "${gh_proxy}gitee.com/meimolihan/script/raw/master/nginx/nginx.conf"
+        wget -O /etc/nginx/nginx.conf "https://gitee.com/meimolihan/script/raw/master/nginx/nginx.conf"
     fi
 
     if [ "$mode" == "on" ]; then
@@ -16599,7 +16642,7 @@ fetch_github_ssh_keys() {
     echo "  5. 点击 Add SSH key 完成添加"
     echo ""
     echo "添加完成后，GitHub 会公开提供您的所有公钥，地址为："
-    echo "  ${gh_proxy}github.com/您的用户名.keys"
+    echo "  https://github.com/您的用户名.keys"
     echo ""
 
     if [[ -z "${username}" ]]; then
@@ -22752,7 +22795,36 @@ remove_user_from_docker() {
 # Docker更换源
 install_docker_via_mirrors() {
     clear
-    mf_run_remote "https://linuxmirrors.cn/docker.sh"
+    echo -e "${gl_zi}>>> Docker更换源${gl_bai}"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    echo -e "${gl_huang}将使用 linuxmirrors.cn 的 docker.sh 脚本更换 Docker CE 软件源与镜像仓库${gl_bai}"
+    echo -e "${gl_bai}该脚本需联网下载（约 120KB），弱网下可能耗时较久，请勿中断${gl_bai}"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+
+    # 远程脚本默认为全交互 TUI（语言/镜像源/版本均需选择），在菜单中易表现为"卡死"。
+    # 这里改为参数化调用：指定语言与国内源，跳过全部交互选择，行为与同源 main.sh 的
+    # --pure-mode 用法保持一致。
+    local rc=0
+    if [[ "${MF_DOCKER_MIRROR_INTERACTIVE:-0}" == "1" ]]; then
+        mf_run_remote "https://linuxmirrors.cn/docker.sh" --lang zh || rc=$?
+    else
+        mf_run_remote "https://linuxmirrors.cn/docker.sh" \
+            --lang zh \
+            --source mirrors.aliyun.com/docker-ce \
+            --use-intranet-source false \
+            --protocol https \
+            --install-latest true \
+            --pure-mode || rc=$?
+    fi
+
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    if ((rc == 0)); then
+        log_ok "Docker 源更换流程执行完成"
+    else
+        log_error "Docker 源更换流程执行失败（返回码 ${rc}）"
+    fi
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    return "$rc"
 }
 
 # 编辑daemon.json文件
@@ -23743,7 +23815,7 @@ docker_install_qinglong() {
     }
 
     local docker_describe="青龙面板是一个定时任务管理平台"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv} ${gh_proxy}github.com/whyour/qinglong${gl_bai}"
+    local docker_url="${gl_bai}官网介绍: ${gl_lv} https://github.com/whyour/qinglong${gl_bai}"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -23807,7 +23879,7 @@ docker_install_easyimage() {
     }
 
     local docker_describe="简单图床是一个简单的图床程序"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv} ${gh_proxy}github.com/icret/EasyImages2.0${gl_bai}"
+    local docker_url="${gl_bai}官网介绍: ${gl_lv} https://github.com/icret/EasyImages2.0${gl_bai}"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -23854,7 +23926,7 @@ docker_install_looking_glass() {
     }
 
     local docker_describe="Speedtest测速面板是一个VPS网速测试工具，多项测试功能，还可以实时监控VPS进出站流量"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv} ${gh_proxy}github.com/wikihost-opensource/als${gl_bai}"
+    local docker_url="${gl_bai}官网介绍: ${gl_lv} https://github.com/wikihost-opensource/als${gl_bai}"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -24019,7 +24091,7 @@ docker_install_vscode() {
     }
 
     local docker_describe="VScode是一款强大的在线代码编写工具"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv} ${gh_proxy}github.com/coder/code-server${gl_bai}"
+    local docker_url="${gl_bai}官网介绍: ${gl_lv} https://github.com/coder/code-server${gl_bai}"
     local docker_use="sleep_fractional 3"
     local docker_passwd="docker exec vscode-web cat /home/coder/.config/code-server/config.yaml"
     local app_size="1"
@@ -24044,7 +24116,7 @@ docker_install_uptime_kuma() {
     }
 
     local docker_describe="Uptime Kuma 易于使用的自托管监控工具"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv} ${gh_proxy}github.com/louislam/uptime-kuma${gl_bai}"
+    local docker_url="${gl_bai}官网介绍: ${gl_lv} https://github.com/louislam/uptime-kuma${gl_bai}"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -24064,7 +24136,7 @@ docker_install_memos() {
     }
 
     local docker_describe="Memos是一款轻量级、自托管的备忘录中心"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv} ${gh_proxy}github.com/usememos/memos${gl_bai}"
+    local docker_url="${gl_bai}官网介绍: ${gl_lv} https://github.com/usememos/memos${gl_bai}"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -24166,7 +24238,7 @@ docker_install_dockge() {
     }
 
     local docker_describe="dockge是一个可视化的docker-compose容器管理面板"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv} ${gh_proxy}github.com/louislam/dockge${gl_bai}"
+    local docker_url="${gl_bai}官网介绍: ${gl_lv} https://github.com/louislam/dockge${gl_bai}"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -24186,7 +24258,7 @@ docker_install_speedtest() {
     }
 
     local docker_describe="librespeed是用Javascript实现的轻量级速度测试工具，即开即用"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv} ${gh_proxy}github.com/librespeed/speedtest${gl_bai}"
+    local docker_url="${gl_bai}官网介绍: ${gl_lv} https://github.com/librespeed/speedtest${gl_bai}"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -24271,7 +24343,7 @@ docker_install_s_pdf() {
     }
 
     local docker_describe="这是一个强大的本地托管基于 Web 的 PDF 操作工具，使用 docker，允许您对 PDF 文件执行各种操作，例如拆分合并、转换、重新组织、添加图像、旋转、压缩等。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}${gh_proxy}github.com/Stirling-Tools/Stirling-PDF${gl_bai}"
+    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/Stirling-Tools/Stirling-PDF${gl_bai}"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -24341,7 +24413,7 @@ docker_install_pingvin_share() {
     }
 
     local docker_describe="Pingvin Share 是一个可自建的文件分享平台，是 WeTransfer 的一个替代品"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}${gh_proxy}github.com/stonith404/pingvin-share${gl_bai}"
+    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/stonith404/pingvin-share${gl_bai}"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -24367,7 +24439,7 @@ docker_install_moments() {
     }
 
     local docker_describe="极简朋友圈，高仿微信朋友圈，记录你的美好生活"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}${gh_proxy}github.com/kingwrcy/moments?tab=readme-ov-file${gl_bai}"
+    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/kingwrcy/moments?tab=readme-ov-file${gl_bai}"
     local docker_use="echo \"账号: admin 密码: a123456\""
     local docker_passwd=""
     local app_size="1"
@@ -24390,7 +24462,7 @@ docker_install_lobe_chat() {
     }
 
     local docker_describe="LobeChat聚合市面上主流的AI大模型，ChatGPT/Claude/Gemini/Groq/Ollama"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}${gh_proxy}github.com/lobehub/lobe-chat${gl_bai}"
+    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/lobehub/lobe-chat${gl_bai}"
     local docker_use=""
     local docker_passwd=""
     local app_size="2"
@@ -24410,7 +24482,7 @@ docker_install_myip() {
     }
 
     local docker_describe="是一个多功能IP工具箱，可以查看自己IP信息及连通性，用网页面板呈现"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}${gh_proxy}github.com/jason5ng32/MyIP/blob/main/README_ZH.md${gl_bai}"
+    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/jason5ng32/MyIP/blob/main/README_ZH.md${gl_bai}"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -24445,7 +24517,7 @@ docker_install_bililive() {
     }
 
     local docker_describe="Bililive-go是一个支持多种直播平台的直播录制工具"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}${gh_proxy}github.com/hr3lxphr6j/bililive-go${gl_bai}"
+    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/hr3lxphr6j/bililive-go${gl_bai}"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -24465,7 +24537,7 @@ docker_install_webssh() {
     }
 
     local docker_describe="简易在线ssh连接工具和sftp工具"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}${gh_proxy}github.com/Jrohy/webssh${gl_bai}"
+    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/Jrohy/webssh${gl_bai}"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -24479,7 +24551,7 @@ docker_install_haozi_panel() {
     local app_id="41"
     local lujing='[ -d "/www/server/panel" ]'
     local panelname="AcePanel (原耗子面板)"
-    local panelurl="官方地址: ${gh_proxy}github.com/TheTNB/panel | 快速安装脚本: https://dl.acepanel.net/helper.sh"
+    local panelurl="官方地址: https://github.com/TheTNB/panel | 快速安装脚本: https://dl.acepanel.net/helper.sh"
 
     panel_app_install() {
         mkdir -p ~/haozi && cd ~/haozi || return
@@ -24518,7 +24590,7 @@ docker_install_nexterm() {
             germannewsmaker/nexterm:latest
     }
     local docker_describe="nexterm是一款强大的在线SSH/VNC/RDP连接工具，支持Docker、Proxmox容器管理和双因素认证。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}${gh_proxy}github.com/gnmyt/Nexterm${gl_bai}"
+    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/gnmyt/Nexterm${gl_bai}"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -24596,7 +24668,7 @@ docker_install_ghproxy() {
         docker run -d --name ghproxy --restart=always -p "${docker_port}":8080 -v /home/docker/ghproxy/config:/data/ghproxy/config wjqserver/ghproxy:latest
     }
     local docker_describe="使用Go实现的GHProxy，用于加速Git clone、raw、releases等GitHub资源拉取，支持反代Docker/GHCR镜像仓库。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}${gh_proxy}github.com/WJQSERVER-STUDIO/ghproxy${gl_bai}"
+    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/WJQSERVER-STUDIO/ghproxy${gl_bai}"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -24658,7 +24730,7 @@ docker_install_node_exporter() {
             prom/node-exporter
     }
     local docker_describe="Prometheus的Node Exporter，用于采集主机硬件和操作系统指标，如CPU、内存、磁盘、网络等。需部署在被监控主机上。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}${gh_proxy}github.com/prometheus/node_exporter${gl_bai}"
+    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/prometheus/node_exporter${gl_bai}"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -24684,7 +24756,7 @@ docker_install_cadvisor() {
             ghcr.io/google/cadvisor:latest
     }
     local docker_describe="cAdvisor (Container Advisor)，Google开源的容器资源监控工具，收集、聚合和处理运行中容器的资源使用与性能数据。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}${gh_proxy}github.com/google/cadvisor${gl_bai}"
+    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/google/cadvisor${gl_bai}"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -24704,7 +24776,7 @@ docker_install_changedetection() {
             --name changedetection dgtlmoon/changedetection.io:latest
     }
     local docker_describe="changedetection.io 网站变化检测工具，监控网页内容变化，支持价格跟踪、库存提醒、JSON API监控，可通过多种方式发送通知。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}${gh_proxy}github.com/dgtlmoon/changedetection.io${gl_bai}"
+    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/dgtlmoon/changedetection.io${gl_bai}"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -24733,7 +24805,7 @@ docker_install_dpanel() {
             dpanel/dpanel:lite
     }
     local docker_describe="Docker可视化面板系统，提供完善的docker管理功能，支持批量操作、镜像管理、容器监控等。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}${gh_proxy}github.com/donknap/dpanel${gl_bai}"
+    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/donknap/dpanel${gl_bai}"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -24751,7 +24823,7 @@ docker_install_llama3() {
         docker run -d -p "${docker_port}":8080 -v /home/docker/ollama:/root/.ollama -v /home/docker/ollama/open-webui:/app/backend/data --name ollama --restart=always ghcr.io/open-webui/open-webui:ollama
     }
     local docker_describe="OpenWebUI一款大语言模型网页框架，接入全新的llama3大语言模型，支持本地部署和私有化AI应用。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}${gh_proxy}github.com/open-webui/open-webui${gl_bai}"
+    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/open-webui/open-webui${gl_bai}"
     local docker_use="docker exec ollama ollama run llama3.2:1b"
     local docker_passwd=""
     local app_size="5"
@@ -24802,7 +24874,7 @@ docker_install_deepseek() {
         docker run -d -p "${docker_port}":8080 -v /home/docker/ollama:/root/.ollama -v /home/docker/ollama/open-webui:/app/backend/data --name ollama --restart=always ghcr.io/open-webui/open-webui:ollama
     }
     local docker_describe="OpenWebUI一款大语言模型网页框架，接入全新的DeepSeek R1大语言模型，支持本地部署和私有化AI应用。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}${gh_proxy}github.com/open-webui/open-webui${gl_bai}"
+    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/open-webui/open-webui${gl_bai}"
     local docker_use="docker exec ollama ollama run deepseek-r1:1.5b"
     local docker_passwd=""
     local app_size="5"
@@ -24851,7 +24923,7 @@ docker_install_new_api() {
     local app_id="59"
     local app_name="NewAPI"
     local app_text="新一代大模型网关与AI资产管理系统，支持多模型API统一接入、负载均衡、权限管理和使用统计。"
-    local app_url="官方网站: ${gh_proxy}github.com/Calcium-Ion/new-api"
+    local app_url="官方网站: https://github.com/Calcium-Ion/new-api"
     local docker_name="new-api"
     local docker_port="8059"
     local app_size="3"
@@ -24897,7 +24969,7 @@ docker_install_jumpserver() {
     local app_id="60"
     local app_name="JumpServer开源堡垒机"
     local app_text="是一个开源的特权访问管理 (PAM) 工具，该程序占用80端口不支持添加域名访问了。提供安全、高效的服务器、数据库、网络设备等资产访问管理。"
-    local app_url="官方介绍: ${gh_proxy}github.com/jumpserver/jumpserver"
+    local app_url="官方介绍: https://github.com/jumpserver/jumpserver"
     local docker_name="jms_web"
     local docker_port="80"
     local app_size="2"
@@ -24944,7 +25016,7 @@ docker_install_libretranslate() {
             --load-only ko,zt,zh,en,ja,pt,es,fr,de,ru
     }
     local docker_describe="免费开源机器翻译 API，完全自托管，它的翻译引擎由开源Argos Translate库提供支持，支持100多种语言。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}${gh_proxy}github.com/LibreTranslate/LibreTranslate${gl_bai}"
+    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/LibreTranslate/LibreTranslate${gl_bai}"
     local docker_use=""
     local docker_passwd=""
     local app_size="5"
@@ -24956,7 +25028,7 @@ docker_install_ragflow() {
     local app_id="62"
     local app_name="RAGFlow知识库"
     local app_text="基于深度文档理解的开源 RAG（检索增强生成）引擎，支持多格式文档解析和智能问答。"
-    local app_url="官方网站: ${gh_proxy}github.com/infiniflow/ragflow"
+    local app_url="官方网站: https://github.com/infiniflow/ragflow"
     local docker_name="ragflow-server"
     local docker_port="8062"
     local app_size="8"
@@ -25000,7 +25072,7 @@ docker_install_open_webui() {
         docker run -d -p "${docker_port}":8080 -v /home/docker/open-webui:/app/backend/data --name open-webui --restart=always ghcr.io/open-webui/open-webui:main
     }
     local docker_describe="OpenWebUI一款大语言模型网页框架，官方精简版本，支持各大模型API接入，提供简洁的用户界面。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}${gh_proxy}github.com/open-webui/open-webui${gl_bai}"
+    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/open-webui/open-webui${gl_bai}"
     local docker_use=""
     local docker_passwd=""
     local app_size="3"
@@ -25018,7 +25090,7 @@ docker_install_it_tools() {
         docker run -d --name it-tools --restart=always -p "${docker_port}":80 corentinth/it-tools:latest
     }
     local docker_describe="对开发人员和 IT 工作者来说非常有用的工具集合，包含编码、加密、网络、文本处理等多种实用工具。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}${gh_proxy}github.com/CorentinTh/it-tools${gl_bai}"
+    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/CorentinTh/it-tools${gl_bai}"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -25049,7 +25121,7 @@ docker_install_n8n() {
         block_container_port "$docker_name" "$ipv4_address"
     }
     local docker_describe="是一款功能强大的自动化工作流平台，支持低代码方式构建自动化流程，集成数百种应用和服务。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}${gh_proxy}github.com/n8n-io/n8n${gl_bai}"
+    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/n8n-io/n8n${gl_bai}"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -25077,7 +25149,7 @@ docker_install_ddns_go() {
             jeessy/ddns-go
     }
     local docker_describe="自动将你的公网 IP（IPv4/IPv6）实时更新到各大 DNS 服务商，实现动态域名解析，支持阿里云、腾讯云、Cloudflare等。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}${gh_proxy}github.com/jeessy2/ddns-go${gl_bai}"
+    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/jeessy2/ddns-go${gl_bai}"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -25224,7 +25296,7 @@ docker_install_libretv() {
             bestzwei/libretv:latest
     }
     local docker_describe="免费在线视频搜索与观看平台，聚合多个视频源，提供简洁的观看体验。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}${gh_proxy}github.com/LibreSpark/LibreTV${gl_bai}"
+    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/LibreSpark/LibreTV${gl_bai}"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -25290,7 +25362,7 @@ docker_install_melody() {
             foamzou/melody:latest
     }
     local docker_describe="你的音乐精灵，旨在帮助你更好地管理音乐，支持歌单同步、歌词显示和在线播放。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}${gh_proxy}github.com/foamzou/melody${gl_bai}"
+    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/foamzou/melody${gl_bai}"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -25312,7 +25384,7 @@ docker_install_dosgame() {
             oldiy/dosgame-web-docker:latest
     }
     local docker_describe="是一个中文DOS游戏合集网站，包含多款经典DOS游戏，支持在线即玩。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}${gh_proxy}github.com/rwv/chinese-dos-games${gl_bai}"
+    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/rwv/chinese-dos-games${gl_bai}"
     local docker_use=""
     local docker_passwd=""
     local app_size="2"
@@ -25341,7 +25413,7 @@ docker_install_xunlei() {
             cnk3x/xunlei
     }
     local docker_describe="迅雷你的离线高速BT磁力下载工具，支持Docker部署，提供Web管理界面。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}${gh_proxy}github.com/cnk3x/xunlei${gl_bai}"
+    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/cnk3x/xunlei${gl_bai}"
     local docker_use="echo \"手机登录迅雷，再输入邀请码，邀请码: 迅雷牛通\""
     local docker_passwd=""
     local app_size="1"
@@ -25353,7 +25425,7 @@ docker_install_pandawiki() {
     local app_id="78"
     local app_name="PandaWiki"
     local app_text="PandaWiki是一款AI大模型驱动的开源智能文档管理系统，强烈建议不要自定义端口部署。支持多人协作、版本控制和全文搜索。"
-    local app_url="官方介绍: ${gh_proxy}github.com/chaitin/PandaWiki"
+    local app_url="官方介绍: https://github.com/chaitin/PandaWiki"
     local docker_name="panda-wiki-nginx"
     local docker_port="2443"
     local app_size="2"
@@ -25564,7 +25636,7 @@ docker_install_komari() {
             ghcr.io/komari-monitor/komari:latest
     }
     local docker_describe="轻量级的自托管服务器监控工具，支持系统指标监控、服务状态检测和告警通知。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}${gh_proxy}github.com/komari-monitor/komari/tree/main${gl_bai}"
+    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/komari-monitor/komari/tree/main${gl_bai}"
     local docker_use="echo \"默认账号: admin  默认密码: 1212156\""
     local docker_passwd=""
     local app_size="1"
@@ -25589,7 +25661,7 @@ docker_install_wallos() {
             bellamy/wallos:latest
     }
     local docker_describe="开源个人订阅追踪器，可用于财务管理，支持多用户、多货币和订阅到期提醒。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}${gh_proxy}github.com/ellite/Wallos${gl_bai}"
+    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/ellite/Wallos${gl_bai}"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -25601,7 +25673,7 @@ docker_install_immich() {
     local app_id="85"
     local app_name="immich图片视频管理器"
     local app_text="高性能自托管照片和视频管理解决方案，支持人脸识别、地理位置标记和多人共享。"
-    local app_url="官网介绍: ${gh_proxy}github.com/immich-app/immich"
+    local app_url="官网介绍: https://github.com/immich-app/immich"
     local docker_name="immich_server"
     local docker_port="8085"
     local app_size="3"
@@ -25676,7 +25748,7 @@ docker_install_synctv() {
             synctvorg/synctv
     }
     local docker_describe="远程一起观看电影和直播的程序。它提供了同步观影、直播、聊天等功能，支持多平台。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}${gh_proxy}github.com/synctv-org/synctv${gl_bai}"
+    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/synctv-org/synctv${gl_bai}"
     local docker_use="echo \"初始账号和密码: root  登陆后请及时修改登录密码\""
     local docker_passwd=""
     local app_size="1"
@@ -25723,7 +25795,7 @@ docker_install_file_code_box() {
             lanol/filecodebox:latest
     }
     local docker_describe="匿名口令分享文本和文件，像拿快递一样取文件，支持文件加密和过期时间设置。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}${gh_proxy}github.com/vastsa/FileCodeBox${gl_bai}"
+    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/vastsa/FileCodeBox${gl_bai}"
     local docker_use="echo \"访问地址后面带 /#/admin 访问管理员页面\""
     local docker_passwd="echo \"管理员密码: FileCodeBox2023\""
     local app_size="1"
@@ -25778,7 +25850,7 @@ docker_install_gitea() {
     local app_id="91"
     local app_name="gitea私有代码仓库"
     local app_text="免费新一代的代码托管平台，提供接近 GitHub 的使用体验，支持Git代码托管、Issue跟踪、Wiki等。"
-    local app_url="官方网站: ${gh_proxy}github.com/go-gitea/gitea"
+    local app_url="官方网站: https://github.com/go-gitea/gitea"
     local docker_name="gitea"
     local docker_port="8091"
     local app_size="2"
@@ -25853,7 +25925,7 @@ docker_install_dufs() {
             "${docker_img}" /data -A
     }
     local docker_describe="极简静态文件服务器，支持上传下载、WebDAV、访问控制、压缩下载等功能。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}${gh_proxy}github.com/sigoden/dufs${gl_bai}"
+    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/sigoden/dufs${gl_bai}"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -25879,7 +25951,7 @@ docker_install_gopeed() {
             "${docker_img}" -u "${app_use}" -p "${app_passwd}"
     }
     local docker_describe="分布式高速下载工具，支持多种协议（HTTP、BitTorrent、Magnet），支持跨平台和浏览器扩展。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}${gh_proxy}github.com/GopeedLab/gopeed${gl_bai}"
+    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/GopeedLab/gopeed${gl_bai}"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -25930,7 +26002,7 @@ docker_install_2fauth() {
     local app_id="96"
     local app_name="2FAuth自托管二步验证器"
     local app_text="自托管的双重身份验证 (2FA) 账户管理和验证码生成工具，替代Google Authenticator，支持TOTP和HOTP。"
-    local app_url="官方网站: ${gh_proxy}github.com/Bubka/2FAuth"
+    local app_url="官方网站: https://github.com/Bubka/2FAuth"
     local docker_name="2fauth"
     local docker_port="8096"
     local app_size="1"
@@ -26088,7 +26160,7 @@ docker_install_dsm() {
     local app_id="99"
     local app_name="dsm群晖虚拟机"
     local app_text="Docker容器中的虚拟DSM，在非Synology硬件上运行Synology DiskStation Manager系统。"
-    local app_url="官方网站: ${gh_proxy}github.com/vdsm/virtual-dsm"
+    local app_url="官方网站: https://github.com/vdsm/virtual-dsm"
     local docker_name="dsm"
     local docker_port="8099"
     local app_size="16"
@@ -26147,7 +26219,7 @@ docker_install_syncthing() {
             syncthing/syncthing:latest
     }
     local docker_describe="开源的点对点文件同步工具，类似于 Dropbox、Resilio Sync，但完全去中心化，支持多设备实时同步。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}${gh_proxy}github.com/syncthing/syncthing${gl_bai}"
+    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/syncthing/syncthing${gl_bai}"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -26159,7 +26231,7 @@ docker_install_moneyprinterturbo() {
     local app_id="101"
     local app_name="AI视频生成工具"
     local app_text="MoneyPrinterTurbo是一款使用AI大模型合成高清短视频的工具，支持自动生成文案、素材、字幕和背景音乐。"
-    local app_url="官方网站: ${gh_proxy}github.com/harry0703/MoneyPrinterTurbo"
+    local app_url="官方网站: https://github.com/harry0703/MoneyPrinterTurbo"
     local docker_name="moneyprinterturbo"
     local docker_port="8101"
     local app_size="3"
@@ -26206,7 +26278,7 @@ docker_install_vocechat() {
             privoce/vocechat-server:latest
     }
     local docker_describe="是一款支持独立部署的个人云社交媒体聊天服务，支持实时聊天、文件共享和群组功能。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}${gh_proxy}github.com/Privoce/vocechat-web${gl_bai}"
+    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/Privoce/vocechat-web${gl_bai}"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -26218,7 +26290,7 @@ docker_install_umami() {
     local app_id="103"
     local app_name="Umami网站统计工具"
     local app_text="开源、轻量、隐私友好的网站分析工具，类似于GoogleAnalytics，支持多网站、自定义事件和仪表板。"
-    local app_url="官方网站: ${gh_proxy}github.com/umami-software/umami"
+    local app_url="官方网站: https://github.com/umami-software/umami"
     local docker_name="umami-umami-1"
     local docker_port="8103"
     local app_size="1"
@@ -26278,7 +26350,7 @@ docker_install_siyuan() {
             --accessAuthCode="${app_passwd}"
     }
     local docker_describe="思源笔记是一款隐私优先的知识管理系统，支持块级引用、双向链接、Markdown实时渲染。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}${gh_proxy}github.com/siyuan-note/siyuan${gl_bai}"
+    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/siyuan-note/siyuan${gl_bai}"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -26300,7 +26372,7 @@ docker_install_drawnix() {
             pubuzhixing/drawnix
     }
     local docker_describe="是一款强大的开源白板工具，集成思维导图、流程图、画笔、图片插入等功能。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}${gh_proxy}github.com/plait-board/drawnix${gl_bai}"
+    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/plait-board/drawnix${gl_bai}"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -26325,7 +26397,7 @@ docker_install_pansou() {
             ghcr.io/fish2018/pansou-web
     }
     local docker_describe="PanSou是一个高性能的网盘资源搜索API服务，支持Telegram频道搜索和自定义插件搜索。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}${gh_proxy}github.com/fish2018/pansou${gl_bai}"
+    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/fish2018/pansou${gl_bai}"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -26337,7 +26409,7 @@ docker_install_langbot() {
     local app_id="108"
     local app_name="LangBot聊天机器人"
     local app_text="是一个开源的大语言模型原生即时通信机器人开发平台，支持Slack、Discord、Telegram、微信等多平台。"
-    local app_url="官方网站: ${gh_proxy}github.com/langbot-app/LangBot"
+    local app_url="官方网站: https://github.com/langbot-app/LangBot"
     local docker_name="langbot_plugin_runtime"
     local docker_port="8108"
     local app_size="1"
@@ -26386,7 +26458,7 @@ docker_install_md() {
             streamerzero/md
     }
     local docker_describe="MD云文档，基于Markdown的在线文档服务器，支持OpenAPI文档展示。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}${gh_proxy}gitee.com/streamerzero/md${gl_bai}"
+    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://gitee.com/streamerzero/md${gl_bai}"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -26457,7 +26529,7 @@ docker_install_taosync() {
             "${docker_img}"
     }
     local docker_describe="TaoSync网盘同步工具，支持多种网盘之间的文件同步，包括百度网盘、阿里云盘等。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}${gh_proxy}github.com/dr34m-cn/taosync${gl_bai}"
+    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/dr34m-cn/taosync${gl_bai}"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -26482,7 +26554,7 @@ docker_install_musicn() {
             msc -q
     }
     local docker_describe="Musicn音乐下载工具，支持从多个音乐平台下载无损音乐，包括QQ音乐、网易云音乐等。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}${gh_proxy}github.com/wy580477/musicn-container${gl_bai}"
+    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/wy580477/musicn-container${gl_bai}"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -26507,7 +26579,7 @@ docker_install_aipan() {
             "${docker_img}"
     }
     local docker_describe="AiPan网盘搜索工具，聚合多个网盘资源，支持关键词搜索和分类浏览。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}${gh_proxy}github.com/unilei/aipan-netdisk-search${gl_bai}"
+    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/unilei/aipan-netdisk-search${gl_bai}"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -26538,7 +26610,7 @@ docker_install_vert() {
             "${docker_img}"
     }
     local docker_describe="VERT文件格式转换器，支持多种文件格式转换，包括视频、音频、图片、文档等。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}${gh_proxy}github.com/VERT-sh/VERT${gl_bai}"
+    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/VERT-sh/VERT${gl_bai}"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -26564,7 +26636,7 @@ docker_install_easynode() {
             "${docker_img}"
     }
     local docker_describe="EasyNode网页SSH工具，提供Web界面的SSH客户端，支持多服务器管理和快速连接。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}${gh_proxy}github.com/chaos-zhu/easynode${gl_bai}"
+    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/chaos-zhu/easynode${gl_bai}"
     local docker_use="sleep_fractional 3"
     local docker_passwd="docker logs easynode"
     local app_size="1"
@@ -26588,7 +26660,7 @@ docker_install_mind_map() {
             "${docker_img}"
     }
     local docker_describe="MindMap思维导图，基于Web的在线思维导图工具，支持拖拽、节点样式自定义。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}${gh_proxy}github.com/wanglin2/mind-map${gl_bai}"
+    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/wanglin2/mind-map${gl_bai}"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -26636,7 +26708,7 @@ docker_install_random() {
     safe_wget gitee.com/meimolihan/script/raw/master/nginx/random/landscape/pc-002.webp
 
     local docker_describe="Random随机壁纸API，提供随机返回壁纸图片的API接口，支持多种分类和分辨率。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}${gh_proxy}github.com/meimolihan/random-pic-api${gl_bai}"
+    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/meimolihan/random-pic-api${gl_bai}"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -26660,7 +26732,7 @@ docker_install_hd_icons() {
             xushier/hd-icons:latest
     }
     local docker_describe="HD-Icons高清图标库，包含多种风格的应用程序图标，支持图标搜索和预览。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}${gh_proxy}github.com/xushier/HD-Icons${gl_bai}"
+    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/xushier/HD-Icons${gl_bai}"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -26683,7 +26755,7 @@ docker_install_metube() {
             ghcr.io/alexta69/metube
     }
     local docker_describe="MeTube是一个视频下载工具，支持YouTube、Bilibili、Twitter等多个视频平台。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}${gh_proxy}github.com/alexta69/metube${gl_bai}"
+    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/alexta69/metube${gl_bai}"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -26734,7 +26806,7 @@ docker_install_fndesk() {
             imgzcq/fndesk:latest
     }
     local docker_describe="Fndesk飞牛桌面图标管理工具，用于管理飞牛桌面的应用图标，支持拖拽排序和分类。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}${gh_proxy}github.com/IMGZCQ/fndesk${gl_bai}"
+    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/IMGZCQ/fndesk${gl_bai}"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -26759,7 +26831,7 @@ docker_install_firefox() {
             "${docker_img}"
     }
     local docker_describe="是一个运行在 Docker 中的 Firefox 浏览器，支持通过网页直接访问桌面版浏览器界面。"
-    local docker_url="${gl_bai}项目地址: ${gl_lv}${gh_proxy}github.com/jlesage/docker-firefox${gl_bai}"
+    local docker_url="${gl_bai}项目地址: ${gl_lv}https://github.com/jlesage/docker-firefox${gl_bai}"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -26781,7 +26853,7 @@ docker_install_convertx() {
     }
 
     local docker_describe="ConvertX 是一个功能强大的多格式文件转换工具，支持文档、图像、音频、视频等多种格式。"
-    local docker_url="${gl_bai}项目地址: ${gl_lv}${gh_proxy}github.com/c4illin/ConvertX${gl_bai}"
+    local docker_url="${gl_bai}项目地址: ${gl_lv}https://github.com/c4illin/ConvertX${gl_bai}"
     local docker_use="强烈建议配置域名访问。"
     local docker_passwd=""
     local app_size="2"
@@ -26808,7 +26880,7 @@ docker_install_lucky() {
     }
 
     local docker_describe="Lucky 是一个大内网穿透及端口转发管理工具，支持 DDNS、反向代理、WOL 等功能。"
-    local docker_url="${gl_bai}项目地址: ${gl_lv}${gh_proxy}github.com/gdy666/lucky${gl_bai}"
+    local docker_url="${gl_bai}项目地址: ${gl_lv}https://github.com/gdy666/lucky${gl_bai}"
     local docker_use="默认管理账号: admin， 密码: 666"
     local docker_passwd=""
     local app_size="1"
@@ -38636,7 +38708,7 @@ linux_ssh_defense_management() {
         check_f2b_status
         echo -e "SSH防御程序 $check_f2b_status"
         echo -e "fail2ban是一个SSH防止暴力破解工具"
-        echo -e "${gl_bufan}官网介绍: ${gl_bai}${gh_proxy}github.com/fail2ban/fail2ban"
+        echo -e "${gl_bufan}官网介绍: ${gl_bai}https://github.com/fail2ban/fail2ban"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_bufan}1.  ${gl_bai}安装防御程序"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
