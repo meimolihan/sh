@@ -1,5 +1,5 @@
 #!/bin/bash
-sh_v="2.2.0"
+sh_v="2.2.1"
 
 # ===== 统一退出码常量（E01）=====
 readonly MF_EXIT_OK=0
@@ -64681,6 +64681,7 @@ linux_m_info() {
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     echo -e "${gl_bufan}定时任务总览${gl_bai}        ${gl_huang}m cron ${gl_hong}| ${gl_huang}m 定时任务${gl_bai}"
     echo -e "${gl_bufan}SMB目标表管理${gl_bai}       ${gl_huang}m smbtarget ${gl_hong}| ${gl_huang}m SMB目标表${gl_bai}"
+    echo -e "${gl_bufan}中文环境一键配置${gl_bai}    ${gl_huang}m zh ${gl_hong}| ${gl_huang}m 中文 ${gl_hong}| ${gl_huang}m locale${gl_bai}"
     echo -e "${gl_bufan}默认备份根目录${gl_bai}      ${gl_huang}m backupdir ${gl_hong}| ${gl_huang}m 备份目录${gl_bai}"
     echo -e "${gl_bufan}统一状态配置管理${gl_bai}    ${gl_huang}m state ${gl_hong}| ${gl_huang}m 状态管理 ${gl_bai}${gl_lv}list|path|backup|restore|menu${gl_bai}"
     echo -e "${gl_bufan}数据持久化文件管理${gl_bai}  ${gl_huang}m state files ${gl_hong}| ${gl_huang}m 数据文件${gl_bai}"
@@ -65073,6 +65074,9 @@ else
         ;;
     数据文件 | 数据持久化文件)
         mf_state_files_menu
+        ;;
+    zh | 中文 | locale)
+        set_locales_zh
         ;;
     info)
         linux_info
