@@ -8,7 +8,7 @@ description: "扩展或修改 mobufan.sh（服务器运维菜单脚本）时必�
 > 规范源文件：本目录 `skills/mobufan-script-standards/`（项目根目录下）。  
 > `~/.workbuddy/skills/` 与项目 `.workbuddy/skills/` 下的同名副本为镜像，修改时以本目录为准。
 
-目标脚本：`C:\Users\meimo\Downloads\sh\mobufan.sh`（单文件 Bash，65,087 行，`sh_v="2.2.0"`）。  
+目标脚本：`C:\Users\meimo\Downloads\sh\mobufan.sh`（单文件 Bash，65,163 行，`sh_v="2.2.1"`）。  
 本技能是**修改该脚本时的强制约束**，不是风格建议。违反规范的改动会导致脚本在 fnOS / iStoreOS / PVE 上行为不一致或引入安全缺陷。
 
 ## 使用流程
@@ -75,7 +75,7 @@ readonly MF_EXIT_INTERRUPT=130
 `paths.conf`、`gh_proxy.conf`、`gh_proxy_candidates.conf`、`ssh_connections`、`ssh_keys/`、`remote_rsync_tasks`、`local_rsync_tasks`、`smb_targets`、`license`、`trash.conf`、`known_hosts`、`smbcredentials/`、`smb_cred_<IP>`。
 
 > 各文件的权限、格式（字段分隔符）、读写函数见 `reference/data-persistence-and-globals.md` 第 2 节。
-**N08** 状态管理提供交互菜单 + CLI 双形态（`m state list | path | backup | restore | menu`）。新增状态文件需同步到备份/恢复逻辑与帮助文本。
+**N08** 状态管理提供交互菜单 + CLI 双形态（`m state list | path | backup | restore | menu`，另有 `m state files | m 数据文件` 进入系统工具 75）。新增状态文件需同步到 `MF_STATE_FILES_META`、备份/恢复逻辑与帮助文本。
 
 **N09** `paths.conf` 为 `KEY=VALUE`，键名 `^[A-Z_][A-Z0-9_]*$`；用 `mf_paths_get/set/unset` 按键读写，`mktemp` + `mv` 原子替换，**禁止整体覆盖**（曾因整体覆盖抹掉 `COMPOSE_ROOT`）。
 
@@ -136,6 +136,8 @@ log_error "[错误]" gl_hong    # 写 stderr
 
 **N23** 菜单编号：新增项排在末尾编号 +1，**显示行与 case 必须同步**。主菜单 1–16 + 66 + 00；系统工具 1–75（75 = 数据持久化文件管理）。新增功能菜单时同步更新 `mf_usage()` 与 `m h` 帮助。
 
+**N23 补充（CLI 帮助与分发的双向对齐）**：`linux_m_info`（`m h` 帮助表）与 `main()` 的 `case` 必须双向一致，做到「帮助表出现的命令都有分发分支，公开别名都出现在帮助表」。内部入口（如 `local_rsync_run` / `remote_rsync_run` / `iptables_open`）在 `main()` 中注明「内部入口，不列入帮助」；新增 `m <别名>` 时同步补帮助行并保持列宽对齐（已落地参考：S1/T3 修复后 `CASE_NOT_IN_HELP = 0`）。
+
 ## F. 安全、凭据与原子写
 
 **N24** 高危操作必须走 `mf_confirm_danger <label> <target> [token]`：
@@ -143,6 +145,9 @@ log_error "[错误]" gl_hong    # 写 stderr
 - 交互：需输入 `hostname -f` 全匹配
 - 非交互：须 `MF_DANGER_ACK=<主机名>` 或 `--yes <主机名>`，否则返回 `MF_EXIT_PERM=3`
 - 交互模式下**禁止** `--yes` 跳过确认
+- **分层收编（S1 落地）**：不可逆执行点在轻量 y/N 之后、真正执行破坏性命令之前再加一层主机名令牌确认，覆盖 `mkfs.*` / `wipefs` / `dd` 清盘 / `parted mklabel`、`tar -xzvf -C /`、`sysupgrade -r`、`firstboot`、镜像恢复到物理磁盘；已有 `mf_dd_guard` 覆盖的主路径不重复叠加。清理类 `rm -rf` 与重启类 `shutdown/reboot` 保留轻量 y/n，不强制令牌确认
+- 取消返回非 0（如 `130`）时不二次确认，按 N76 补收尾分隔线后直接退出（`|| { 分隔线; return 130; }` 或 `|| continue`）。
+- 当前落地：10 处调用（原 2 处 + S1 新增 8 处），模板见 `reference/security-and-state.md` §4
 
 **N25** root 权限检查 `EUID -ne 0` 返回 `MF_EXIT_PERM=3`。
 
@@ -162,10 +167,7 @@ log_error "[错误]" gl_hong    # 写 stderr
 
 **N32** 拼接约定 `"${gh_proxy}github.com/..."`，候选前缀**必须以 `https://` 结尾**。`MF_GH_PROXY` 手动指定优先级最高且不自动切换。
 
-**N33** 2A 缓存 `gh_proxy.conf`（格式 `前缀|时间戳`，TTL 1800s），决策链：`MF_GH_PROXY` 手动指定 > 缓存命中 > 顺序探测 > 直连兜底。`MF_GH_PROXY_RESET=1` 强制重探；只读命令 `-v|--version|-h|--help` 不探测、不写盘。
-| `MF_GH_PROXY` 手动指定 > 缓存命中 > 顺序探测 > 直连兜底 `https://`。 |                       |     |                   |
-|                                                     |                       |     |                   |
-| `MF_GH_PROXY_RESET=1` 强制重探；只读命令 \`-v                | --version             | -h  | --help\` 不探测、不写盘。 |
+**N33** 2A 缓存 `gh_proxy.conf`（格式 `前缀|时间戳`，TTL 1800s），决策链：`MF_GH_PROXY` 手动指定 > 缓存命中 > 顺序探测 > 直连兜底 `https://`。`MF_GH_PROXY_RESET=1` 强制重探；只读命令 `-v|--version|-h|--help` 不探测、不写盘。
 
 **N34** 探针固定为 `${prefix}raw.githubusercontent.com/kejilion/sh/main/beifen.sh`，连接超时 2s、总超时 5s。探针只判"可取到"，不测速。
 
@@ -214,7 +216,7 @@ read -r -e -p "$(echo -e "${gl_bai}确定要重启服务器吗？ (${gl_lv}y${gl
 
 **N45** 变量名用语义化小写下划线（`confirm` / `choice` / `create_dir` / `docker_choice`）；`0` 表示返回时必须在提示中显式列出。
 
-> **当前脚本已知偏差**（扩展时顺手对齐，勿扩大改动面）：16 处 y/n 提示的 `read` 缺 `-e`；20 处默认项写成小写 `n`（其中 10 处为 `Y/n` 显式默认 Yes，语义不同不可无脑改 `N`）；1 处裸文本 `[y/N]: `（4494 行）。
+> **当前脚本已知偏差**（实测基线，扩展时顺手对齐，勿扩大改动面）：y/n 提示的 `read` 缺 `-e` = 0、默认小写 `n` / `Y/n` = 0；裸 `[y/N]` 文本 2 处（L4539 删除提示、L28484 `log_warn` 日志）。
 
 ## J. 分隔线与菜单标题
 
@@ -321,11 +323,24 @@ distro_pretty=$(mf_os_field PRETTY_NAME)  # 字段不存在时返回空串并返
 ```
 `mf_os_field` 已落地（读取 `/etc/os-release` 并用间接引用取字段，字段缺失时不向 stderr 输噪声）；`get_os_info` 保留供展示用，含 `/etc/redhat-release` → `/etc/issue` 回退。
 
-**N63** 服务启停统一封装：systemd 走 `systemctl`，OpenRC 走 `service` / `/etc/init.d/`，由单一封装按 `command -v systemctl` 分流（脚本内 `systemctl` 191 处、`service` 20、`/etc/init.d/` 17；已有 `stop_cron_service` / `start_cron_service` 等 6 个专用函数，但**尚无全局统一封装**，新增服务操作应先建封装再调用）。
+**N63** 服务启停统一走 `mf_service_ctl <服务名> <动作> [额外参数...]`（已落地，76 处调用）：systemd 经既有 `systemctl()` 兼容层分流，OpenRC/Alpine 走 `rc-update` / `service`，最后回退 `/etc/init.d/`。新增服务启停不得裸写 `systemctl` / `service` / `/etc/init.d/`。
+- 保留例外：封装与 `systemctl()` 兼容层内部、发行版 cron 安装分支、多服务名一次调用（如 `systemctl restart smbd nmbd`）、非服务实例操作（`daemon-reload` / `reset-failed` / `list-units` / `show`）、提示文本与 awk 字段。
 
-**N64** 容器操作前先 `command -v docker &>/dev/null && docker info &>/dev/null`，**两者都通过才继续**；Compose 存在性用 `command -v docker-compose &>/dev/null` 或 `docker compose version` 探测。探测重定向统一用 `&>/dev/null`（不混用 `>/dev/null 2>&1`）。
+**N64** 容器操作前先 `mf_docker_ready`（已落地，`command -v docker &>/dev/null && docker info &>/dev/null`，两者都通过才继续）；探测重定向统一用 `&>/dev/null`（不混用 `>/dev/null 2>&1`）。远程 SSH 命令字符串不套本机封装。
 
-**N65** Compose 命令统一 `docker compose` 优先、回退 `docker-compose`，**不硬编码单一二进制**（脚本内 compose 相关 299 处）。
+**N65** Compose 命令统一走 `mf_compose_cmd`（已落地）：优先 `docker compose`（v2），回退 `docker-compose`（v1），未安装返回 `1` 且不输出；**不在本机执行处硬编码单一二进制**。
+```bash
+"$(mf_compose_cmd)" up -d
+# 需要显式错误提示时
+local compose_cmd
+if compose_cmd=$(mf_compose_cmd); then
+    "$compose_cmd" down
+else
+    log_error "未找到 docker-compose 命令"
+    return 1
+fi
+```
+- 保留例外：`docker-compose` 安装/升级/版本探测段、生成给远程执行的脚本文本、文件名（`docker-compose.yml`）、包名与提示文本。
 
 **N66** 下载统一加静默 + 超时：`wget -q` / `curl -fsSL` + `--connect-timeout` + `--max-time`；GitHub 来源优先走 `mf_gh_download`（N35）以获得故障转移能力。
 
@@ -441,7 +456,7 @@ list_beautify_example() {
 
 ## 扩展与既有代码的关系
 
-以上规范中 N62 / N63 / N64 / N70 描述的是**统一目标写法**，脚本内尚存一批未统一的既有调用点（如 10 处裸读 `/etc/os-release`、2 处裸写 `EUID -ne 0`、docker 探测 3 种写法）。
+N26 / N27 / N29 / N62 / N63 / N64 / N65 / N70 已收敛（`sshpass -p`、`StrictHostKeyChecking=no`、`eval`、裸读 `/etc/os-release`、`EUID -ne 0` 均为 0；服务管理、容器探测与 Compose 命令走统一封装），剩余裸调用均为 N63/N65 明列的保留例外。
 
 **新增代码必须严格遵循；既有调用点逐步对齐，不得借扩展之名大范围重构既有逻辑**（受 N03 约束）。
 
@@ -466,10 +481,15 @@ list_beautify_example() {
 - [ ] 自循环子菜单「0. 返回」`return 3`，调用方不补分隔线/ `break_end`（N76 补充）
 - [ ] 菜单项序号用 `${gl_bufan}`，例外项走白名单（N47）
 - [ ] 新增菜单项的显示行与 case 编号同步（N23）
+- [ ] 新增 `m` 别名同步进 `linux_m_info` 帮助表，且 `main()` 无遗漏分发（N23 补充）
+- [ ] 不可逆执行点（格式化/清盘/系统覆盖恢复/重置）在破坏性命令前加 `mf_confirm_danger`，取消不二次确认（N24）
 - [ ] 菜单变量名用 `choice` / `sub_choice`（N59）
 - [ ] 命令检查用 `command -v X &>/dev/null`（N49）
 - [ ] 包安装走 `mf_pkg_install`（N61）
-- [ ] 系统识别走 `get_os_info`（N62）
+- [ ] 系统字段识别走 `mf_os_field`，展示名走 `get_os_info`（N62）
+- [ ] 服务启停走 `mf_service_ctl <名称> <动作>`，不裸写 `systemctl` / `service` / `/etc/init.d/`（N63）
+- [ ] 容器操作前置探测用 `mf_docker_ready`（N64）
+- [ ] Compose 命令走 `"$(mf_compose_cmd)" <子命令>`，不硬编码 v1/v2（N65）
 - [ ] 容器操作前先 `command -v docker && docker info`（N64）
 - [ ] 下载加静默 + 超时，GitHub 来源走 `mf_gh_download`（N66）
 - [ ] 备份时间戳用 `date +%Y%m%d_%H%M%S`（N67）

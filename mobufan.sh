@@ -1,5 +1,5 @@
 #!/bin/bash
-sh_v="2.2.1"
+sh_v="2.2.3"
 
 # ===== 统一退出码常量（E01）=====
 readonly MF_EXIT_OK=0
@@ -4144,6 +4144,53 @@ remove() {
         fi
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     done
+}
+
+# ===== N63/N64/N65 统一封装（服务管理 / 容器探测 / Compose 命令）=====
+# N63: 服务启停统一入口，systemd 与 OpenRC/Alpine 分流
+# 用法: mf_service_ctl <服务名> <动作> [额外参数...]
+#   动作: start|stop|restart|reload|status|enable|disable|is-active|is-enabled|...
+mf_service_ctl() {
+    local svc_name="${1:-}" svc_action="${2:-}"
+    [[ -n "$svc_name" && -n "$svc_action" ]] || { log_error "mf_service_ctl 参数不完整"; return 2; }
+    shift 2
+    if command -v systemctl &>/dev/null; then
+        systemctl "$svc_action" "$svc_name" "$@"
+        return $?
+    fi
+    if command -v apk &>/dev/null || command -v rc-service &>/dev/null; then
+        case "$svc_action" in
+            enable) rc-update add "$svc_name" default "$@" ;;
+            disable) rc-update del "$svc_name" default "$@" ;;
+            is-enabled) rc-update show default "$@" | grep -qw "$svc_name" ;;
+            *) service "$svc_name" "$svc_action" "$@" ;;
+        esac
+        return $?
+    fi
+    if [[ -x "/etc/init.d/$svc_name" ]]; then
+        "/etc/init.d/$svc_name" "$svc_action" "$@"
+        return $?
+    fi
+    command -v service &>/dev/null && service "$svc_name" "$svc_action" "$@"
+}
+
+# N64: 容器操作前置探测，命令与守护进程都可用才继续
+mf_docker_ready() {
+    command -v docker &>/dev/null && docker info &>/dev/null
+}
+
+# N65: Compose 命令统一解析，优先 v2（docker compose），回退 v1（docker-compose）
+# 用法: "$(mf_compose_cmd)" up -d；未安装时返回 1 且不输出
+mf_compose_cmd() {
+    if command -v docker &>/dev/null && docker compose version &>/dev/null; then
+        printf '%s' 'docker compose'
+        return 0
+    fi
+    if command -v docker-compose &>/dev/null; then
+        printf '%s' 'docker-compose'
+        return 0
+    fi
+    return 1
 }
 
 # 通用 systemctl 函数，适用于各种发行版
@@ -12329,7 +12376,7 @@ install_ldnmp() {
 
     update_docker_compose_with_db_creds
 
-    cd /etc/nginx && docker compose up -d
+    cd /etc/nginx && "$(mf_compose_cmd)" up -d
     sleep_fractional 1
     crontab -l 2>/dev/null | grep -v 'logrotate' | crontab -
     (
@@ -12532,7 +12579,7 @@ restart_ldnmp() {
     docker exec nginx chown -R nginx:nginx /var/cache/nginx/fastcgi >/dev/null 2>&1
     docker exec php chown -R www-data:www-data /var/www/html >/dev/null 2>&1
     docker exec php74 chown -R www-data:www-data /var/www/html >/dev/null 2>&1
-    cd /etc/nginx && docker compose restart nginx php php74
+    cd /etc/nginx && "$(mf_compose_cmd)" restart nginx php php74
 
 }
 
@@ -12542,7 +12589,7 @@ nginx_upgrade() {
     docker rm -f $ldnmp_pods >/dev/null 2>&1
     docker images --filter=reference="kjlion/${ldnmp_pods}*" -q | xargs docker rmi >/dev/null 2>&1
     docker images --filter=reference="${ldnmp_pods}*" -q | xargs docker rmi >/dev/null 2>&1
-    docker compose up -d --force-recreate $ldnmp_pods
+    "$(mf_compose_cmd)" up -d --force-recreate $ldnmp_pods
     crontab -l 2>/dev/null | grep -v 'logrotate' | crontab -
     (
         crontab -l 2>/dev/null
@@ -12594,7 +12641,7 @@ cf_purge_cache() {
 
 web_cache() {
     cf_purge_cache
-    cd /etc/nginx && docker compose restart
+    cd /etc/nginx && "$(mf_compose_cmd)" restart
     restart_redis
 }
 
@@ -12929,9 +12976,9 @@ iptables_init() {
         log_error "未找到 iptables-save，请手动保存"
     fi
 
-    if command -v docker &>/dev/null && systemctl is-active --quiet docker 2>/dev/null; then
+    if command -v docker &>/dev/null && mf_service_ctl docker is-active --quiet 2>/dev/null; then
         echo -e "${gl_huang}正在重新加载 Docker 规则 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
-        systemctl restart docker
+        mf_service_ctl docker restart
         sleep_fractional 2
         if systemctl is-active --quiet docker; then
             log_ok "Docker 重启完成"
@@ -12974,7 +13021,7 @@ iptables_on() {
 
     while [ $attempt -le $max_attempts ]; do
         if systemctl start "$service_name" 2>/dev/null; then
-            systemctl enable "$service_name" 2>/dev/null
+            mf_service_ctl "$service_name" enable 2>/dev/null
             log_ok "iptables 服务启动命令已执行（尝试 ${gl_lv}$attempt${gl_bai}/${gl_huang}$max_attempts${gl_bai}）"
 
             sleep_fractional 2
@@ -13068,8 +13115,8 @@ iptables_off() {
     iptables -A INPUT -p tcp --dport 22 -j ACCEPT
     log_ok "已保留 TCP 22 端口"
 
-    systemctl stop iptables 2>/dev/null || service iptables stop 2>/dev/null
-    systemctl disable iptables 2>/dev/null || chkconfig iptables off 2>/dev/null
+    mf_service_ctl iptables stop 2>/dev/null || mf_service_ctl iptables stop 2>/dev/null
+    mf_service_ctl iptables disable 2>/dev/null || chkconfig iptables off 2>/dev/null
     log_warn "iptables 服务已停止并取消开机启动"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     break_end
@@ -13360,7 +13407,7 @@ iptables_manager() {
                     else
                         iptables-save >/etc/sysconfig/iptables 2>/dev/null
                         if command -v systemctl &>/dev/null; then
-                            systemctl enable iptables --now 2>/dev/null || true
+                            mf_service_ctl iptables enable 2>/dev/null || true
                         fi
                     fi
                 elif [[ -f /etc/debian_version ]]; then
@@ -13368,13 +13415,13 @@ iptables_manager() {
                     iptables-save >/etc/iptables/rules.v4 2>/dev/null
 
                     if systemctl is-enabled netfilter-persistent >/dev/null 2>&1; then
-                        systemctl restart netfilter-persistent 2>/dev/null || true
+                        mf_service_ctl netfilter-persistent restart 2>/dev/null || true
                     else
                         if command -v apt-get &>/dev/null; then
                             apt-get update >/dev/null 2>&1
                             DEBIAN_FRONTEND=noninteractive apt-get install -y iptables-persistent >/dev/null 2>&1
-                            systemctl enable netfilter-persistent 2>/dev/null || true
-                            systemctl start netfilter-persistent 2>/dev/null || true
+                            mf_service_ctl netfilter-persistent enable 2>/dev/null || true
+                            mf_service_ctl netfilter-persistent start 2>/dev/null || true
                         fi
                     fi
                 else
@@ -13456,7 +13503,7 @@ iptables_manager() {
                         else
                             iptables-save >/etc/sysconfig/iptables 2>/dev/null
                             if command -v systemctl &>/dev/null; then
-                                systemctl enable iptables --now 2>/dev/null || true
+                                mf_service_ctl iptables enable 2>/dev/null || true
                             fi
                         fi
                     elif [[ -f /etc/debian_version ]]; then
@@ -13464,13 +13511,13 @@ iptables_manager() {
                         iptables-save >/etc/iptables/rules.v4 2>/dev/null
 
                         if systemctl is-enabled netfilter-persistent >/dev/null 2>&1; then
-                            systemctl restart netfilter-persistent 2>/dev/null || true
+                            mf_service_ctl netfilter-persistent restart 2>/dev/null || true
                         else
                             if command -v apt-get &>/dev/null; then
                                 apt-get update >/dev/null 2>&1
                                 DEBIAN_FRONTEND=noninteractive apt-get install -y iptables-persistent >/dev/null 2>&1
-                                systemctl enable netfilter-persistent 2>/dev/null || true
-                                systemctl start netfilter-persistent 2>/dev/null || true
+                                mf_service_ctl netfilter-persistent enable 2>/dev/null || true
+                                mf_service_ctl netfilter-persistent start 2>/dev/null || true
                             fi
                         fi
                     else
@@ -13528,7 +13575,7 @@ fail2ban_stop() {
     echo -e ""
     echo -e "${gl_zi}>>> 停止防御程序${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-    systemctl stop fail2ban
+    mf_service_ctl fail2ban stop
     log_ok "防御程序已停止"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     break_end
@@ -13539,7 +13586,7 @@ fail2ban_start() {
     echo -e ""
     echo -e "${gl_zi}>>> 启动防御程序${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-    systemctl start fail2ban
+    mf_service_ctl fail2ban start
     log_ok "防御程序已启动"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     break_end
@@ -13550,7 +13597,7 @@ fail2ban_restart() {
     echo -e ""
     echo -e "${gl_zi}>>> 重启防御程序${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-    fail2ban-client -t && systemctl restart fail2ban
+    fail2ban-client -t && mf_service_ctl fail2ban restart
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     break_end
 }
@@ -13561,7 +13608,7 @@ fail2ban_status() {
     echo -e ""
     echo -e "${gl_zi}>>> 查看防御程序服务状态${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-    systemctl status fail2ban
+    mf_service_ctl fail2ban status
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     break_end
 }
@@ -13630,7 +13677,7 @@ fail2ban_edit_blacklist() {
         echo -e ""
         echo -e "${gl_bai}正在重启防御程序 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        fail2ban-client -t && systemctl restart fail2ban
+        fail2ban-client -t && mf_service_ctl fail2ban restart
         f2b_status
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_lv}防御程序已重启${gl_bai}"
@@ -13673,7 +13720,7 @@ fail2ban_ban_ip_manual() {
     [[ -z "$ips" || "$ips" == "q" ]] && echo -e "${gl_hui}已取消操作，返回主菜单。${gl_bai}" && return
 
     fail2ban-client set recidive banip "$ips"
-    fail2ban-client -t && systemctl restart fail2ban # 验证封禁
+    fail2ban-client -t && mf_service_ctl fail2ban restart # 验证封禁
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     break_end
 }
@@ -13690,7 +13737,7 @@ fail2ban_unban_ip_manual() {
 
     fail2ban-client set recidive unbanip "$ip"
     fail2ban-client unban "$ip"
-    fail2ban-client -t && systemctl restart fail2ban # 验证配置并重启
+    fail2ban-client -t && mf_service_ctl fail2ban restart # 验证配置并重启
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     break_end
 }
@@ -13738,7 +13785,7 @@ fail2ban_edit_whitelist() {
         echo -e ""
         echo -e "${gl_bai}正在重启防御程序 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        fail2ban-client -t && systemctl restart fail2ban
+        fail2ban-client -t && mf_service_ctl fail2ban restart
         f2b_status
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_lv}防御程序已重启${gl_bai}"
@@ -13890,8 +13937,7 @@ fail2ban_backup_config() {
 
                 echo -e ""
                 echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-                ssh-keygen -f "/root/.ssh/known_hosts" -R "$remote_ip" 2>/dev/null
-                scp -P "$TARGET_PORT" -o StrictHostKeyChecking=no "/$backup_filename" "${remote_user}@$remote_ip:/"
+                scp -P "$TARGET_PORT" -o "StrictHostKeyChecking=$(mf_ssh_hostkey_policy)" -o "UserKnownHostsFile=$(mf_ssh_known_hosts_init)" "/$backup_filename" "${remote_user}@$remote_ip:/"
                 echo -e "${gl_lv}文件已传送至远程服务器根目录${gl_bai}"
                 echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                 echo -e ""
@@ -13937,9 +13983,9 @@ fail2ban_restore_config() {
         echo ""
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_bai}正在还原 ${gl_huang}$filename ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
-        systemctl stop fail2ban
+        mf_service_ctl fail2ban stop
         tar -xzf "$filename" -C /
-        systemctl start fail2ban
+        mf_service_ctl fail2ban start
         echo -e "${gl_lv}fail2ban 配置 & 日志已还原，服务已重启${gl_bai}"
     else
         echo -e "${gl_hong}未找到备份文件${gl_bai}"
@@ -13991,7 +14037,7 @@ fail2ban_install() {
     echo -e ""
     log_info "当前${gl_bufan}Fail2Ban${gl_bai} 服务状态"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-    fail2ban-client -t && systemctl restart fail2ban && systemctl status fail2ban
+    fail2ban-client -t && mf_service_ctl fail2ban restart && mf_service_ctl fail2ban status
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     break_end
 }
@@ -14043,7 +14089,7 @@ web_security() {
         echo -e "${gl_zi}>>> 安全防御${gl_bai}"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
-        boot_en=$(systemctl is-enabled fail2ban 2>/dev/null)
+        boot_en=$(mf_service_ctl fail2ban is-enabled 2>/dev/null)
         case "$boot_en" in
         enabled) boot_zh="${gl_lv}已开启" ;;
         disabled) boot_zh="${gl_hui}已禁用" ;;
@@ -14196,7 +14242,7 @@ web_optimization() {
             docker cp /home/custom_mysql_config.cnf mysql:/etc/mysql/conf.d/
             rm -rf /home/custom_mysql_config.cnf
 
-            cd /etc/nginx && docker compose restart
+            cd /etc/nginx && "$(mf_compose_cmd)" restart
 
             restart_redis
             optimize_balanced
@@ -14230,7 +14276,7 @@ web_optimization() {
             docker cp /home/custom_mysql_config.cnf mysql:/etc/mysql/conf.d/
             rm -rf /home/custom_mysql_config.cnf
 
-            cd /etc/nginx && docker compose restart
+            cd /etc/nginx && "$(mf_compose_cmd)" restart
 
             restart_redis
             optimize_web_server
@@ -14824,7 +14870,7 @@ check_f2b_status() {
 f2b_install_sshd() {
     docker rm -f fail2ban >/dev/null 2>&1
     mf_pkg_install fail2ban
-    systemctl start fail2ban
+    mf_service_ctl fail2ban start
     enable fail2ban
 
     if command -v dnf &>/dev/null; then
@@ -14854,7 +14900,7 @@ f2b_sshd() {
 }
 
 f2b_autostart() {
-    status=$(systemctl is-enabled fail2ban 2>/dev/null || echo "unknown")
+    status=$(mf_service_ctl fail2ban is-enabled 2>/dev/null || echo "unknown")
 
     if [[ $status == "enabled" ]]; then
         echo -e "\n[${gl_lv}✔${gl_bai}] 无需重复操作，${gl_huang}fail2ban ${gl_lv}已是开机自启状态。${gl_bai}"
@@ -14954,11 +15000,11 @@ update_fail2ban() {
     echo ""
     echo -e "${gl_huang}>>> 启动 fail2ban 服务 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}" | sudo tee -a "$LOG_FILE${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-    fail2ban-client -t && systemctl restart fail2ban
+    fail2ban-client -t && mf_service_ctl fail2ban restart
 
     sleep_fractional 3
 
-    systemctl status fail2ban
+    mf_service_ctl fail2ban status
 
     if [[ "$CURRENT_VERSION" != "$NEW_VERSION" ]]; then
         echo -e "${gl_lv}✓ 版本已更新: $CURRENT_VERSION → $NEW_VERSION" | sudo tee -a "$LOG_FILE${gl_bai}"
@@ -19391,6 +19437,11 @@ format_partition() {
         return
     fi
 
+    mf_confirm_danger "格式化分区（不可逆）" "/dev/$PARTITION -> $FS_TYPE" || {
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        return 130
+    }
+
     echo -e "正在格式化分区 ${gl_huang}/dev/$PARTITION${gl_bai} 为 ${gl_lv}$FS_TYPE ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
     if mkfs."$FS_TYPE" "/dev/$PARTITION"; then
         log_ok "分区格式化成功！"
@@ -19589,6 +19640,11 @@ format_disk() {
 
     echo ""
     echo -e "${gl_bai}步骤2: 创建新分区表 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
+
+    mf_confirm_danger "格式化整块硬盘（不可逆）" "/dev/$DISK ($TABLE_TYPE)" || {
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        return 130
+    }
 
     echo -e "正在清除磁盘签名 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
     if ! wipefs -a "/dev/$DISK" 2>/dev/null; then
@@ -22290,8 +22346,8 @@ docker_ssh_migration() {
                 echo -e "${gl_lv}Compose 项目 [$project_name] 已解压到: $original_path${gl_bai}"
 
                 cd "$original_path" || return
-                docker compose down || true
-                docker compose up -d
+                "$(mf_compose_cmd)" down || true
+                "$(mf_compose_cmd)" up -d
                 echo -e "${gl_lv}Compose 项目 [$project_name] 还原完成！${gl_bai}"
             fi
         done
@@ -22389,7 +22445,7 @@ docker_ssh_migration() {
 
         echo -e "${gl_bufan}传输备份中 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
         if [[ -z "$TARGET_PASS" ]]; then
-            scp -P "$TARGET_PORT" -o StrictHostKeyChecking=no -r "$LATEST_TAR" "$TARGET_USER@$TARGET_IP:/tmp/"
+            scp -P "$TARGET_PORT" -o "StrictHostKeyChecking=$(mf_ssh_hostkey_policy)" -o "UserKnownHostsFile=$(mf_ssh_known_hosts_init)" -r "$LATEST_TAR" "$TARGET_USER@$TARGET_IP:/tmp/"
         fi
 
     }
@@ -23710,19 +23766,19 @@ docker_install_cloudreve() {
         curl -o /home/docker/cloud/docker-compose.yml "${gh_proxy}raw.githubusercontent.com/kejilion/docker/main/cloudreve-docker-compose.yml"
         sed -i "s/5212:5212/${docker_port}:5212/g" /home/docker/cloud/docker-compose.yml
         cd /home/docker/cloud/ || return
-        docker compose up -d
+        "$(mf_compose_cmd)" up -d
         clear
         echo "已经安装完成"
         check_docker_app_ip
     }
 
     docker_app_update() {
-        cd /home/docker/cloud/ && docker compose down --rmi all
-        cd /home/docker/cloud/ && docker compose up -d
+        cd /home/docker/cloud/ && "$(mf_compose_cmd)" down --rmi all
+        cd /home/docker/cloud/ && "$(mf_compose_cmd)" up -d
     }
 
     docker_app_uninstall() {
-        cd /home/docker/cloud/ && docker compose down --rmi all
+        cd /home/docker/cloud/ && "$(mf_compose_cmd)" down --rmi all
         rm -rf /home/docker/cloud
         echo "应用已卸载"
     }
@@ -23911,7 +23967,7 @@ docker_install_safeline() {
             ;;
         4)
             cd /data/safeline || return
-            docker compose down --rmi all
+            "$(mf_compose_cmd)" down --rmi all
 
             sed -i "/\b${app_id}\b/d" /home/docker/appno.txt
             echo "如果你是默认安装目录那现在项目已经卸载。如果你是自定义安装目录你需要到安装目录下自行执行:"
@@ -24767,22 +24823,22 @@ docker_install_dify() {
         mf_pkg_install git
         mkdir -p /home/docker/ && cd /home/docker/ || return && git clone https://github.com/langgenius/dify.git && cd dify/docker && cp .env.example .env || return
         sed -i "s/^EXPOSE_NGINX_PORT=.*/EXPOSE_NGINX_PORT=${docker_port}/; s/^EXPOSE_NGINX_SSL_PORT=.*/EXPOSE_NGINX_SSL_PORT=8858/" /home/docker/dify/docker/.env
-        docker compose up -d
+        "$(mf_compose_cmd)" up -d
         clear
         echo "已经安装完成"
         check_docker_app_ip
     }
 
     docker_app_update() {
-        cd /home/docker/dify/docker/ && docker compose down --rmi all
+        cd /home/docker/dify/docker/ && "$(mf_compose_cmd)" down --rmi all
         cd /home/docker/dify/ || return
         git pull origin main
         sed -i 's/^EXPOSE_NGINX_PORT=.*/EXPOSE_NGINX_PORT=8058/; s/^EXPOSE_NGINX_SSL_PORT=.*/EXPOSE_NGINX_SSL_PORT=8858/' /home/docker/dify/docker/.env
-        cd /home/docker/dify/docker/ && docker compose up -d
+        cd /home/docker/dify/docker/ && "$(mf_compose_cmd)" up -d
     }
 
     docker_app_uninstall() {
-        cd /home/docker/dify/docker/ && docker compose down --rmi all
+        cd /home/docker/dify/docker/ && "$(mf_compose_cmd)" down --rmi all
         rm -rf /home/docker/dify
         echo "应用已卸载"
     }
@@ -24807,28 +24863,28 @@ docker_install_new_api() {
             -e 's/container_name: redis/container_name: redis-new-api/g' \
             -e 's/container_name: mysql/container_name: mysql-new-api/g' \
             docker-compose.yml
-        docker compose up -d
+        "$(mf_compose_cmd)" up -d
         clear
         echo "已经安装完成"
         check_docker_app_ip
     }
 
     docker_app_update() {
-        cd /home/docker/new-api/ && docker compose down --rmi all
+        cd /home/docker/new-api/ && "$(mf_compose_cmd)" down --rmi all
         cd /home/docker/new-api/ || return
         git pull origin main
         sed -i -e "s/- \"3000:3000\"/- \"${docker_port}:3000\"/g" \
             -e 's/container_name: redis/container_name: redis-new-api/g' \
             -e 's/container_name: mysql/container_name: mysql-new-api/g' \
             docker-compose.yml
-        docker compose up -d
+        "$(mf_compose_cmd)" up -d
         clear
         echo "已经安装完成"
         check_docker_app_ip
     }
 
     docker_app_uninstall() {
-        cd /home/docker/new-api/ && docker compose down --rmi all
+        cd /home/docker/new-api/ && "$(mf_compose_cmd)" down --rmi all
         rm -rf /home/docker/new-api
         echo "应用已卸载"
     }
@@ -24909,23 +24965,23 @@ docker_install_ragflow() {
         mf_pkg_install git
         mkdir -p /home/docker/ && cd /home/docker/ || return && git clone https://github.com/infiniflow/ragflow.git && cd ragflow/docker || return
         sed -i "s/- 80:80/- ${docker_port}:80/; /- 443:443/d" docker-compose.yml
-        docker compose up -d
+        "$(mf_compose_cmd)" up -d
         clear
         echo "已经安装完成"
         check_docker_app_ip
     }
 
     docker_app_update() {
-        cd /home/docker/ragflow/docker/ && docker compose down --rmi all
+        cd /home/docker/ragflow/docker/ && "$(mf_compose_cmd)" down --rmi all
         cd /home/docker/ragflow/ || return
         git pull origin main
         cd /home/docker/ragflow/docker/ || return
         sed -i "s/- 80:80/- ${docker_port}:80/; /- 443:443/d" docker-compose.yml
-        docker compose up -d
+        "$(mf_compose_cmd)" up -d
     }
 
     docker_app_uninstall() {
-        cd /home/docker/ragflow/docker/ && docker compose down --rmi all
+        cd /home/docker/ragflow/docker/ && "$(mf_compose_cmd)" down --rmi all
         rm -rf /home/docker/ragflow
         echo "应用已卸载"
     }
@@ -25199,19 +25255,19 @@ docker_install_moontv() {
         sed -i "s|admin|${admin}|g" /home/docker/moontv/docker-compose.yml
         sed -i "s|shouquanma|${shouquanma}|g" /home/docker/moontv/docker-compose.yml
         cd /home/docker/moontv/ || return
-        docker compose up -d
+        "$(mf_compose_cmd)" up -d
         clear
         echo "已经安装完成"
         check_docker_app_ip
     }
 
     docker_app_update() {
-        cd /home/docker/moontv/ && docker compose down --rmi all
-        cd /home/docker/moontv/ && docker compose up -d
+        cd /home/docker/moontv/ && "$(mf_compose_cmd)" down --rmi all
+        cd /home/docker/moontv/ && "$(mf_compose_cmd)" up -d
     }
 
     docker_app_uninstall() {
-        cd /home/docker/moontv/ && docker compose down --rmi all
+        cd /home/docker/moontv/ && "$(mf_compose_cmd)" down --rmi all
         rm -rf /home/docker/moontv
         echo "应用已卸载"
     }
@@ -25368,14 +25424,14 @@ docker_install_linkwarden() {
             echo "ADMIN_PASSWORD=${ADMIN_PASSWORD}"
         } >> .env
         sed -i "s/3000:3000/${docker_port}:3000/g" /home/docker/linkwarden/docker-compose.yml
-        docker compose up -d
+        "$(mf_compose_cmd)" up -d
         clear
         echo "已经安装完成"
         check_docker_app_ip
     }
 
     docker_app_update() {
-        cd /home/docker/linkwarden && docker compose down --rmi all
+        cd /home/docker/linkwarden && "$(mf_compose_cmd)" down --rmi all
         curl -O "${gh_proxy}raw.githubusercontent.com/linkwarden/linkwarden/refs/heads/main/docker-compose.yml"
         curl -L "${gh_proxy}raw.githubusercontent.com/linkwarden/linkwarden/refs/heads/main/.env.sample" -o ".env.new"
         source .env
@@ -25389,11 +25445,11 @@ docker_install_linkwarden() {
             echo "ADMIN_PASSWORD=$ADMIN_PASSWORD"
         } >> .env
         sed -i "s/3000:3000/${docker_port}:3000/g" /home/docker/linkwarden/docker-compose.yml
-        docker compose up -d
+        "$(mf_compose_cmd)" up -d
     }
 
     docker_app_uninstall() {
-        cd /home/docker/linkwarden && docker compose down --rmi all
+        cd /home/docker/linkwarden && "$(mf_compose_cmd)" down --rmi all
         rm -rf /home/docker/linkwarden
         echo "应用已卸载"
     }
@@ -25443,7 +25499,7 @@ docker_install_jitsi() {
         mkdir -p ~/.jitsi-meet-cfg/{web,transcripts,prosody/config,prosody/prosody-plugins-custom,jicofo,jvb,jigasi,jibri}
         sed -i "s|^HTTP_PORT=.*|HTTP_PORT=${docker_port}|" .env
         sed -i "s|^#PUBLIC_URL=https://meet.example.com:\${HTTPS_PORT}|PUBLIC_URL=https://$yuming:443|" .env
-        docker compose up -d
+        "$(mf_compose_cmd)" up -d
         ldnmp_Proxy "${yuming}" 127.0.0.1 "${docker_port}"
         block_container_port "$docker_name" "$ipv4_address"
     }
@@ -25451,14 +25507,14 @@ docker_install_jitsi() {
     docker_app_update() {
         cd /home/docker/jitsi || return
         cd "$(find . -maxdepth 1 -type d -printf '%T@ %p\n' | sort -nr | head -1 | cut -d' ' -f2-)" || return
-        docker compose down --rmi all
-        docker compose up -d
+        "$(mf_compose_cmd)" down --rmi all
+        "$(mf_compose_cmd)" up -d
     }
 
     docker_app_uninstall() {
         cd /home/docker/jitsi || return
         cd "$(find . -maxdepth 1 -type d -printf '%T@ %p\n' | sort -nr | head -1 | cut -d' ' -f2-)" || return
-        docker compose down --rmi all
+        "$(mf_compose_cmd)" down --rmi all
         rm -rf /home/docker/jitsi
         echo "应用已卸载"
     }
@@ -25556,19 +25612,19 @@ docker_install_immich() {
         wget -O docker-compose.yml "${gh_proxy}github.com/immich-app/immich/releases/latest/download/docker-compose.yml"
         wget -O .env "${gh_proxy}github.com/immich-app/immich/releases/latest/download/example.env"
         sed -i "s/2283:2283/${docker_port}:2283/g" "/home/docker/${docker_name}/docker-compose.yml"
-        docker compose up -d
+        "$(mf_compose_cmd)" up -d
         clear
         echo "已经安装完成"
         check_docker_app_ip
     }
 
     docker_app_update() {
-        cd "/home/docker/${docker_name}" && docker compose down --rmi all
+        cd "/home/docker/${docker_name}" && "$(mf_compose_cmd)" down --rmi all
         docker_app_install
     }
 
     docker_app_uninstall() {
-        cd "/home/docker/${docker_name}" && docker compose down --rmi all
+        cd "/home/docker/${docker_name}" && "$(mf_compose_cmd)" down --rmi all
         rm -rf "/home/docker/${docker_name}"
         echo "应用已卸载"
     }
@@ -25736,19 +25792,19 @@ docker_install_gitea() {
         curl -o /home/docker/gitea/docker-compose.yml "${gh_proxy}raw.githubusercontent.com/kejilion/docker/main/gitea-docker-compose.yml"
         sed -i "s/3000:3000/${docker_port}:3000/g" /home/docker/gitea/docker-compose.yml
         cd /home/docker/gitea/ || return
-        docker compose up -d
+        "$(mf_compose_cmd)" up -d
         clear
         echo "已经安装完成"
         check_docker_app_ip
     }
 
     docker_app_update() {
-        cd /home/docker/gitea/ && docker compose down --rmi all
-        cd /home/docker/gitea/ && docker compose up -d
+        cd /home/docker/gitea/ && "$(mf_compose_cmd)" down --rmi all
+        cd /home/docker/gitea/ && "$(mf_compose_cmd)" up -d
     }
 
     docker_app_uninstall() {
-        cd /home/docker/gitea/ && docker compose down --rmi all
+        cd /home/docker/gitea/ && "$(mf_compose_cmd)" down --rmi all
         rm -rf /home/docker/gitea
         echo "应用已卸载"
     }
@@ -25849,19 +25905,19 @@ docker_install_paperless() {
         curl -o /home/docker/paperless/docker-compose.env "${gh_proxy}raw.githubusercontent.com/paperless-ngx/paperless-ngx/refs/heads/main/docker/compose/.env"
         sed -i "s/8000:8000/${docker_port}:8000/g" /home/docker/paperless/docker-compose.yml
         cd /home/docker/paperless || return
-        docker compose up -d
+        "$(mf_compose_cmd)" up -d
         clear
         echo "已经安装完成"
         check_docker_app_ip
     }
 
     docker_app_update() {
-        cd /home/docker/paperless/ && docker compose down --rmi all
+        cd /home/docker/paperless/ && "$(mf_compose_cmd)" down --rmi all
         docker_app_install
     }
 
     docker_app_uninstall() {
-        cd /home/docker/paperless/ && docker compose down --rmi all
+        cd /home/docker/paperless/ && "$(mf_compose_cmd)" down --rmi all
         rm -rf /home/docker/paperless
         echo "应用已卸载"
     }
@@ -25889,7 +25945,7 @@ docker_install_2fauth() {
         sed -i "s/8000:8000/${docker_port}:8000/g" /home/docker/2fauth/docker-compose.yml
         sed -i "s/yuming.com/${yuming}/g" /home/docker/2fauth/docker-compose.yml
         cd /home/docker/2fauth || return
-        docker compose up -d
+        "$(mf_compose_cmd)" up -d
         ldnmp_Proxy "${yuming}" 127.0.0.1 "${docker_port}"
         block_container_port "$docker_name" "$ipv4_address"
         clear
@@ -25898,12 +25954,12 @@ docker_install_2fauth() {
     }
 
     docker_app_update() {
-        cd /home/docker/2fauth/ && docker compose down --rmi all
+        cd /home/docker/2fauth/ && "$(mf_compose_cmd)" down --rmi all
         docker_app_install
     }
 
     docker_app_uninstall() {
-        cd /home/docker/2fauth/ && docker compose down --rmi all
+        cd /home/docker/2fauth/ && "$(mf_compose_cmd)" down --rmi all
         rm -rf /home/docker/2fauth
         echo "应用已卸载"
     }
@@ -26051,19 +26107,19 @@ docker_install_dsm() {
         sed -i "s|CPU_CORES: \"2\"|CPU_CORES: \"${CPU_CORES}\"|g" /home/docker/dsm/docker-compose.yml
         sed -i "s|RAM_SIZE: \"2G\"|RAM_SIZE: \"${RAM_SIZE}G\"|g" /home/docker/dsm/docker-compose.yml
         cd /home/docker/dsm || return
-        docker compose up -d
+        "$(mf_compose_cmd)" up -d
         clear
         echo "已经安装完成"
         check_docker_app_ip
     }
 
     docker_app_update() {
-        cd /home/docker/dsm/ && docker compose down --rmi all
+        cd /home/docker/dsm/ && "$(mf_compose_cmd)" down --rmi all
         docker_app_install
     }
 
     docker_app_uninstall() {
-        cd /home/docker/dsm/ && docker compose down --rmi all
+        cd /home/docker/dsm/ && "$(mf_compose_cmd)" down --rmi all
         rm -rf /home/docker/dsm
         echo "应用已卸载"
     }
@@ -26112,22 +26168,22 @@ docker_install_moneyprinterturbo() {
         mf_pkg_install git
         mkdir -p /home/docker/ && cd /home/docker/ || return && git clone https://github.com/harry0703/MoneyPrinterTurbo.git && cd MoneyPrinterTurbo/ || return
         sed -i "s/8501:8501/${docker_port}:8501/g" /home/docker/MoneyPrinterTurbo/docker-compose.yml
-        docker compose up -d
+        "$(mf_compose_cmd)" up -d
         clear
         echo "已经安装完成"
         check_docker_app_ip
     }
 
     docker_app_update() {
-        cd /home/docker/MoneyPrinterTurbo/ && docker compose down --rmi all
+        cd /home/docker/MoneyPrinterTurbo/ && "$(mf_compose_cmd)" down --rmi all
         cd /home/docker/MoneyPrinterTurbo/ || return
         git pull origin main
         sed -i "s/8501:8501/${docker_port}:8501/g" /home/docker/MoneyPrinterTurbo/docker-compose.yml
-        cd /home/docker/MoneyPrinterTurbo/ && docker compose up -d
+        cd /home/docker/MoneyPrinterTurbo/ && "$(mf_compose_cmd)" up -d
     }
 
     docker_app_uninstall() {
-        cd /home/docker/MoneyPrinterTurbo/ && docker compose down --rmi all
+        cd /home/docker/MoneyPrinterTurbo/ && "$(mf_compose_cmd)" down --rmi all
         rm -rf /home/docker/MoneyPrinterTurbo
         echo "应用已卸载"
     }
@@ -26171,7 +26227,7 @@ docker_install_umami() {
         mf_pkg_install git
         mkdir -p /home/docker/ && cd /home/docker/ || return && git clone https://github.com/umami-software/umami.git && cd umami || return
         sed -i "s/3000:3000/${docker_port}:3000/g" /home/docker/umami/docker-compose.yml
-        docker compose up -d
+        "$(mf_compose_cmd)" up -d
         clear
         echo "已经安装完成"
         check_docker_app_ip
@@ -26180,15 +26236,15 @@ docker_install_umami() {
     }
 
     docker_app_update() {
-        cd /home/docker/umami/ && docker compose down --rmi all
+        cd /home/docker/umami/ && "$(mf_compose_cmd)" down --rmi all
         cd /home/docker/umami/ || return
         git pull origin main
         sed -i "s/8501:8501/${docker_port}:8501/g" /home/docker/umami/docker-compose.yml
-        cd /home/docker/umami/ && docker compose up -d
+        cd /home/docker/umami/ && "$(mf_compose_cmd)" up -d
     }
 
     docker_app_uninstall() {
-        cd /home/docker/umami/ && docker compose down --rmi all
+        cd /home/docker/umami/ && "$(mf_compose_cmd)" down --rmi all
         rm -rf /home/docker/umami
         echo "应用已卸载"
     }
@@ -26290,22 +26346,22 @@ docker_install_langbot() {
         mf_pkg_install git
         mkdir -p /home/docker/ && cd /home/docker/ || return && git clone https://github.com/langbot-app/LangBot && cd LangBot/docker || return
         sed -i "s/5300:5300/${docker_port}:5300/g" /home/docker/LangBot/docker/docker-compose.yaml
-        docker compose up -d
+        "$(mf_compose_cmd)" up -d
         clear
         echo "已经安装完成"
         check_docker_app_ip
     }
 
     docker_app_update() {
-        cd /home/docker/LangBot/docker && docker compose down --rmi all
+        cd /home/docker/LangBot/docker && "$(mf_compose_cmd)" down --rmi all
         cd /home/docker/LangBot/ || return
         git pull origin main
         sed -i "s/5300:5300/${docker_port}:5300/g" /home/docker/LangBot/docker/docker-compose.yaml
-        cd /home/docker/LangBot/docker/ && docker compose up -d
+        cd /home/docker/LangBot/docker/ && "$(mf_compose_cmd)" up -d
     }
 
     docker_app_uninstall() {
-        cd /home/docker/LangBot/docker/ && docker compose down --rmi all
+        cd /home/docker/LangBot/docker/ && "$(mf_compose_cmd)" down --rmi all
         rm -rf /home/docker/LangBot
         echo "应用已卸载"
     }
@@ -26792,9 +26848,7 @@ backup_app_data() {
             local latest_tar
             latest_tar=$(find / -maxdepth 1 -name "app*.tar.gz" -printf "%T@ %p\n" | sort -nr | head -1 | cut -d' ' -f2-)
             if [ -n "$latest_tar" ]; then
-                ssh-keygen -f "/root/.ssh/known_hosts" -R "$remote_ip"
-                sleep_fractional 2
-                scp -P "$TARGET_PORT" -o StrictHostKeyChecking=no "$latest_tar" "${remote_user}@$remote_ip:/"
+                scp -P "$TARGET_PORT" -o "StrictHostKeyChecking=$(mf_ssh_hostkey_policy)" -o "UserKnownHostsFile=$(mf_ssh_known_hosts_init)" "$latest_tar" "${remote_user}@$remote_ip:/"
                 echo "文件已传送至远程服务器/根目录。"
             else
                 echo "未找到要传送的文件。"
@@ -27712,9 +27766,7 @@ linux_ldnmp() {
                     local latest_tar
                     latest_tar=$(ls -t /home/*.tar.gz | head -1)
                     if [ -n "$latest_tar" ]; then
-                        ssh-keygen -f "/root/.ssh/known_hosts" -R "$remote_ip"
-                        sleep_fractional 2
-                        scp -P "$TARGET_PORT" -o StrictHostKeyChecking=no "$latest_tar" "${remote_user}@$remote_ip:/home/"
+                        scp -P "$TARGET_PORT" -o "StrictHostKeyChecking=$(mf_ssh_hostkey_policy)" -o "UserKnownHostsFile=$(mf_ssh_known_hosts_init)" "$latest_tar" "${remote_user}@$remote_ip:/home/"
                         echo "文件已传送至远程服务器home目录。"
                     else
                         echo "未找到要传送的文件。"
@@ -27809,7 +27861,7 @@ linux_ldnmp() {
 
             if [ -n "$filename" ]; then
                 cd /etc/nginx/ >/dev/null 2>&1 || return
-                docker compose down >/dev/null 2>&1
+                "$(mf_compose_cmd)" down >/dev/null 2>&1
                 rm -rf /etc/nginx >/dev/null 2>&1
 
                 echo -e "${gl_huang}正在解压 $filename ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
@@ -27879,7 +27931,7 @@ linux_ldnmp() {
                     sed -i "s/image: mysql/image: mysql:${version}/" /etc/nginx/docker-compose.yml
                     docker rm -f $ldnmp_pods
                     docker images --filter=reference="$ldnmp_pods*" -q | xargs docker rmi >/dev/null 2>&1
-                    docker compose up -d --force-recreate $ldnmp_pods
+                    "$(mf_compose_cmd)" up -d --force-recreate $ldnmp_pods
                     docker restart $ldnmp_pods
                     cp /etc/nginx/docker-compose1.yml /etc/nginx/docker-compose.yml
                     echo "更新${ldnmp_pods}完成"
@@ -27895,7 +27947,7 @@ linux_ldnmp() {
                     docker rm -f $ldnmp_pods
                     docker images --filter=reference="$ldnmp_pods*" -q | xargs docker rmi >/dev/null 2>&1
                     docker images --filter=reference="kjlion/${ldnmp_pods}*" -q | xargs docker rmi >/dev/null 2>&1
-                    docker compose up -d --force-recreate $ldnmp_pods
+                    "$(mf_compose_cmd)" up -d --force-recreate $ldnmp_pods
                     docker exec php chown -R www-data:www-data /var/www/html
 
                     run_command docker exec php sed -i "s/dl-cdn.alpinelinux.org/mirrors.aliyun.com/g" /etc/apk/repositories >/dev/null 2>&1
@@ -27925,7 +27977,7 @@ linux_ldnmp() {
                     cd /etc/nginx/ || return
                     docker rm -f $ldnmp_pods
                     docker images --filter=reference="$ldnmp_pods*" -q | xargs docker rmi >/dev/null 2>&1
-                    docker compose up -d --force-recreate $ldnmp_pods
+                    "$(mf_compose_cmd)" up -d --force-recreate $ldnmp_pods
                     docker restart $ldnmp_pods >/dev/null 2>&1
                     restart_redis
                     echo "更新${ldnmp_pods}完成"
@@ -27935,7 +27987,7 @@ linux_ldnmp() {
                     case "$choice" in
                     [Yy])
                         cd /etc/nginx/ || return
-                        docker compose down --rmi all
+                        "$(mf_compose_cmd)" down --rmi all
 
                         check_port
                         install_dependency
@@ -27961,7 +28013,7 @@ linux_ldnmp() {
             case "$choice" in
             [Yy])
                 cd /etc/nginx/ || return
-                docker compose down --rmi all
+                "$(mf_compose_cmd)" down --rmi all
                 docker compose -f docker-compose.phpmyadmin.yml down >/dev/null 2>&1
                 docker compose -f docker-compose.phpmyadmin.yml down --rmi all >/dev/null 2>&1
                 rm -rf /etc/nginx
@@ -28376,7 +28428,7 @@ EOF
                 } >> /etc/ssh/sshd_config
 
                 if systemctl is-active sshd &>/dev/null; then
-                    systemctl restart sshd
+                    mf_service_ctl sshd restart
                     log_ok "SSH服务已重启，配置生效"
                 fi
             fi
@@ -28578,8 +28630,8 @@ uninstall_samba() {
     log_info "正在卸载 Samba 服务 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
 
     if systemctl is-active --quiet smbd 2>/dev/null ||
-        systemctl is-active --quiet smb 2>/dev/null ||
-        systemctl is-active --quiet samba 2>/dev/null; then
+        mf_service_ctl smb is-active --quiet 2>/dev/null ||
+        mf_service_ctl samba is-active --quiet 2>/dev/null; then
         log_info "停止Samba服务 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
         systemctl stop smbd smb nmb samba winbind 2>/dev/null
     fi
@@ -28862,7 +28914,7 @@ EOU
     else
         log_error "无法启用服务"
         echo ""
-        systemctl status "${SVC}.service" --no-pager
+        mf_service_ctl "${SVC}.service" status
         return
     fi
 
@@ -28875,13 +28927,13 @@ EOU
     fi
 
     log_info "正在重启 ${SVC}"
-    systemctl restart "$SVC"
+    mf_service_ctl "$SVC" restart
 
     sleep_fractional 2
     echo -e ""
     echo -e "${gl_huang}>>> 服务状态"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-    systemctl status "${SVC}" --no-pager || echo "无法获取状态"
+    mf_service_ctl "${SVC}" status || echo "无法获取状态"
     echo -e ""
     echo -e "${gl_huang}>>> 最近日志"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -28899,11 +28951,11 @@ cleanup_service() {
     log_info "清理服务: ${SVC}"
 
     if systemctl is-active --quiet "$SVC" 2>/dev/null; then
-        systemctl stop "$SVC" 2>/dev/null && log_ok "已停止服务"
+        mf_service_ctl "$SVC" stop 2>/dev/null && log_ok "已停止服务"
     fi
 
     if systemctl is-enabled --quiet "$SVC" 2>/dev/null; then
-        systemctl disable "$SVC" 2>/dev/null && log_ok "已禁用服务"
+        mf_service_ctl "$SVC" disable 2>/dev/null && log_ok "已禁用服务"
     fi
 
     if [[ -f "$SCRIPT" ]]; then
@@ -29012,7 +29064,7 @@ view_status() {
     fi
 
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-    systemctl status "$SVC" --no-pager
+    mf_service_ctl "$SVC" status
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     break_end
 }
@@ -29038,9 +29090,9 @@ restart_service() {
     fi
 
     log_info "正在重启 ${SVC}"
-    systemctl restart "$SVC"
+    mf_service_ctl "$SVC" restart
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-    systemctl status "$SVC" --no-pager -n 5
+    mf_service_ctl "$SVC" status
     log_ok "重启完成"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     break_end
@@ -30256,7 +30308,7 @@ EOF
             log_info "配置 UFW 防火墙规则"
             ufw allow samba 2>/dev/null && log_ok "UFW 规则已添加"
             ufw reload 2>/dev/null && log_ok "UFW 规则已重新载入"
-        elif command -v firewall-cmd &>/dev/null && systemctl is-active firewalld &>/dev/null; then
+        elif command -v firewall-cmd &>/dev/null && mf_service_ctl firewalld is-active &>/dev/null; then
             log_info "配置 firewalld 防火墙规则"
             firewall-cmd --permanent --add-service=samba 2>/dev/null &&
                 firewall-cmd --reload 2>/dev/null &&
@@ -30473,7 +30525,7 @@ EOF
             }
         fi
     elif command -v service &>/dev/null; then
-        service smbd restart 2>/dev/null && service nmbd restart 2>/dev/null
+        mf_service_ctl smbd restart 2>/dev/null && mf_service_ctl nmbd restart 2>/dev/null
         log_ok "Samba 服务重启完成"
     else
         log_warn "无法重启Samba服务，请手动执行:"
@@ -30738,7 +30790,7 @@ samba_status() {
     echo -e ""
     echo -e "${gl_zi}>>> 查看Samba状态${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-    systemctl status smbd
+    mf_service_ctl smbd status
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     break_end
 }
@@ -31011,7 +31063,7 @@ detect_network_manager() {
         echo "wicked"
     elif [ -d /etc/sysconfig/network-scripts ] && ls /etc/sysconfig/network-scripts/ifcfg-* 2>/dev/null | grep -q "."; then
         echo "network-scripts"
-    elif command -v systemctl &>/dev/null && systemctl is-active --quiet systemd-networkd 2>/dev/null; then
+    elif command -v systemctl &>/dev/null && mf_service_ctl systemd-networkd is-active --quiet 2>/dev/null; then
         echo "systemd-networkd"
     else
         echo "unknown"
@@ -31310,7 +31362,7 @@ EOF
 
         if [ "$use_resolved" = "true" ]; then
             log_info "重新启动systemd-resolved服务 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
-            systemctl restart systemd-resolved 2>/dev/null || true
+            mf_service_ctl systemd-resolved restart 2>/dev/null || true
         fi
 
         sleep_fractional 3
@@ -31639,7 +31691,7 @@ configure_static_ip() {
         local restart_ok=1
         if systemctl list-unit-files 2>/dev/null | grep -q networking.service; then
             log_info "重启 networking 服务 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
-            systemctl restart networking && restart_ok=0
+            mf_service_ctl networking restart && restart_ok=0
         else
             if command -v ifdown &>/dev/null && command -v ifup &>/dev/null; then
                 log_info "执行 ifdown $iface && ifup $iface ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
@@ -31733,7 +31785,7 @@ EOF
 
         if [ $restart_ok -ne 0 ]; then
             if systemctl list-unit-files 2>/dev/null | grep -q "network.service"; then
-                systemctl restart network && restart_ok=0
+                mf_service_ctl network restart && restart_ok=0
             fi
         fi
 
@@ -32159,7 +32211,7 @@ EOF
                     log_info "应用 netplan 配置 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
                     if netplan generate && netplan apply; then
                         log_ok "netplan 配置应用成功"
-                        systemctl restart systemd-networkd 2>/dev/null || true
+                        mf_service_ctl systemd-networkd restart 2>/dev/null || true
                     else
                         log_error "netplan apply 执行失败，请检查配置文件"
                         exit_animation
@@ -32196,9 +32248,9 @@ EOF
             fi
 
             if systemctl list-unit-files | grep -q networking; then
-                systemctl restart networking
+                mf_service_ctl networking restart
             elif systemctl list-unit-files | grep -q network-manager; then
-                systemctl restart network-manager
+                mf_service_ctl network-manager restart
             else
                 ifdown "$interface" && ifup "$interface"
             fi
@@ -32472,7 +32524,7 @@ EOF
         ;;
     5)
         rm -f /etc/systemd/resolved.conf.d/*.conf
-        systemctl restart systemd-resolved
+        mf_service_ctl systemd-resolved restart
         log_ok "已恢复systemd-resolved默认配置 (127.0.0.53)"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         break_end
@@ -32498,7 +32550,7 @@ Domains=~.
 DNSSEC=allow-downgrade
 EOF
 
-    systemctl restart systemd-resolved
+    mf_service_ctl systemd-resolved restart
 
     echo ""
     echo -e "${gl_bai}新的DNS配置:${gl_bai}"
@@ -32709,7 +32761,7 @@ linux_ssh_root_login() {
             return 2
         fi
 
-        systemctl restart sshd && log_ok "sshd 已重启，模式切换完成！" || log_error "重启失败，请手动 systemctl restart sshd"
+        mf_service_ctl sshd restart && log_ok "sshd 已重启，模式切换完成！" || log_error "重启失败，请手动 systemctl restart sshd"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         break_end
     done
@@ -33901,11 +33953,11 @@ local_schedule_task() {
 
     local cron_service_active=false
     if command -v systemctl &>/dev/null; then
-        if systemctl is-active cron >/dev/null 2>&1 || systemctl is-active crond >/dev/null 2>&1; then
+        if systemctl is-active cron >/dev/null 2>&1 || mf_service_ctl crond is-active >/dev/null 2>&1; then
             cron_service_active=true
         fi
     elif command -v service &>/dev/null; then
-        if service cron status >/dev/null 2>&1 || service crond status >/dev/null 2>&1; then
+        if service cron status >/dev/null 2>&1 || mf_service_ctl crond status >/dev/null 2>&1; then
             cron_service_active=true
         fi
     fi
@@ -33960,11 +34012,11 @@ local_view_schedules() {
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     local cron_active=false
     if command -v systemctl &>/dev/null; then
-        if systemctl is-active cron >/dev/null 2>&1 || systemctl is-active crond >/dev/null 2>&1; then
+        if systemctl is-active cron >/dev/null 2>&1 || mf_service_ctl crond is-active >/dev/null 2>&1; then
             cron_active=true
         fi
     elif command -v service &>/dev/null; then
-        if service cron status >/dev/null 2>&1 || service crond status >/dev/null 2>&1; then
+        if service cron status >/dev/null 2>&1 || mf_service_ctl crond status >/dev/null 2>&1; then
             cron_active=true
         fi
     fi
@@ -35183,7 +35235,7 @@ show_crontab_status() {
         if [ -n "$service_name" ]; then
             service_status_found=1
             local status
-            status=$(systemctl is-active "$service_name" 2>/dev/null || echo "unknown")
+            status=$(mf_service_ctl "$service_name" is-active 2>/dev/null || echo "unknown")
             service_status="$service_name.service: $status"
             if [ "$status" = "active" ]; then
                 echo -e "${gl_bai}服务状态:${gl_bai} ${gl_lv}$service_status${gl_bai}"
@@ -36901,6 +36953,8 @@ dd_backup_restore_tool() {
                 continue
             fi
 
+            mf_confirm_danger "系统镜像恢复到物理磁盘（不可逆）" "$target_disk <- $(basename "$backup_file")" || continue
+
             log_info "开始恢复系统到 $target_disk ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
 
             if restore_with_progress "$backup_file" "$target_disk" "$block_size"; then
@@ -38213,7 +38267,7 @@ linux_change_hostname() {
             else
                 hostnamectl set-hostname "$new_hostname"
                 sed -i "s/$current_hostname/$new_hostname/g" /etc/hostname
-                systemctl restart systemd-hostnamed
+                mf_service_ctl systemd-hostnamed restart
             fi
 
             if grep -q "127.0.0.1" /etc/hosts; then
@@ -38410,7 +38464,7 @@ linux_setup_ssh() {
         ufw allow "$SSH_PORT"/tcp
         echo "y" | ufw enable
     elif command -v firewall-cmd &>/dev/null; then
-        systemctl enable --now firewalld
+        mf_service_ctl firewalld enable --now
         firewall-cmd --permanent --add-port="$SSH_PORT"/tcp
         firewall-cmd --reload
     elif command -v iptables &>/dev/null; then
@@ -38451,14 +38505,14 @@ linux_setup_ssh() {
     log_info "启动/重启 SSH 服务 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
     case $OS in
         debian|ubuntu|linuxmint|opensuse*|suse*|arch|manjaro)
-            systemctl enable ssh
-            systemctl restart ssh
-            systemctl status ssh --no-pager -l
+            mf_service_ctl ssh enable
+            mf_service_ctl ssh restart
+            mf_service_ctl ssh status
             ;;
         centos|rhel|fedora|rocky|almalinux)
-            systemctl enable sshd
-            systemctl restart sshd
-            systemctl status sshd --no-pager -l
+            mf_service_ctl sshd enable
+            mf_service_ctl sshd restart
+            mf_service_ctl sshd status
             ;;
         *)
             log_error "不支持的发行版: $OS"; exit 1
@@ -41714,13 +41768,14 @@ transfer_file_to_remote() {
         return 1
     fi
 
-    log_info "清理SSH已知主机记录 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai} \c"
-    ssh-keygen -f "/root/.ssh/known_hosts" -R "$remote_ip" 2>/dev/null
-
     echo -e "${gl_bai}正在传送文件 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai} \c"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
-    if scp -P "$remote_port" -o StrictHostKeyChecking=no -o ConnectTimeout=30 "$file_to_transfer" "$remote_user@$remote_ip:/home/" <<< "$remote_password"; then
+    command -v sshpass &>/dev/null || { log_error "未安装 sshpass，无法传送文件"; return 1; }
+    if SSHPASS="$remote_password" sshpass -e scp -P "$remote_port" \
+        -o "StrictHostKeyChecking=$(mf_ssh_hostkey_policy)" \
+        -o "UserKnownHostsFile=$(mf_ssh_known_hosts_init)" \
+        -o ConnectTimeout=30 "$file_to_transfer" "$remote_user@$remote_ip:/home/"; then
         echo ""
         log_ok "文件传送成功"
         echo -e "${gl_bai}文件已传送至: ${gl_lv}$remote_user@$remote_ip:/home/$file_to_transfer${gl_bai}"
@@ -47765,6 +47820,71 @@ show_inner_url() {
     echo -e "${gl_bai}服务访问链接：${gl_lv}http://${ip}:${port}${gl_bai}"
 }
 
+show_compose_status() {
+    local input="${1:-${COMPOSE_FILE:-}}" file="" cmd=()
+    local on="" off=""
+
+    if docker compose version >/dev/null 2>&1; then
+        cmd=(docker compose)
+    elif command -v docker-compose >/dev/null 2>&1; then
+        cmd=(docker-compose)
+    else
+        echo "当前重启策略: 未找到 docker compose 或 docker-compose"
+        return 1
+    fi
+
+    if [[ -t 1 ]]; then
+        on=${gl_lv:-}
+        off=${reset:-}
+    fi
+
+    input="${input#"${input%%[![:space:]]*}"}"
+    input="${input%"${input##*[![:space:]]}"}"
+    input="${input#[\"\']}"
+    input="${input%[\"\']}"
+
+    [[ -z $input ]] && { echo "当前重启策略: 未输入路径"; return 1; }
+
+    if [[ -d $input ]]; then
+        for f in docker-compose.yml docker-compose.yaml compose.yml compose.yaml; do
+            [[ -f $input/$f ]] && { file=$input/$f; break; }
+        done
+    elif [[ -f $input ]]; then
+        file=$input
+    fi
+
+    [[ -z $file ]] && { echo "当前重启策略: 未找到 compose 文件"; return 1; }
+
+    "${cmd[@]}" -f "$file" config 2>/dev/null | awk -v on="$on" -v off="$off" '
+        /^services:[[:space:]]*$/ { insvc = 1; next }
+        insvc && /^[^[:space:]]/ { insvc = 0 }
+
+        insvc && /^  [A-Za-z0-9_.-]+:[[:space:]]*$/ {
+            svc = $1; sub(/:$/, "", svc)
+            idx[svc] = ++n
+            next
+        }
+
+        insvc && svc != "" && /^    restart:/ {
+            v = $0
+            sub(/^[[:space:]]*restart:[[:space:]]*/, "", v)
+            gsub(/["\047]/, "", v)
+            pol[idx[svc]] = v
+            svc = ""
+        }
+
+        END {
+            for (i = 1; i <= n; i++) {
+                p = (pol[i] != "" ? pol[i] : "no")
+                if (on != "" && p == "always")
+                    print "当前重启策略: " on p off
+                else
+                    print "当前重启策略: " p
+            }
+        }
+    '
+}
+
 # 函数：显示Compose命令菜单
 show_compose_commands_menu() {
     local current_dir
@@ -47791,6 +47911,8 @@ show_compose_commands_menu() {
             printf "${gl_bai}当前容器状态：${gl_hui}容器 ${gl_huang}%s${gl_hui} 不存在(${gl_huang}确保容器名和文件夹名称一致${gl_hui})${gl_bai}\n" "$current_dir_name"
         }
 
+        show_compose_status $current_dir
+
         show_inner_url # 访问链接
 
         echo -e "${gl_bai}公网访问链接：${gl_lv}https://$current_dir_name.mobufan.eu.org:666${gl_bai}"
@@ -47810,8 +47932,8 @@ show_compose_commands_menu() {
         container_color=$(check_container_status "$current_dir_name")
 
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        echo -e "${gl_bufan}1.  ${gl_bai}停止${container_color}$current_dir_name${gl_bai}服务      ${gl_bufan}2.  ${gl_bai}启动${container_color}$current_dir_name${gl_bai}服务"
-        echo -e "${gl_bufan}3.  ${gl_bai}重启${container_color}$current_dir_name${gl_bai}服务      ${gl_bufan}4.  ${gl_bai}更新${container_color}$current_dir_name${gl_bai}容器"
+        echo -e "${gl_bufan}1.  ${gl_bai}停止${container_color}$current_dir_name${gl_bai}容器服务  ${gl_bufan}2.  ${gl_bai}启动${container_color}$current_dir_name${gl_bai}容器服务"
+        echo -e "${gl_bufan}3.  ${gl_bai}重启${container_color}$current_dir_name${gl_bai}容器服务  ${gl_bufan}4.  ${gl_bai}更新${container_color}$current_dir_name${gl_bai}容器服务"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_bufan}5.  ${gl_bai}查看${container_color}$current_dir_name${gl_bai}配置文件  ${gl_bufan}6.  ${gl_bai}编辑${container_color}$current_dir_name${gl_bai}配置文件"
         echo -e "${gl_bufan}7.  ${gl_bai}创建${container_color}$current_dir_name${gl_bai}配置文件  ${gl_bufan}8.  ${gl_bai}查看${container_color}$current_dir_name${gl_bai}最终配置"
@@ -47824,7 +47946,7 @@ show_compose_commands_menu() {
         echo -e "${gl_bufan}25. ${gl_bai}进入${container_color}$current_dir_name${gl_bai}服务终端  ${gl_bufan}26. ${gl_bai}修改${container_color}$current_dir_name${gl_bai}重启策略"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}88. ${gl_huang}停止${container_color}$current_dir_name${gl_huang}后并清理${gl_bai}  ${gl_hong}99. ${gl_hong}停止${container_color}$current_dir_name${gl_hong}彻底清理${gl_bai}"
-        echo -e "${gl_huang}0.  ${gl_bai}返回${container_color}$current_dir_name${gl_bai}上级      ${gl_hong}00. ${gl_bai}退出${container_color}$current_dir_name${gl_bai}脚本"
+        echo -e "${gl_huang}0.  ${gl_bai}返回${container_color}$current_dir_name${gl_bai}上级菜单  ${gl_hong}00. ${gl_bai}立即${container_color}$current_dir_name${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
         if ! safe_read "请输入你的选择" cmd_choice "number" "" 0 99; then
@@ -47836,7 +47958,7 @@ show_compose_commands_menu() {
             echo -e ""
             echo -e "${gl_bai}正在停止并删除 ${gl_huang}$current_dir_name${gl_bai} 服务 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            docker-compose down
+            "$(mf_compose_cmd)" down
             echo -e "\n"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
@@ -47845,7 +47967,7 @@ show_compose_commands_menu() {
             echo -e ""
             echo -e "正在启动 ${gl_huang}$current_dir_name${gl_bai} 服务 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            docker-compose up -d --remove-orphans
+            "$(mf_compose_cmd)" up -d --remove-orphans
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
             ;;
@@ -47853,7 +47975,7 @@ show_compose_commands_menu() {
             echo -e ""
             echo -e "${gl_bai}正在重启 ${gl_huang}$current_dir_name${gl_bai} 服务 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            docker-compose down && docker-compose up -d --remove-orphans
+            "$(mf_compose_cmd)" down && "$(mf_compose_cmd)" up -d --remove-orphans
             echo -e "\n"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
@@ -47862,7 +47984,7 @@ show_compose_commands_menu() {
             echo -e ""
             echo -e "${gl_bai}正在更新 ${gl_huang}$current_dir_name${gl_bai} 容器 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            docker-compose pull && docker-compose up -d --remove-orphans && docker image prune -f
+            "$(mf_compose_cmd)" pull && "$(mf_compose_cmd)" up -d --remove-orphans && docker image prune -f
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
             ;;
@@ -47906,7 +48028,7 @@ show_compose_commands_menu() {
             echo -e ""
             echo -e "${gl_bai}正在查看 ${gl_huang}$current_dir_name${gl_bai} 服务最终生效配置 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            docker-compose config
+            "$(mf_compose_cmd)" config
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
             ;;
@@ -47914,7 +48036,7 @@ show_compose_commands_menu() {
             echo -e ""
             echo -e "${gl_bai}正在显示 ${gl_huang}$current_dir_name${gl_bai} 服务日志 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            docker-compose logs
+            "$(mf_compose_cmd)" logs
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
             ;;
@@ -47925,7 +48047,7 @@ show_compose_commands_menu() {
             echo -e ""
             echo -e "${gl_bai}正在显示 ${gl_huang}$current_dir_name${gl_bai} 服务状态 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            docker-compose ps
+            "$(mf_compose_cmd)" ps
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
             ;;
@@ -47944,7 +48066,7 @@ show_compose_commands_menu() {
             echo
             echo -e "${gl_bai}仅拉取${gl_huang}$current_dir_name${gl_bai}镜像（不启动）"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            docker-compose pull
+            "$(mf_compose_cmd)" pull
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
             ;;
@@ -47990,7 +48112,7 @@ show_compose_commands_menu() {
             echo -e ""
             echo -e "${gl_bai}正在重新构建 ${gl_huang}$current_dir_name${gl_bai} 并启动服务 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            docker-compose up -d --build
+            "$(mf_compose_cmd)" up -d --build
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
             ;;
@@ -48058,7 +48180,7 @@ show_compose_commands_menu() {
                 echo -e "${gl_hong}容器 $TARGET_SERVICE 不存在${gl_bai}"
                 read -r -e -p "$(echo -e "${gl_bai}是否启动容器？(${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" start_choice
                 if [[ "$start_choice" =~ ^[Yy]$ ]]; then
-                    docker-compose up -d "$TARGET_SERVICE"; sleep 2
+                    "$(mf_compose_cmd)" up -d "$TARGET_SERVICE"; sleep 2
                 else
                     break_end; continue
                 fi
@@ -48067,7 +48189,7 @@ show_compose_commands_menu() {
                 echo -e "${gl_hong}容器 $TARGET_SERVICE 未运行${gl_bai}"
                 read -r -e -p "$(echo -e "${gl_bai}是否启动容器？(${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" start_choice
                 if [[ "$start_choice" =~ ^[Yy]$ ]]; then
-                    docker-compose up -d "$TARGET_SERVICE"; sleep 2
+                    "$(mf_compose_cmd)" up -d "$TARGET_SERVICE"; sleep 2
                 else
                     break_end; continue
                 fi
@@ -48251,10 +48373,9 @@ show_compose_commands_menu() {
                 [ "$recreate_choice" == "0" ] && { cancel_return; return 1; }
                 if [ "$recreate_choice" = "y" ] || [ "$recreate_choice" = "Y" ]; then
                     echo -e "${gl_bai}重新创建容器 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
-                    if command -v docker-compose &>/dev/null; then
-                        docker-compose down && docker-compose up -d
-                    elif command -v docker &>/dev/null && docker compose version &>/dev/null; then
-                        docker compose down && docker compose up -d
+                    local compose_cmd
+                    if compose_cmd=$(mf_compose_cmd); then
+                        "$compose_cmd" down && "$compose_cmd" up -d
                     else
                         echo -e "${gl_hong}未找到 docker-compose 或 docker compose 命令${gl_bai}"
                     fi
@@ -48282,7 +48403,7 @@ show_compose_commands_menu() {
                 # ⚠️ 警告: 此操作将删除当前项目容器、网络、项目数据卷；同时全局清理所有闲置镜像和闲置数据卷！
                 # docker-compose down --volumes --remove-orphans && docker system prune -af --volumes
                 # 停止容器、网络、删除项目镜像，同时清理孤儿容器 + 全部未使用镜像、全部未使用网络、全部未使用卷、悬空构建缓存
-                docker compose down --rmi all --remove-orphans && docker system prune -af --volumes
+                "$(mf_compose_cmd)" down --rmi all --remove-orphans && docker system prune -af --volumes
                 echo -e ""
                 echo -e "${gl_lv}✓ 服务、网络和卷已清理完成${gl_bai}"
             else
@@ -48301,7 +48422,7 @@ show_compose_commands_menu() {
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             read -r -e -p "$(echo -e "${gl_hong}确认要执行吗？ ${gl_bai}(${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" confirm
             if [[ "$confirm" =~ ^[Yy]$ ]]; then
-                docker compose down --rmi all --remove-orphans && docker system prune -af --volumes
+                "$(mf_compose_cmd)" down --rmi all --remove-orphans && docker system prune -af --volumes
                 echo -e "${gl_lv}✓ Compose容器、网络、卷已清理${gl_bai}"
 
                 local parent_dir
@@ -49238,7 +49359,7 @@ docker_mirror_menu() {
                 fi
             fi
 
-            if ! docker info &>/dev/null; then
+            if ! mf_docker_ready; then
                 echo -e "${gl_hong}Docker 服务未运行，请先启动 Docker 服务${gl_bai}"
                 exit_animation
                 return
@@ -49937,8 +50058,8 @@ EOF
             mkdir -p "$target_dir"
             tar -xzf "$tar" -C "$target_dir" --strip-components=1
             cd "$target_dir" || continue
-            docker compose down 2>/dev/null || true
-            docker compose up -d
+            "$(mf_compose_cmd)" down 2>/dev/null || true
+            "$(mf_compose_cmd)" up -d
             log_ok "项目 $project_name 已还原并启动"
         done
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -50069,9 +50190,13 @@ EOF
             [ "$SSHPASS" == "0" ] && { cancel_return; return 1; }
         export SSHPASS
 
+        local kh policy
+        kh=$(mf_ssh_known_hosts_init) || return 1
+        policy=$(mf_ssh_hostkey_policy)
+
         log_info "验证目标服务器连接性 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
 
-        if ! sshpass -e ssh -p "$TARGET_PORT" -o StrictHostKeyChecking=no -o ConnectTimeout=10 \
+        if ! sshpass -e ssh -p "$TARGET_PORT" -o "StrictHostKeyChecking=$policy" -o "UserKnownHostsFile=$kh" -o ConnectTimeout=10 \
             "${TARGET_USER}@${TARGET_IP}" "whoami" &>/dev/null; then
             log_error "无法连接到目标服务器或认证失败"
             exit_animation
@@ -50082,7 +50207,7 @@ EOF
 
         log_info "开始传输备份到目标服务器 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
 
-        if ! sshpass -e ssh -p "$TARGET_PORT" -o StrictHostKeyChecking=no \
+        if ! sshpass -e ssh -p "$TARGET_PORT" -o "StrictHostKeyChecking=$policy" -o "UserKnownHostsFile=$kh" \
             "${TARGET_USER}@${TARGET_IP}" "mkdir -p '$target_backup_dir'" 2>/dev/null; then
             log_error "无法在目标服务器创建目录: $target_backup_dir"
             exit_animation
@@ -50091,15 +50216,15 @@ EOF
 
         local backup_base_name
         backup_base_name=$(basename "$BACKUP_DIR")
-        if sshpass -e scp -o StrictHostKeyChecking=no -P "$TARGET_PORT" -r \
+        if sshpass -e scp -o "StrictHostKeyChecking=$policy" -o "UserKnownHostsFile=$kh" -P "$TARGET_PORT" -r \
             "$BACKUP_DIR" "${TARGET_USER}@${TARGET_IP}:${target_backup_dir}/" 2>/dev/null; then
             log_ok "备份传输完成"
         else
             log_info "SCP 传输失败，尝试备用传输方式 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
-            if sshpass -e ssh -p "$TARGET_PORT" -o StrictHostKeyChecking=no \
+            if sshpass -e ssh -p "$TARGET_PORT" -o "StrictHostKeyChecking=$policy" -o "UserKnownHostsFile=$kh" \
                 "${TARGET_USER}@${TARGET_IP}" "mkdir -p '${target_backup_dir}/${backup_base_name}'" &&
                 tar -czf - -C "$(dirname "$BACKUP_DIR")" "$backup_base_name" |
-                sshpass -e ssh -p "$TARGET_PORT" -o StrictHostKeyChecking=no \
+                sshpass -e ssh -p "$TARGET_PORT" -o "StrictHostKeyChecking=$policy" -o "UserKnownHostsFile=$kh" \
                     "${TARGET_USER}@${TARGET_IP}" "tar -xzf - -C '${target_backup_dir}'"; then
                 log_ok "备用传输方式完成"
             else
@@ -50109,7 +50234,7 @@ EOF
             fi
         fi
 
-        if sshpass -e ssh -p "$TARGET_PORT" -o StrictHostKeyChecking=no \
+        if sshpass -e ssh -p "$TARGET_PORT" -o "StrictHostKeyChecking=$policy" -o "UserKnownHostsFile=$kh" \
             "${TARGET_USER}@${TARGET_IP}" "test -d '${target_backup_dir}/${backup_base_name}'" 2>/dev/null; then
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             log_ok "迁移完成！"
@@ -50201,7 +50326,7 @@ EOF
             done
         fi
 
-        if ! docker info &>/dev/null; then
+        if ! mf_docker_ready; then
             echo -e "${gl_hong}Docker${gl_bai} 服务未运行，请先启动 ${gl_hong}Docker${gl_bai} 服务${gl_bai}"
             read -n 1 -s -r -p "$(echo -e "按任意键返回主菜单 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}")"
             echo
@@ -50276,7 +50401,7 @@ docker_image_backup_tools() {
         mf_pkg_install tar jq gzip sshpass pigz
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
-        if ! command -v docker &>/dev/null || ! docker info &>/dev/null; then
+        if ! mf_docker_ready; then
             echo -e "${gl_hong}错误: Docker 未安装或未运行${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             exit_animation
@@ -50483,7 +50608,7 @@ EOF
         mf_pkg_install tar jq gzip sshpass pigz
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
-        if ! command -v docker &>/dev/null || ! docker info &>/dev/null; then
+        if ! mf_docker_ready; then
             echo -e "${gl_hong}错误: Docker 未安装或未运行${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             exit_animation
@@ -50636,17 +50761,21 @@ EOF
             [ "$SSHPASS" == "0" ] && { cancel_return; return 1; }
         export SSHPASS
 
+        local kh policy
+        kh=$(mf_ssh_known_hosts_init) || return 1
+        policy=$(mf_ssh_hostkey_policy)
+
         log_info "验证目标服务器连接性 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
-        if ! sshpass -e ssh -p "$TARGET_PORT" -o StrictHostKeyChecking=no -o ConnectTimeout=10 \
+        if ! sshpass -e ssh -p "$TARGET_PORT" -o "StrictHostKeyChecking=$policy" -o "UserKnownHostsFile=$kh" -o ConnectTimeout=10 \
             "${TARGET_USER}@${TARGET_IP}" "whoami" &>/dev/null; then
             log_error "无法连接到目标服务器或认证失败"
             exit_animation
             return 1
         fi
 
-        if ! sshpass -e ssh -p "$TARGET_PORT" -o StrictHostKeyChecking=no \
+        if ! sshpass -e ssh -p "$TARGET_PORT" -o "StrictHostKeyChecking=$policy" -o "UserKnownHostsFile=$kh" \
             "${TARGET_USER}@${TARGET_IP}" "docker info &>/dev/null" &>/dev/null; then
             echo -e "${gl_hong}警告: 目标服务器 Docker 可能未安装或未运行${gl_bai}"
             read -r -e -p "$(echo -e "${gl_bai}是否继续? (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" continue_choice
@@ -50664,7 +50793,7 @@ EOF
         log_info "开始传输镜像备份到目标服务器 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
-        if ! sshpass -e ssh -p "$TARGET_PORT" -o StrictHostKeyChecking=no \
+        if ! sshpass -e ssh -p "$TARGET_PORT" -o "StrictHostKeyChecking=$policy" -o "UserKnownHostsFile=$kh" \
             "${TARGET_USER}@${TARGET_IP}" "mkdir -p '$target_backup_dir'" 2>/dev/null; then
             log_error "${gl_bai}无法在目标服务器创建目录: ${gl_huang}$target_backup_dir${gl_bai}"
             exit_animation
@@ -50677,16 +50806,16 @@ EOF
         echo -e "${gl_bai}目标路径: ${gl_huang}${TARGET_USER}@${TARGET_IP}:${target_backup_dir}/${backup_base_name}${gl_bai}"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
-        if sshpass -e scp -o StrictHostKeyChecking=no -P "$TARGET_PORT" -r \
+        if sshpass -e scp -o "StrictHostKeyChecking=$policy" -o "UserKnownHostsFile=$kh" -P "$TARGET_PORT" -r \
             "$BACKUP_DIR" "${TARGET_USER}@${TARGET_IP}:${target_backup_dir}/" 2>/dev/null; then
             log_ok "备份传输完成"
         else
             log_info "SCP 传输失败，尝试备用传输方式 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            if sshpass -e ssh -p "$TARGET_PORT" -o StrictHostKeyChecking=no \
+            if sshpass -e ssh -p "$TARGET_PORT" -o "StrictHostKeyChecking=$policy" -o "UserKnownHostsFile=$kh" \
                 "${TARGET_USER}@${TARGET_IP}" "mkdir -p '${target_backup_dir}/${backup_base_name}'" &&
                 tar -czf - -C "$(dirname "$BACKUP_DIR")" "$backup_base_name" |
-                sshpass -e ssh -p "$TARGET_PORT" -o StrictHostKeyChecking=no \
+                sshpass -e ssh -p "$TARGET_PORT" -o "StrictHostKeyChecking=$policy" -o "UserKnownHostsFile=$kh" \
                     "${TARGET_USER}@${TARGET_IP}" "tar -xzf - -C '${target_backup_dir}'"; then
                 log_ok "备用传输方式完成"
             else
@@ -50696,11 +50825,11 @@ EOF
             fi
         fi
 
-        if sshpass -e ssh -p "$TARGET_PORT" -o StrictHostKeyChecking=no \
+        if sshpass -e ssh -p "$TARGET_PORT" -o "StrictHostKeyChecking=$policy" -o "UserKnownHostsFile=$kh" \
             "${TARGET_USER}@${TARGET_IP}" "test -f '${target_backup_dir}/${backup_base_name}/manifest.json'" 2>/dev/null; then
 
             local remote_img_count
-            remote_img_count=$(sshpass -e ssh -p "$TARGET_PORT" -o StrictHostKeyChecking=no \
+            remote_img_count=$(sshpass -e ssh -p "$TARGET_PORT" -o "StrictHostKeyChecking=$policy" -o "UserKnownHostsFile=$kh" \
                 "${TARGET_USER}@${TARGET_IP}" "jq '.images | length' '${target_backup_dir}/${backup_base_name}/manifest.json'" 2>/dev/null || echo "?")
 
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -50732,7 +50861,7 @@ EOF
         mf_pkg_install tar jq gzip pigz
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
-        if ! command -v docker &>/dev/null || ! docker info &>/dev/null; then
+        if ! mf_docker_ready; then
             echo -e "${gl_hong}错误: Docker 未安装或未运行${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"exit_animation
             return 1
@@ -50926,7 +51055,7 @@ EOF
     }
 
     manage_docker_images() {
-        if ! command -v docker &>/dev/null || ! docker info &>/dev/null; then
+        if ! mf_docker_ready; then
             echo -e "${gl_hong}错误: Docker 未安装或未运行${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             return 1
@@ -51419,7 +51548,7 @@ stop_all_compose_projects() {
     echo -e "${gl_zi}>>> 停止所有 Compose 项目 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
-    if ! docker info &>/dev/null; then
+    if ! mf_docker_ready; then
         log_error "Docker 服务未运行"
         exit_animation
         return 1
@@ -51430,7 +51559,7 @@ stop_all_compose_projects() {
     log_info "正在扫描运行中的 docker-compose 项目 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
 
     local running_projects=()
-    if command -v docker &>/dev/null && docker info &>/dev/null; then
+    if mf_docker_ready; then
         while IFS= read -r dir; do
             [[ -z "$dir" ]] && continue
             [[ ! -d "$dir" ]] && continue
@@ -51571,10 +51700,9 @@ stop_all_compose_projects() {
         current_dir_name=$(basename "$(pwd)")
         echo -e "${gl_bai}停止项目: ${gl_huang}$current_dir_name${gl_bai} (当前目录)"
 
-        if command -v docker-compose &>/dev/null; then
-            docker-compose down
-        elif docker compose version &>/dev/null; then
-            docker compose down
+        local compose_cmd
+        if compose_cmd=$(mf_compose_cmd); then
+            "$compose_cmd" down
         else
             log_error "未找到 docker-compose 命令"
             return
@@ -51596,10 +51724,9 @@ stop_all_compose_projects() {
                 project_name=$(basename "$dir")
                 echo -e "${gl_bai}停止项目: ${gl_huang}$project_name${gl_bai}"
 
-                if command -v docker-compose &>/dev/null; then
-                    docker-compose down
-                elif docker compose version &>/dev/null; then
-                    docker compose down
+                local compose_cmd
+                if compose_cmd=$(mf_compose_cmd); then
+                    "$compose_cmd" down
                 else
                     log_error "未找到 docker-compose 命令"
                     cd ..
@@ -51640,7 +51767,7 @@ start_all_compose_projects() {
     echo -e "${gl_zi}>>> 启动所有 Compose 项目 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
-    if ! docker info &>/dev/null; then
+    if ! mf_docker_ready; then
         log_error "Docker 服务未运行"
         exit_animation
         return 1
@@ -51668,7 +51795,7 @@ start_all_compose_projects() {
     mapfile -t all_projects < <(printf "%s\n" "${all_projects[@]}" | sort -u)
 
     local running_projects=()
-    if command -v docker &>/dev/null && docker info &>/dev/null; then
+    if mf_docker_ready; then
         while IFS= read -r dir; do
             [[ -z "$dir" ]] && continue
             [[ ! -d "$dir" ]] && continue
@@ -51854,10 +51981,9 @@ start_all_compose_projects() {
         current_dir_name=$(basename "$(pwd)")
         echo -e "${gl_bai}启动项目: ${gl_huang}$current_dir_name${gl_bai} (当前目录)"
 
-        if command -v docker-compose &>/dev/null; then
-            docker-compose up -d
-        elif docker compose version &>/dev/null; then
-            docker compose up -d
+        local compose_cmd
+        if compose_cmd=$(mf_compose_cmd); then
+            "$compose_cmd" up -d
         else
             log_error "未找到 docker-compose 命令"
             return
@@ -51881,10 +52007,9 @@ start_all_compose_projects() {
                 project_name=$(basename "$dir")
                 echo -e "${gl_bai}启动项目: ${gl_huang}$project_name${gl_bai}"
 
-                if command -v docker-compose &>/dev/null; then
-                    docker-compose up -d
-                elif docker compose version &>/dev/null; then
-                    docker compose up -d
+                local compose_cmd
+                if compose_cmd=$(mf_compose_cmd); then
+                    "$compose_cmd" up -d
                 else
                     log_error "未找到 docker-compose 命令"
                     cd ..
@@ -54608,7 +54733,7 @@ check_and_install_docker() {
         done
     fi
 
-    if ! docker info &>/dev/null; then
+    if ! mf_docker_ready; then
         echo -e "${gl_hong}Docker${gl_bai} 服务未运行，请先启动 ${gl_hong}Docker${gl_bai} 服务${gl_bai}"
         exit_animation
         return 1
@@ -54923,7 +55048,7 @@ docker_compose_manager() {
         done
     fi
 
-    if ! docker info &>/dev/null; then
+    if ! mf_docker_ready; then
         echo -e "${gl_hong}Docker${gl_bai} 服务未运行，请先启动 ${gl_huang}Docker${gl_bai} 服务${gl_bai}"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         exit_animation
@@ -56639,7 +56764,7 @@ view_nginx_status() {
     fi
 
     local active
-    active=$(systemctl is-active nginx 2>/dev/null)
+    active=$(mf_service_ctl nginx is-active 2>/dev/null)
     case "$active" in
     active)
         local t sec day hr min
@@ -56814,7 +56939,7 @@ nginx_ops_rollback() {
         [[ "$quiet" = "silent" ]] || log_error "回滚后配置校验失败：$backup"
         return 1
     fi
-    systemctl reload nginx &>/dev/null || systemctl restart nginx &>/dev/null || {
+    mf_service_ctl nginx reload &>/dev/null || mf_service_ctl nginx restart &>/dev/null || {
         [[ "$quiet" = "silent" ]] || log_warn "配置已回滚，但 Nginx 未能自动 reload/restart"
     }
     [[ "$quiet" = "silent" ]] || log_ok "已回滚到备份：$backup"
@@ -56960,9 +57085,9 @@ nginx_ops_apply() {
             ;;
         systemd)
             if [[ "$action" = "restart" ]]; then
-                systemctl restart nginx &>/dev/null || ok=0
+                mf_service_ctl nginx restart &>/dev/null || ok=0
             else
-                systemctl reload nginx &>/dev/null || ok=0
+                mf_service_ctl nginx reload &>/dev/null || ok=0
             fi
             ;;
     esac
@@ -57004,7 +57129,7 @@ nginx_ops_service() {
             nginx_ops_apply systemd restart manual
             ;;
         status)
-            systemctl status nginx --no-pager 2>/dev/null
+            mf_service_ctl nginx status 2>/dev/null
             ;;
     esac
 }
@@ -57256,7 +57381,7 @@ install_nginx() {
 
     echo -e "${gl_zi}>>> 下载配置文件 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-    systemctl stop nginx 2>/dev/null
+    mf_service_ctl nginx stop 2>/dev/null
 
     sleep_fractional 3
     # 防火墙规则判重，避免重复安装累积规则
@@ -57345,7 +57470,7 @@ uninstall_nginx() {
     fi
     clear
     # 卸载前置：先停服务并备份配置，防止 purge 后无恢复余地
-    systemctl stop nginx 2>/dev/null
+    mf_service_ctl nginx stop 2>/dev/null
     nginx_ops_backup "pre-uninstall"
     echo -e ""
     echo -e "${gl_zi}>>> 深度卸载 Nginx ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
@@ -62313,7 +62438,7 @@ istoreos_clean() {
 
     rm -rf /tmp/luci-* /tmp/sessions/* 2>/dev/null
 
-    /etc/init.d/dnsmasq restart 2>/dev/null
+    mf_service_ctl dnsmasq restart 2>/dev/null
 
     sync && echo 3 > /proc/sys/vm/drop_caches 2>/dev/null
 
@@ -62374,6 +62499,7 @@ istoreos_system_reset() {
     }
 
     if [ "$user_confirm" = "YES" ]; then
+        mf_confirm_danger "iStoreOS 系统重置（不可逆）" "firstboot @ $(hostname -f 2>/dev/null || hostname)" || return 130
         echo ""
         log_ok "正在执行系统重置 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
         echo ""
@@ -62704,6 +62830,8 @@ wukongdaily_restore_system() {
             log_info "正在恢复系统 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
+            mf_confirm_danger "悟空系统恢复（不可逆，覆盖当前系统）" "$file_path -> /" || return 130
+
             if tar -xzvf "$file_path" -C /; then
                 log_ok "✅ 恢复已完成"
                 echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -63009,6 +63137,8 @@ wukongdaily_restore_from_url() {
 
             log_info "正在恢复系统 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+
+            mf_confirm_danger "悟空URL系统恢复（不可逆，覆盖当前系统）" "$download_path -> /" || return 130
 
             if tar -xzvf "$download_path" -C /; then
                 log_ok "✅ 恢复已完成"
@@ -63483,6 +63613,8 @@ istoreos_restore_system() {
             log_info "正在恢复系统 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
+            mf_confirm_danger "iStoreOS 官方系统恢复（不可逆，覆盖当前系统）" "$file_path -> /" || return 130
+
             if [ "$restore_mode" = "1" ]; then
                 log_info "使用 sysupgrade 标准恢复模式 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
                 echo -e "${gl_hui}正在执行: ${gl_huang}sysupgrade -r \"$file_path\"${gl_bai}"
@@ -63876,6 +64008,8 @@ istoreos_restore_from_url() {
 
             log_info "正在恢复系统 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+
+            mf_confirm_danger "iStoreOS 官方URL系统恢复（不可逆，覆盖当前系统）" "$download_path -> /" || return 130
 
             if [ "$restore_mode" = "1" ]; then
                 log_info "使用 sysupgrade 标准恢复模式 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
@@ -64621,7 +64755,7 @@ linux_m_info() {
     echo -e "${gl_bufan}文件解压${gl_bai}            ${gl_huang}m jy ${gl_hong}| ${gl_huang}m 解压${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     echo -e "${gl_bufan}文件管理${gl_bai}            ${gl_huang}m f ${gl_hong}| ${gl_huang}m file ${gl_hong}| ${gl_huang}m 文件管理${gl_bai}"
-    echo -e "${gl_bufan}文件删除${gl_bai}            ${gl_huang}m sc ${gl_hong}| ${gl_huang}m 删除 ${gl_hong}| ${gl_huang}m 删除文件${gl_bai}"
+    echo -e "${gl_bufan}文件删除${gl_bai}            ${gl_huang}m sc ${gl_hong}| ${gl_huang}m 删除 ${gl_hong}| ${gl_huang}m 安全删除 ${gl_hong}| ${gl_huang}m 删除文件${gl_bai}"
     echo -e "${gl_bufan}文件下载${gl_bai}            ${gl_huang}m xz ${gl_lv}<URL> ${gl_hong}| ${gl_huang}m 下载 ${gl_lv}<URL> ${gl_hong}| ${gl_huang}m xz ${gl_lv}<URL>${gl_bai}"
     echo -e "${gl_bufan}文件搜索${gl_bai}            ${gl_huang}m fss ${gl_lv}关键字 ${gl_hong}| ${gl_huang}m 文件搜索 ${gl_lv}关键字${gl_bai}"
     echo -e "${gl_bufan}内容搜索${gl_bai}            ${gl_huang}m ss ${gl_lv}关键字 ${gl_hong}| ${gl_huang}m ssnr ${gl_lv}关键字 ${gl_bai} ${gl_hong}| ${gl_huang}m 搜索 ${gl_lv}关键字${gl_bai}"
@@ -64670,21 +64804,22 @@ linux_m_info() {
     echo -e "${gl_bufan}安装负载均衡${gl_bai}        ${gl_huang}m loadbalance ${gl_hong}| ${gl_huang}m 负载均衡${gl_bai}"
     echo -e "${gl_bufan}安装L4负载均衡${gl_bai}      ${gl_huang}m stream ${gl_hong}| ${gl_huang}m L4负载均衡${gl_bai}"
     echo -e "${gl_bufan}防火墙面板${gl_bai}          ${gl_huang}m fhq ${gl_hong}| ${gl_huang}m 防火墙${gl_bai}"
-    echo -e "${gl_bufan}开放端口${gl_bai}            ${gl_huang}m open ${gl_lv}8080 ${gl_hong}| ${gl_huang}m 打开端口 ${gl_lv}8080${gl_bai}"
-    echo -e "${gl_bufan}关闭端口${gl_bai}            ${gl_huang}m close ${gl_lv}7800 ${gl_hong}| ${gl_huang}m 关闭端口 ${gl_lv}7800${gl_bai}"
-    echo -e "${gl_bufan}放行IP${gl_bai}              ${gl_huang}m allowip ${gl_lv}127.0.0.0/8 ${gl_hong}| ${gl_huang}m 放行IP ${gl_lv}127.0.0.0/8${gl_bai}"
-    echo -e "${gl_bufan}阻止IP${gl_bai}              ${gl_huang}m blockip ${gl_lv}177.5.25.36 ${gl_hong}| ${gl_huang}m 阻止IP ${gl_lv}177.5.25.36${gl_bai}"
+    echo -e "${gl_bufan}开放端口${gl_bai}            ${gl_huang}m open ${gl_lv}8080 ${gl_hong}| ${gl_huang}m dkdk ${gl_lv}8080 ${gl_hong}| ${gl_huang}m 打开端口 ${gl_lv}8080${gl_bai}"
+    echo -e "${gl_bufan}关闭端口${gl_bai}            ${gl_huang}m close ${gl_lv}7800 ${gl_hong}| ${gl_huang}m gbdk ${gl_lv}7800 ${gl_hong}| ${gl_huang}m 关闭端口 ${gl_lv}7800${gl_bai}"
+    echo -e "${gl_bufan}放行IP${gl_bai}              ${gl_huang}m allowip ${gl_lv}127.0.0.0/8 ${gl_hong}| ${gl_huang}m fxip ${gl_lv}127.0.0.0/8 ${gl_hong}| ${gl_huang}m 放行IP ${gl_lv}127.0.0.0/8${gl_bai}"
+    echo -e "${gl_bufan}阻止IP${gl_bai}              ${gl_huang}m blockip ${gl_lv}177.5.25.36 ${gl_hong}| ${gl_huang}m zzip ${gl_lv}177.5.25.36 ${gl_hong}| ${gl_huang}m 阻止IP ${gl_lv}177.5.25.36${gl_bai}"
     echo -e "${gl_bufan}命令收藏夹${gl_bai}          ${gl_huang}m fav ${gl_hong}| ${gl_huang}m 命令收藏夹${gl_bai}"
     echo -e "${gl_bufan}应用市场管理${gl_bai}        ${gl_huang}m app${gl_bai}"
     echo -e "${gl_bufan}应用编号快捷管理${gl_bai}    ${gl_huang}m app ${gl_lv}26 ${gl_hong}| ${gl_huang}m app ${gl_lv}1panel ${gl_hong}| ${gl_huang}m app ${gl_lv}npm${gl_bai}"
     echo -e "${gl_bufan}显示系统信息${gl_bai}        ${gl_huang}m info${gl_bai}"
+    echo -e "${gl_bufan}检查并安装${gl_bai}          ${gl_huang}m 查看安装 ${gl_lv}<包名>${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-    echo -e "${gl_bufan}定时任务总览${gl_bai}        ${gl_huang}m cron ${gl_hong}| ${gl_huang}m 定时任务${gl_bai}"
-    echo -e "${gl_bufan}SMB目标表管理${gl_bai}       ${gl_huang}m smbtarget ${gl_hong}| ${gl_huang}m SMB目标表${gl_bai}"
+    echo -e "${gl_bufan}定时任务总览${gl_bai}        ${gl_huang}m cron ${gl_hong}| ${gl_huang}m 定时任务 ${gl_hong}| ${gl_huang}m 定时任务总览${gl_bai}"
+    echo -e "${gl_bufan}SMB目标表管理${gl_bai}       ${gl_huang}m smbtarget ${gl_hong}| ${gl_huang}m SMB目标表 ${gl_hong}| ${gl_huang}m 管理SMB目标表${gl_bai}"
     echo -e "${gl_bufan}中文环境一键配置${gl_bai}    ${gl_huang}m zh ${gl_hong}| ${gl_huang}m 中文 ${gl_hong}| ${gl_huang}m locale${gl_bai}"
     echo -e "${gl_bufan}默认备份根目录${gl_bai}      ${gl_huang}m backupdir ${gl_hong}| ${gl_huang}m 备份目录${gl_bai}"
     echo -e "${gl_bufan}统一状态配置管理${gl_bai}    ${gl_huang}m state ${gl_hong}| ${gl_huang}m 状态管理 ${gl_bai}${gl_lv}list|path|backup|restore|menu${gl_bai}"
-    echo -e "${gl_bufan}数据持久化文件管理${gl_bai}  ${gl_huang}m state files ${gl_hong}| ${gl_huang}m 数据文件${gl_bai}"
+    echo -e "${gl_bufan}数据持久化文件管理${gl_bai}  ${gl_huang}m state files ${gl_hong}| ${gl_huang}m 数据文件 ${gl_hong}| ${gl_huang}m 数据持久化文件${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     break_end
 }
@@ -64885,11 +65020,11 @@ else
     rsync | 远程同步)
         remote_rsync_manager
         ;;
-    local_rsync_run)
+    local_rsync_run)  # 内部入口：由定时任务/菜单调用，不列入 m h 帮助
         shift
         local_run_task "$@"
         ;;
-    remote_rsync_run)
+    remote_rsync_run)  # 内部入口：由定时任务/菜单调用，不列入 m h 帮助
         shift
         remote_run_task "$@"
         ;;
@@ -64926,7 +65061,7 @@ else
         shift
         set_timedate "$@"
         ;;
-    iptables_open)
+    iptables_open)  # 内部入口：由防火墙模块调用，不列入 m h 帮助
         iptables_open
         ;;
     frps)

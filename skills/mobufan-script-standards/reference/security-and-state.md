@@ -151,6 +151,27 @@ linux_dd_xitong() {
 ```
 `main()` 中参数透传注意用 `"${@:2}"`（不是 `"$@"`），否则会把 `dd` 一并透传。
 
+### 4.1 分层收编与取消写法（S1 落地）
+
+高危确认按「不可逆程度」分层，不把全部 `rm -rf` / `shutdown` 统一加令牌：
+
+| 层级 | 命令范围 | 要求 |
+| --- | --- | --- |
+| 令牌层（`mf_confirm_danger`） | `mkfs.*`、`wipefs`、`dd` 清盘、`parted mklabel`、`tar -xzvf -C /`、`sysupgrade -r`、`firstboot`、镜像恢复到物理磁盘 | 在原轻量 y/N 之后、破坏性命令之前再要一次 `hostname -f` 全匹配；已有 `mf_dd_guard` 覆盖的主路径不重复叠加 |
+| 轻量层（y/N） | 清理类 `rm -rf`、`shutdown` / `reboot` / `poweroff`、`chmod -R` | 保留既有 y/N，不强制主机名令牌 |
+
+取消时返回非 0 并按 N76 补收尾分隔线，**不二次确认**：
+
+```bash
+mf_confirm_danger "格式化分区（不可逆）" "/dev/$PARTITION -> $FS_TYPE" || {
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    return 130
+}
+# 循环内直接跳过本次：... || continue
+```
+
+已落地 8 处新增执行点：`format_partition`、`format_disk`、`interactive_restore`（仅物理磁盘 `/dev/*`，测试 `/tmp/*.img` 不触发）、`istoreos_system_reset`、`wukongdaily_restore_system`、`wukongdaily_restore_from_url`、`istoreos_restore_system`、`istoreos_restore_from_url`。连同原有 2 处（`mf_state_restore` 与 `mf_dd_guard`），全脚本共 10 处 `mf_confirm_danger` 调用。
+
 ## 5. 主机密钥（N27）
 
 ```bash
@@ -702,3 +723,60 @@ root_use() {
 | 展示系统版本 | `get_os_info` 或 `mf_os_field PRETTY_NAME` |
 | 必须 root 才能继续 | `root_use || return 1` |
 | 非 root 走 sudo 降级 | `if ! mf_is_root; then sudo ... ; fi` |
+
+## 8. 服务、容器与 Compose 统一封装（N63–N65）
+
+三个封装定义在脚本公共函数区（既有 `systemctl()` 兼容层之前），新增代码一律走封装：
+
+```bash
+mf_service_ctl() {
+    local svc_name="${1:-}" svc_action="${2:-}"
+    [[ -n "$svc_name" && -n "$svc_action" ]] || { log_error "mf_service_ctl 参数不完整"; return 2; }
+    shift 2
+    if command -v systemctl &>/dev/null; then
+        systemctl "$svc_action" "$svc_name" "$@"
+        return $?
+    fi
+    if command -v apk &>/dev/null || command -v rc-service &>/dev/null; then
+        case "$svc_action" in
+            enable) rc-update add "$svc_name" default "$@" ;;
+            disable) rc-update del "$svc_name" default "$@" ;;
+            is-enabled) rc-update show default "$@" | grep -qw "$svc_name" ;;
+            *) service "$svc_name" "$svc_action" "$@" ;;
+        esac
+        return $?
+    fi
+    if [[ -x "/etc/init.d/$svc_name" ]]; then
+        "/etc/init.d/$svc_name" "$svc_action" "$@"
+        return $?
+    fi
+    command -v service &>/dev/null && service "$svc_name" "$svc_action" "$@"
+}
+
+mf_docker_ready() {
+    command -v docker &>/dev/null && docker info &>/dev/null
+}
+
+mf_compose_cmd() {
+    if command -v docker &>/dev/null && docker compose version &>/dev/null; then
+        printf '%s' 'docker compose'
+        return 0
+    fi
+    if command -v docker-compose &>/dev/null; then
+        printf '%s' 'docker-compose'
+        return 0
+    fi
+    return 1
+}
+```
+
+调用对照：
+
+| 场景 | 写法 |
+|---|---|
+| 重启/启停/自启服务 | `mf_service_ctl sshd restart`、`mf_service_ctl firewalld enable --now` |
+| 探测本机 Docker 守护进程 | `mf_docker_ready \|\| { log_error "Docker 未运行"; return 1; }` |
+| 执行 Compose 命令 | `"$(mf_compose_cmd)" up -d` |
+| 需要显式未安装提示 | `local compose_cmd; if compose_cmd=$(mf_compose_cmd); then "$compose_cmd" down; else log_error "未找到 docker-compose 命令"; return 1; fi` |
+
+保留例外见 `SKILL.md` N63 / N65；受影响调用点按 N76 补齐收尾分隔线时，循环菜单 `esac` 后的统一 `break_end` 属 T2 独立议题，不在本轮扩大改动。
