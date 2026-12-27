@@ -1,0 +1,432 @@
+---
+name: mobufan-script-standards
+description: "扩展或修改 mobufan.sh（服务器运维菜单脚本）时必须遵循的编码规范。覆盖文件结构、退出码、统一状态层 mf_state、命名约定、交互与非 TTY 守卫、菜单 UI 与颜色、y/n 确认提示、安全与凭据、GitHub 加速层 2A/2B、交付验证流程。用户提到 mobufan.sh、墨不凡脚本、脚本菜单扩展、新增子命令、新增菜单项、修改系统工具菜单时使用。"
+---
+
+# mobufan.sh 扩展规范
+
+> 规范源文件：本目录 `skills/mobufan-script-standards/`（项目根目录下）。  
+> `~/.workbuddy/skills/` 与项目 `.workbuddy/skills/` 下的同名副本为镜像，修改时以本目录为准。
+
+目标脚本：`C:\Users\meimo\Downloads\sh\mobufan.sh`（单文件 Bash，64,428 行，`sh_v="2.1.2"`）。  
+本技能是**修改该脚本时的强制约束**，不是风格建议。违反规范的改动会导致脚本在 fnOS / iStoreOS / PVE 上行为不一致或引入安全缺陷。
+
+## 使用流程
+
+1. 定位目标函数 → 判断属于哪一类规范
+2. 按对应规范写新代码（**追加，不改写既有逻辑**）
+3. 改前备份 → 改后出 diff → `bash -n` → 隔离 HOME 冒烟
+4. 交付时给出修改清单 + 关键代码 + 验证结果 + 回滚命令 + 风险提示
+
+## 规范索引
+
+| 组 | 编号      | 主题                 |
+| - | ------- | ------------------ |
+| A | N01–N04 | 文件结构与版本            |
+| B | N05–N10 | 常量与统一状态层           |
+| C | N11–N13 | 命名与命令模式            |
+| D | N14–N18 | 交互与非 TTY 守卫        |
+| E | N19–N23 | 菜单 UI、颜色与日志        |
+| F | N24–N30 | 安全、凭据与原子写          |
+| G | N31–N36 | GitHub 加速层 2A / 2B |
+| H | N37–N40 | 交付与验证流程            |
+| I | N41–N45 | y/n 确认提示           |
+| J | N46–N48 | 分隔线与菜单标题           |
+| K | N49–N60 | 显示与输出规范            |
+| L | N61–N72 | 功能与依赖规范            |
+| M | N73–N74 | 既有统一能力（必须复用）       |
+
+---
+
+## A. 文件结构与版本
+
+**N01** `#!/bin/bash`，LF 换行、UTF-8 中文输出，单文件自包含，不拆外部库。
+
+**N02** 版本号只在第 2 行 `sh_v` 维护。`mf_version()` 与 `deploy_self()` 的 `version_ge()` 依赖它，防止旧副本覆盖新版本。改脚本时同步递增 `sh_v`。
+
+**N03** 扩展采用**非侵入式追加**：新增独立函数块，不改写既有业务逻辑。确需替换既有实现时，保留 legacy 实现 + 环境开关（如 `linux_dd_xitong_legacy`、`MF_COMPOSE_LEGACY_PICKER`），保证可回退。
+
+**N04** 末尾固定守卫，保证被 `source` 时不启动菜单：
+
+```bash
+if [[ "${BASH_SOURCE[0]}" == "$0" || -z "${BASH_SOURCE[0]}" ]]; then
+    main "$@"
+fi
+```
+
+## B. 常量与统一状态层
+
+**N05** 退出码常量（readonly），按语义返回，不随意用 1：
+
+```bash
+readonly MF_EXIT_OK=0
+readonly MF_EXIT_FAIL=1
+readonly MF_EXIT_USAGE=2
+readonly MF_EXIT_PERM=3
+readonly MF_EXIT_INTERRUPT=130
+```
+
+**N06** 状态目录默认 `$HOME/.mobufan`（`MF_STATE_DIR` 可覆盖）。所有自有文件集中于此，**禁止再往 `$HOME` 根目录散落**。`mf_state_init()` 建目录并 `chmod 700`。
+
+> 持久化分三层（L1 状态层 / L2 HOME 散件 / L3 系统配置），完整清单见 `reference/data-persistence-and-globals.md`。
+
+**N07** 状态文件固定集合，新增文件必须登记进此集合：  
+`paths.conf`、`gh_proxy.conf`、`gh_proxy_candidates.conf`、`ssh_connections`、`ssh_keys/`、`remote_rsync_tasks`、`local_rsync_tasks`、`smb_targets`、`license`、`trash.conf`、`known_hosts`、`smbcredentials/`、`smb_cred_<IP>`。
+
+> 各文件的权限、格式（字段分隔符）、读写函数见 `reference/data-persistence-and-globals.md` 第 2 节。
+**N08** 状态管理提供交互菜单 + CLI 双形态（`m state list | path | backup | restore | menu`）。新增状态文件需同步到备份/恢复逻辑与帮助文本。
+
+**N09** `paths.conf` 为 `KEY=VALUE`，键名 `^[A-Z_][A-Z0-9_]*$`；用 `mf_paths_get/set/unset` 按键读写，`mktemp` + `mv` 原子替换，**禁止整体覆盖**（曾因整体覆盖抹掉 `COMPOSE_ROOT`）。
+
+**N10** Compose 根目录统一 `COMPOSE_ROOT`（默认 `MF_COMPOSE_ROOT_DEFAULT="/vol1/1000/compose"`）；所有预设目录走 `mf_compose_preset_dirs()` / `mf_compose_root_candidates()` / `mf_compose_dir_picker()`；首次配置展示 NAS 推荐目录。
+
+## C. 命名与命令模式
+
+**N11** 函数全小写下划线；新增公共函数统一 `mf_` 前缀（现有约 67 个）。历史 `linux_`(79)、`docker_`(163)、`OpenClash*`(14) 保持原风格不改名。
+
+**N12** 菜单函数用 `*_menu` / `*_main`；无交互子命令在 `main()` case 中分发，或独立实现 `mf_<域>_cli()`。
+
+**N13** 子命令给中文别名 + 英文别名，**必须检查不与已有分支冲突**（如 `状态管理` 避开 `状态*`）。参数透传用 `"${@:2}"` 或 `shift` 后 `"$@"`。
+
+## D. 交互与非 TTY 守卫
+
+**N14** 交互判定与无参守卫：
+
+```bash
+mf_is_interactive() { [[ -t 0 && -t 1 ]]; }
+```
+
+`mf_cli_guard` 在非 TTY 且无参数时打印用法并返回 `MF_EXIT_USAGE=2`。
+
+**N15** `exit_animation` / `break_end` / `cancel_empty` / `cancel_return` 首行加 `mf_is_interactive || return 0`；非 TTY 时 `main()` 把 `clear` 覆写为 no-op（全脚本 507 处 `clear` 同时受益）。
+
+**N16** 新增 `read` 必须带 EOF 兜底（`|| return 130` 或 `|| return 1`），菜单循环读输入后兜底非 TTY 退出，杜绝 EOF 死循环。
+
+**N17** `safe_read()` 返回码语义固定：**0 成功、1 用户退出/EOF、2 校验失败**。调用方必须按码分支，不得忽略。
+
+**N18** `CheckUserAgreement()`：非 TTY 跳过且不代写同意；交互时 `</dev/tty` 读，同意状态写 `$MF_STATE_DIR/license` 的 `agreed`。
+
+## E. 菜单 UI、颜色与日志
+
+**N19** 颜色只在 `list_color_init()` 导出 `gl_*`，**禁止硬编码 ANSI 转义**。
+
+**N20** 颜色语义固定：
+
+| 变量         | 用途                  |
+| ---------- | ------------------- |
+| `gl_zi`    | 菜单**主标题**           |
+| `gl_huang` | 菜单**子标题**、输入提示、路径高亮 |
+| `gl_bufan` | 分隔线、菜单项**序号**       |
+| `gl_bai`   | 正文、菜单项文字            |
+| `gl_lv`    | 成功、推荐值              |
+| `gl_hong`  | 危险、错误               |
+| `gl_hui`   | 次要提示                |
+| `gl_lan`   | 信息类日志               |
+
+**N21** 日志四函数，语义固定：
+
+```bash
+log_info "[信息]" gl_lan
+log_ok   "[成功]" gl_lv
+log_warn "[警告]" gl_huang
+log_error "[错误]" gl_hong    # 写 stderr
+```
+**N22** 菜单交互循环结构：`>>> <名称>` + 分隔线 + `read -r -e -p` + 编号 case + `0` 返回 / `00 | 000 | 0000` 退出 / `*)` `handle_invalid_input` + 操作后 `break_end`。
+
+**N23** 菜单编号：新增项排在末尾编号 +1，**显示行与 case 必须同步**。主菜单 1–16 + 66 + 00；系统工具 1–74。新增功能菜单时同步更新 `mf_usage()` 与 `m h` 帮助。
+
+## F. 安全、凭据与原子写
+
+**N24** 高危操作必须走 `mf_confirm_danger <label> <target> [token]`：
+
+- 交互：需输入 `hostname -f` 全匹配
+- 非交互：须 `MF_DANGER_ACK=<主机名>` 或 `--yes <主机名>`，否则返回 `MF_EXIT_PERM=3`
+- 交互模式下**禁止** `--yes` 跳过确认
+
+**N25** root 权限检查 `EUID -ne 0` 返回 `MF_EXIT_PERM=3`。
+
+**N26** 密码不进 argv：用 `SSHPASS` + `sshpass -e`，**禁止 `sshpass -p`**（全文应为 0 处）。SMB 临时凭据文件用 `umask 077` 创建，并挂 `INT/TERM/EXIT` trap 清理。
+
+**N27** 主机密钥用独立 `$MF_STATE_DIR/known_hosts` + `mf_ssh_hostkey_policy()`（OpenSSH ≥ 7.6 用 `accept-new`，旧版退回 `ask`），**禁止 `StrictHostKeyChecking=no`**。注意：主机指纹变化会被拒绝连接，属预期行为。
+
+**N28** `mf_run_remote` 仅允许 HTTPS：落 `mktemp` → 校验非空 → `bash -n` → 可选 `MF_REMOTE_SHA256` 校验 → 才执行；不跳过证书校验；退出清理临时文件。
+
+**N29** `mf_guard_eval_args()` 阻断 shell 元字符进入 `eval`；命名数组赋值用 `mf_set_named_array()`。
+
+**N30** 权限与原子写：目录 700、文件与凭据 600；敏感写入统一 `mktemp` + `chmod` + `mv -f`（脚本内 32 处 `mktemp` 是既有基线）。
+
+## G. GitHub 加速层 2A / 2B
+
+**N31** `gh_proxy_candidates.conf` 是**候选顺序的唯一来源**（首次自动生成，不覆盖用户已有文件），一行一个前缀，`#` 后为注释，由「系统工具 → 74. 管理 GitHub 加速链接」菜单管理。
+
+**N32** 拼接约定 `"${gh_proxy}github.com/..."`，候选前缀**必须以 `https://` 结尾**。`MF_GH_PROXY` 手动指定优先级最高且不自动切换。
+
+**N33** 2A 缓存 `gh_proxy.conf`（格式 `前缀|时间戳`，TTL 1800s），决策链：`MF_GH_PROXY` 手动指定 > 缓存命中 > 顺序探测 > 直连兜底。`MF_GH_PROXY_RESET=1` 强制重探；只读命令 `-v|--version|-h|--help` 不探测、不写盘。
+| `MF_GH_PROXY` 手动指定 > 缓存命中 > 顺序探测 > 直连兜底 `https://`。 |                       |     |                   |
+|                                                     |                       |     |                   |
+| `MF_GH_PROXY_RESET=1` 强制重探；只读命令 \`-v                | --version             | -h  | --help\` 不探测、不写盘。 |
+
+**N34** 探针固定为 `${prefix}raw.githubusercontent.com/kejilion/sh/main/beifen.sh`，连接超时 2s、总超时 5s。探针只判"可取到"，不测速。
+
+**N35** 2B `mf_gh_download <url> <out>`：先归一化 URL，再按 `mf_gh_prefix_list` 逐个重试；成功仅更新内存 `gh_proxy`（不写盘），失败删除输出文件；`api.github.com`、releases 页面、非 GitHub 地址只直连一次。
+
+**N36** 安全边界：
+
+- `api.github.com` 与网页地址**不得**套内容镜像
+- `git clone`（6 处：dify / new-api / ragflow / MoneyPrinterTurbo / umami / LangBot）不套 ghproxy，内容镜像不支持 Git smart HTTP；需加速走 git 专用镜像或网络层代理
+- 自更新双源 sha256 交叉校验与直连兜底必须保留（fail-closed），重试链路不得绕过
+- 可执行脚本与二进制优先保持直连或强校验
+
+## H. 交付与验证流程
+
+**N37** 改前备份：`cp -p mobufan.sh mobufan.sh.bak.YYYYMMDD_HHMMSS`。
+
+**N38** 每次修改必出：diff 文件 + `bash -n` 语法检查 + 隔离 HOME 冒烟。
+
+**N39** 固定回归基线（每次改动后全跑）：
+
+| 检查                                   | 期望                       |
+| ------------------------------------ | ------------------------ |
+| `bash mobufan.sh --version`          | rc=0                     |
+| `bash mobufan.sh -h`                 | rc=0                     |
+| 无参非 TTY `bash mobufan.sh </dev/null` | rc=2                     |
+| `bash mobufan.sh m h`                | rc=0                     |
+| `bash mobufan.sh dd`（无授权）            | rc=3                     |
+| `bash mobufan.sh state path`         | rc=0，输出 `$HOME/.mobufan` |
+| 只读命令后 `$HOME/.mobufan` 是否被创建         | 不应创建                     |
+
+**N40** 交付必须给出回滚命令与风险提示。测试中隔离 Git Bash 与 Linux 差异：软链语义、`sha256sum` 路径前缀（Windows 需 `POSIXLY_CORRECT=1`）、`chmod` 权限位。
+
+## I. y/n 确认提示
+
+**N41** 语法骨架，必须带 `-r`（防反斜杠转义）与 `-e`（readline 可编辑）；提示用 `$(echo -e "...")` 包裹以渲染颜色；禁止裸 `read -p`。
+
+```bash
+read -r -e -p "$(echo -e "${gl_bai}确定要重启服务器吗？ (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" confirm
+```
+
+**N42** 颜色语义：`y` 用 `${gl_lv}`（绿=肯定），默认项 `N` 用 `${gl_hong}`（红=否定），正文 `${gl_bai}`，待插入变量/路径用 `${gl_huang}`。
+
+**N43** 版式：问句用全角 `？` + 一个空格，再接选项块与冒号结尾。三选项扩展为 `(${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}/${gl_huang}0${gl_bai}返回)`。
+
+**N44** 默认值与判定：**大写 `N` 表示默认项，回车即拒绝**；判定统一 `[[ "$var" =~ ^[Yy]$ ]]`（脚本主流写法 134 处），或 `case "$var" in [Yy]) … [Nn]) …`；回车与其他字符一律走 No 分支，**绝不把空输入当 Yes**。
+
+**N45** 变量名用语义化小写下划线（`confirm` / `choice` / `create_dir` / `docker_choice`）；`0` 表示返回时必须在提示中显式列出。
+
+> **当前脚本已知偏差**（扩展时顺手对齐，勿扩大改动面）：16 处 y/n 提示的 `read` 缺 `-e`；20 处默认项写成小写 `n`（其中 10 处为 `Y/n` 显式默认 Yes，语义不同不可无脑改 `N`）；1 处裸文本 `[y/N]: `（4494 行）。
+
+## J. 分隔线与菜单标题
+
+**N46** 分隔线统一 48 个 `—`，前缀 `${gl_bufan}`、后缀 `${gl_bai}`；同屏多条必须完全一致。
+
+```bash
+echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+```
+
+> 例外：主菜单 `mobufan_sh` ASCII 艺术区下的窄分隔线用 24 个 `—`（63893/63903/63911/63914），属刻意的窄屏适配，保留。
+
+**N47** 菜单主标题块：
+
+```bash
+clear
+echo -e "${gl_zi}>>> 菜单主标题${gl_bai}"
+echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+echo -e "${gl_bufan}1.  ${gl_bai}菜单标题A       ${gl_bufan}2.  ${gl_bai}菜单标题B"
+echo -e "${gl_bufan}3.  ${gl_bai}菜单标题C       ${gl_bufan}4.  ${gl_bai}菜单标题d"
+echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" xxxx
+```
+
+- `clear` 只在**独立一级菜单**函数开头执行；`while` 循环内的子面板不 `clear`
+- 菜单项序号默认 `${gl_bufan}`，每行两列，列内空格对齐
+- 末尾统一 `read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")"`
+
+**N48** 菜单子标题块（区别于主标题用 `${gl_huang}`，前面先空一行，**不加 `clear`**）：
+
+```bash
+echo -e ""
+echo -e "${gl_huang}>>> 菜单子标题${gl_bai}"
+echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+xxx  yyy
+111 222
+echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" xxxx
+```
+
+> **序号颜色例外白名单**（全脚本 164 处刻意的语义区分，**不是笔误，勿统一成 `${gl_bufan}`**）：
+>
+> - `0`（返回上一级）用 `${gl_huang}`（119 处）
+> - `00`（退出脚本）用 `${gl_hong}`（37 处）
+> - `66` / `666`（脚本更新等特殊功能项）用 `${gl_lv}`（8 处）
+
+
+## K. 显示与输出规范
+
+**N49** 命令存在检查统一 `command -v X &>/dev/null`，**禁用 `which` / `type -p`**（脚本内 `command -v` 334 处，`which` 仅 2 处）。
+
+```bash
+if command -v docker &>/dev/null; then
+    ...
+fi
+```
+
+**N50** 列表表格统一用 `printf "%s%-Ns\t…"` 定宽格式化，列宽取自既有基线：20 / 12 / 10 / 8 / 6 / 15 / 18 / 25 / 30 / 40（对应 `%-20s` 60 次、`%-12s` 45 次、`%-10s` 37 次、`%-8s` 31 次）。
+
+```bash
+printf "%s%-20s\t%-8s\t%-12s%s\n" "$gl_hui" "程序名" "PID" "用户" "$reset"
+```
+
+**N51** awk 内着色必须用 `-v` 传颜色变量，**禁止在 awk 里拼 ANSI 转义**（脚本内 26 处统一此形态）。
+
+```bash
+awk -v green="$gl_lv" -v yellow="$gl_huang" -v gray="$gl_hui" -v white="$gl_bai" -v reset="$reset" '
+BEGIN {FS=" "; OFS="\t"}
+{ print green $1 reset, yellow $2 reset, white $3 reset }
+'
+```
+
+**N52** 表格输出三段式：第 1 段 `${gl_hui}` 表头、第 2 段同宽 `----` 占位分隔行、第 3 段数据行逐列着色。
+
+**N53** 需要终端对齐时用 `column_if_available()`（内部先探测 `command -v column`，不可用则回退 `cat`），**不直接裸调 `column`**。
+
+**N54** 延时与动画一律用 `sleep_fractional <秒>`，**禁用裸 `sleep`**（兼容 busybox 无小数 sleep）。脚本内 147 处已统一，裸 `sleep` 仅剩 9 处。
+
+**N55** 提示信息统一走 `log_info` / `log_ok` / `log_warn` / `log_error`（N21），**不手工 `echo` + 颜色拼提示**。现状：`log_info` 939、`log_error` 807、`log_ok` 599、`log_warn` 419。
+
+**N56** 失败分支统一 `|| { log_error "…"; return N; }`，`N` 按语义取 1 / 2 / 127（脚本内 866 处统一此形态）。
+
+**N57** 列表类函数命名 `list_beautify_<主题>`，并配套 `list_<主题>` 调用入口（脚本内 `list_beautify_*` 33 个、`list_*` 45 个已成体系）。
+
+**N58** 菜单层级色固定：一级主标题 `${gl_zi}`（675 处）、二级子标题 `${gl_huang}`（206 处），**不得混用**。
+
+**N59** 菜单输入变量名固定：一级 `choice`（291 处）、二级 `sub_choice`（73 处）。
+
+**N60** 菜单项必须"显示即可达"：显示项与分发分支一一对应。采用动态循环或二级菜单分发的菜单，需保证每个显示出来的编号都有对应处理逻辑。
+
+> 注：大菜单（≥10 项）中有 13 个走动态/二级分发，静态比对显示行与 case 会误报，**不要据此判定为 bug**。
+
+## L. 功能与依赖规范
+
+**N61** 软件包安装统一走 `mf_pkg_install <包名...>`，由其内部按 apt / yum / dnf / pacman / apk / zypper / opkg 分支，**禁止裸调各包管理器**。
+
+```bash
+mf_pkg_install curl wget unzip
+```
+
+**N62** 系统识别统一入口：**取字段用 `mf_os_field <字段>`，取展示名用 `get_os_info`**，**禁止裸读 `/etc/os-release`**。
+```bash
+distro_id=$(mf_os_field ID)              # ID / ID_LIKE / NAME / VERSION_ID / PRETTY_NAME
+distro_pretty=$(mf_os_field PRETTY_NAME)  # 字段不存在时返回空串并返回非零
+```
+`mf_os_field` 已落地（读取 `/etc/os-release` 并用间接引用取字段，字段缺失时不向 stderr 输噪声）；`get_os_info` 保留供展示用，含 `/etc/redhat-release` → `/etc/issue` 回退。
+
+**N63** 服务启停统一封装：systemd 走 `systemctl`，OpenRC 走 `service` / `/etc/init.d/`，由单一封装按 `command -v systemctl` 分流（脚本内 `systemctl` 191 处、`service` 20、`/etc/init.d/` 17；已有 `stop_cron_service` / `start_cron_service` 等 6 个专用函数，但**尚无全局统一封装**，新增服务操作应先建封装再调用）。
+
+**N64** 容器操作前先 `command -v docker &>/dev/null && docker info &>/dev/null`，**两者都通过才继续**；Compose 存在性用 `command -v docker-compose &>/dev/null` 或 `docker compose version` 探测。探测重定向统一用 `&>/dev/null`（不混用 `>/dev/null 2>&1`）。
+
+**N65** Compose 命令统一 `docker compose` 优先、回退 `docker-compose`，**不硬编码单一二进制**（脚本内 compose 相关 299 处）。
+
+**N66** 下载统一加静默 + 超时：`wget -q` / `curl -fsSL` + `--connect-timeout` + `--max-time`；GitHub 来源优先走 `mf_gh_download`（N35）以获得故障转移能力。
+
+```bash
+curl -fsSL --connect-timeout 10 --max-time 90 -A "Mozilla/5.0" -o "$tmp" "$url"
+```
+
+> 现状：`wget -O` 54 处、裸 `wget` 17、裸 `curl` 12，**带完整超时的仅 6 处**，新增下载必须补齐。
+
+**N67** 备份文件名时间戳统一 `date +%Y%m%d_%H%M%S`（下划线式）。
+
+> 现状 14 处已用下划线式；另有 11 处 `%Y%m%d%H%M%S`、2 处 `%Y%m%d-%H%M%S`、2 处 `%Y%m%d`，新增备份统一用下划线式。
+
+**N68** 备份相关变量统一 `backup_` 前缀：`backup_dir` / `backup_file` / `backup_path` / `backup_name` / `backup_url` / `backup_list` 等（脚本内 85 处已统一）。
+
+**N69** 打包统一 `tar -czf`，解包统一 `tar -xzf`；zip 类用 `unzip`。**不使用** `tar -cvf` 等带冗余输出的形态。
+
+**N70** root 权限判断分两种，**按用途选**：
+
+| 用途 | 用法 | 行为 |
+|---|---|---|
+| **阻断式**（必须 root 才能继续） | `root_use` | 非 root 时打印标题 + 提示 + `break_end` + 返回上级菜单 + `return 1` |
+| **分支式**（非 root 走 sudo 降级） | `mf_is_root` | 仅返回真假，不中断流程 |
+
+```bash
+root_use || return 1          # 阻断式
+
+if ! mf_is_root; then         # 分支式（如"非 root 就用 sudo 写回"）
+    sudo cp "$path" "$src" || return 1
+fi
+```
+**禁止裸写 `EUID -ne 0`**（`mf_is_root` 已落地）。
+
+**N71** 函数内所有临时变量用 `local` 声明，避免污染全局与函数间串值。无变量函数可不声明。
+
+**N72** 权限位统一：目录 700、凭据 600、脚本 700/755、密钥 600。改权限前先 `stat -c %a` 判断现状，避免无谓重写。
+
+## M. 既有统一能力（必须复用）
+
+**N73** y/n 输入非法必须走 `handle_y_n`（统一提示 + 三段倒计时动画 + `return 2`），**禁止各函数自行 `echo` 报错**。脚本内已 76 处调用，是最成熟的统一守卫之一。
+
+```bash
+case "$choice" in
+[Yy]) do_it ;;
+[Nn]) log_info "已取消" ;;
+*) handle_y_n ;;
+esac
+```
+
+**N74** `list_beautify_*` 表格函数必须用 `{ … }` 包住输出块，内部四段式：① `printf` 表头 → ② `printf` 同宽分隔行 → ③ `awk` 数据着色 → ④ `column_if_available` 收尾。
+
+```bash
+list_beautify_example() {
+    {
+        printf "%s%-20s\t%-8s%s\n" "$gl_hui" "名称" "值" "$reset"
+        printf "%s%-20s\t%-8s%s\n" "$gl_hui" "--------------------" "--------" "$reset"
+        some_command | awk -v green="$gl_lv" -v reset="$reset" 'BEGIN{OFS="\t"}{print green $1 reset, $2}'
+        column_if_available
+    }
+}
+```
+
+## 扩展与既有代码的关系
+
+以上规范中 N62 / N63 / N64 / N70 描述的是**统一目标写法**，脚本内尚存一批未统一的既有调用点（如 10 处裸读 `/etc/os-release`、2 处裸写 `EUID -ne 0`、docker 探测 3 种写法）。
+
+**新增代码必须严格遵循；既有调用点逐步对齐，不得借扩展之名大范围重构既有逻辑**（受 N03 约束）。
+
+---
+
+## 快速自检清单
+
+改动完成后逐条确认：
+
+- [ ] `sh_v` 已递增（N02）
+- [ ] 新增函数带 `mf_` 前缀（N11）
+- [ ] 新增状态文件已登记进 N07 集合并接入备份/恢复（N07/N08）
+- [ ] 新增 `read` 带 `-r -e -p` 与 EOF 兜底（N16/N41）
+- [ ] y/n 提示格式、颜色、默认值、判定写法符合 I 组（N41–N45）
+- [ ] y/n 输入非法分支走 `handle_y_n`（N73）
+- [ ] 分隔线 48 个 `—`、主标题 `gl_zi`、子标题 `gl_huang`（J 组）
+- [ ] 菜单项序号用 `${gl_bufan}`，例外项走白名单（N47）
+- [ ] 新增菜单项的显示行与 case 编号同步（N23）
+- [ ] 菜单变量名用 `choice` / `sub_choice`（N59）
+- [ ] 命令检查用 `command -v X &>/dev/null`（N49）
+- [ ] 包安装走 `mf_pkg_install`（N61）
+- [ ] 系统识别走 `get_os_info`（N62）
+- [ ] 容器操作前先 `command -v docker && docker info`（N64）
+- [ ] 下载加静默 + 超时，GitHub 来源走 `mf_gh_download`（N66）
+- [ ] 备份时间戳用 `date +%Y%m%d_%H%M%S`（N67）
+- [ ] root 检查走 `root_use`（N70）
+- [ ] 延时用 `sleep_fractional` 而非裸 `sleep`（N54）
+- [ ] 提示走 `log_*` 函数而非手工 echo 拼色（N55/N56）
+- [ ] 表格用 printf 定宽 + awk `-v` 传色（N50/N51）
+- [ ] 敏感文件用 `mktemp` + `chmod` + `mv -f`（N30）
+- [ ] 未引入 `sshpass -p` / `StrictHostKeyChecking=no`（N26/N27）
+- [ ] 备份已生成、diff 已出、`bash -n` 通过（N37/N38）
+- [ ] N39 七项回归基线全部通过
+- [ ] 交付文本含修改清单 / 关键代码 / 验证结果 / 回滚命令 / 风险提示（N40）
+
+## 参考文件
+
+- `reference/ui-patterns.md` —— 菜单、颜色、日志、提示语的可直接粘贴代码模板
+- `reference/security-and-state.md` —— 状态层、凭据、原子写、危险确认、GitHub 加速的可直接粘贴代码模板
+- `reference/data-persistence-and-globals.md` —— **数据持久化目录与全局变量速查**（三层路径、13 个状态文件、字段格式、全局变量与开关、新增决策流程）

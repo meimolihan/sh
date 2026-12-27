@@ -1,5 +1,5 @@
 #!/bin/bash
-sh_v="2.1.2"
+sh_v="2.1.3"
 
 # ===== 统一退出码常量（E01）=====
 readonly MF_EXIT_OK=0
@@ -219,9 +219,9 @@ log_error() { echo -e "${gl_hong}[错误]${gl_bai} $*" >&2; }
 sleep_fractional() {
     local seconds=$1
     if sleep "$seconds" 2>/dev/null; then return 0; fi
-    if command -v perl >/dev/null 2>&1; then perl -e "select(undef, undef, undef, $seconds)"; return 0; fi
-    if command -v python3 >/dev/null 2>&1; then python3 -c "import time; time.sleep($seconds)"; return 0; fi
-    if command -v python >/dev/null 2>&1; then python -c "import time; time.sleep($seconds)"; return 0; fi
+    if command -v perl &>/dev/null; then perl -e "select(undef, undef, undef, $seconds)"; return 0; fi
+    if command -v python3 &>/dev/null; then python3 -c "import time; time.sleep($seconds)"; return 0; fi
+    if command -v python &>/dev/null; then python -c "import time; time.sleep($seconds)"; return 0; fi
     local int_seconds
     int_seconds=$(echo "$seconds" | awk '{print int($1+0.999)}')
     sleep "$int_seconds"
@@ -2125,6 +2125,24 @@ get_disk_usage() {
         fi
 }
 
+# 判断当前是否以 root 运行（N70 轻量分支判断，非阻断式）
+# 阻断式权限检查请用 root_use
+mf_is_root() {
+    [[ "$EUID" -eq 0 ]]
+}
+
+# 读取 /etc/os-release 的指定字段（N62 统一入口）
+# 用法: field=$(mf_os_field ID) / mf_os_field PRETTY_NAME
+# 兼容字段: ID / ID_LIKE / NAME / VERSION_ID / PRETTY_NAME / VERSION_CODENAME
+# 读不到时返回空串并返回非零，绝不向 stderr 打印噪声
+mf_os_field() {
+    local field="${1:-PRETTY_NAME}" value=""
+    [[ -r /etc/os-release ]] || return 1
+    value=$(. /etc/os-release 2>/dev/null; printf '%s' "${!field:-}")
+    [[ -n "$value" ]] || return 1
+    printf '%s' "$value"
+}
+
 # 获取操作系统信息
 get_os_info() {
         if [ -f /etc/os-release ]; then
@@ -2141,7 +2159,7 @@ get_os_info() {
 
 # 获取内存使用情况
 get_memory_usage() {
-        if command -v free >/dev/null 2>&1; then
+        if command -v free &>/dev/null; then
                 result=$(free -h 2>/dev/null | awk 'NR==2{printf "%.2fG/%.2fG (%.2f%%)", $3/1024, $2/1024, $3/$2 * 100}' 2>/dev/null)
                 if [ -n "$result" ]; then
                         echo "$result"
@@ -2220,9 +2238,9 @@ get_network_interfaces() {
 # 获取网络连接状态
 get_network_connections() {
         local count=""
-        if command -v ss >/dev/null 2>&1; then
+        if command -v ss &>/dev/null; then
                 count=$(ss -tun state established 2>/dev/null | tail -n +2 | wc -l 2>/dev/null)
-        elif command -v netstat >/dev/null 2>&1; then
+        elif command -v netstat &>/dev/null; then
                 count=$(netstat -tun 2>/dev/null | grep ESTABLISHED | wc -l 2>/dev/null)
         fi
 
@@ -2329,7 +2347,7 @@ get_timezone() {
                 else
                         echo "未知时区"
                 fi
-        elif command -v timedatectl >/dev/null 2>&1; then
+        elif command -v timedatectl &>/dev/null; then
                 result=$(timedatectl status 2>/dev/null | grep "Time zone" | awk '{print $3}')
                 if [ -n "$result" ]; then
                         echo "$result"
@@ -2368,9 +2386,9 @@ get_public_ip() {
                 local url="$1"
                 local result=""
 
-                if command -v curl >/dev/null 2>&1; then
+                if command -v curl &>/dev/null; then
                         result=$(curl -s -4 --max-time "$timeout" "$url" 2>/dev/null)
-                elif command -v wget >/dev/null 2>&1; then
+                elif command -v wget &>/dev/null; then
                         result=$(wget -qO- --timeout="$timeout" "$url" 2>/dev/null)
                 fi
 
@@ -2400,11 +2418,11 @@ get_public_ip() {
 # 获取内网IP地址
 get_internal_ip() {
         local ip=""
-        if command -v hostname >/dev/null 2>&1; then
+        if command -v hostname &>/dev/null; then
                 ip=$(hostname -I | awk '{print $1}')
-        elif command -v ip >/dev/null 2>&1; then
+        elif command -v ip &>/dev/null; then
                 ip=$(ip route get 1 2>/dev/null | awk '{print $7}' | head -1)
-        elif command -v ifconfig >/dev/null 2>&1; then
+        elif command -v ifconfig &>/dev/null; then
                 ip=$(ifconfig | grep -Eo 'inet (addr:)?([0-9]*\.){3}[0-9]*' | grep -Eo '([0-9]*\.){3}[0-9]*' | grep -v '127.0.0.1' | head -1)
         fi
         echo "$ip"
@@ -3072,7 +3090,7 @@ select_and_display_file_info() {
                 echo -e "  ${gl_huang}[0]${gl_bai} 返回上一级选单"
                 echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
-                read -rp "$(echo -e ${gl_bai}"请输入你的选择: "${gl_bai})" file_action
+                read -r -e -p "$(echo -e ${gl_bai}"请输入你的选择: "${gl_bai})" file_action
 
                 case "$file_action" in
                     "")
@@ -3089,11 +3107,11 @@ select_and_display_file_info() {
                                 vim "$full_path"
                             else
                                 echo -e "${gl_hong}未找到可用的编辑器${gl_bai}"
-                                read -n1 -rp "$(echo -e ${gl_huang}"按任意键继续{gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"${gl_bai})"
+                                read -n1 -r -e -p "$(echo -e ${gl_huang}"按任意键继续{gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"${gl_bai})"
                             fi
                         else
                             echo -e "${gl_hong}不能编辑目录${gl_bai}"
-                            read -n1 -rp "$(echo -e ${gl_huang}"按任意键继续{gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"${gl_bai})"
+                            read -n1 -r -e -p "$(echo -e ${gl_huang}"按任意键继续{gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"${gl_bai})"
                         fi
                         clear
                         select_and_display_file_info "$target_dir" "$show_hidden" "$custom_cols"
@@ -3106,7 +3124,7 @@ select_and_display_file_info() {
                 esac
             else
                 echo -e "${gl_hong}无效的选择序号${gl_bai}"
-                read -n1 -rp "$(echo -e ${gl_huang}"按任意键继续{gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"${gl_bai})"
+                read -n1 -r -e -p "$(echo -e ${gl_huang}"按任意键继续{gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"${gl_bai})"
                 clear
                 select_and_display_file_info "$target_dir" "$show_hidden" "$custom_cols"
             fi
@@ -3119,7 +3137,7 @@ select_and_display_file_info() {
         00 | 000 | 0000) exit_script ;;
         *)
             echo -e "${gl_hong}无效的选择${gl_bai}"
-            read -n1 -rp "$(echo -e ${gl_huang}"按任意键继续{gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"${gl_bai})"
+            read -n1 -r -e -p "$(echo -e ${gl_huang}"按任意键继续{gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"${gl_bai})"
             clear
             select_and_display_file_info "$target_dir" "$show_hidden" "$custom_cols"
             ;;
@@ -3284,7 +3302,7 @@ mf_gh_candidates_save() {
 }
 
 mf_gh_probe() {
-    command -v curl >/dev/null 2>&1 || return 1
+    command -v curl &>/dev/null || return 1
     local probe="${1}raw.githubusercontent.com/kejilion/sh/main/beifen.sh"
     curl -fsSL --connect-timeout 2 --max-time 5 -o /dev/null "$probe" >/dev/null 2>&1
 }
@@ -3384,7 +3402,7 @@ mf_gh_target_url() {
 mf_gh_download() {
     local url="$1" out="$2" p target ok=0
     shift 2
-    command -v curl >/dev/null 2>&1 || return 1
+    command -v curl &>/dev/null || return 1
     url="$(mf_gh_normalize_url "$url")"
     if ! mf_gh_accelerable "$url"; then
         curl -fsSL --connect-timeout 8 --max-time 180 -A "Mozilla/5.0" "$@" -o "$out" "$url" 2>/dev/null
@@ -3484,7 +3502,7 @@ mf_harden_sshd() {
 
     # verify-only 未改动任何配置，不需要用 sshd -t 校验现状
     [[ "$mode" == "verify-only" ]] && return 0
-    if ! command -v sshd >/dev/null 2>&1; then
+    if ! command -v sshd &>/dev/null; then
         log_warn "系统无 sshd 命令，无法用 sshd -t 校验，请在重启 SSH 前自行检查配置"
         return 0
     fi
@@ -4491,7 +4509,7 @@ safe_rm() {
     if [[ "$interactive_mode" == true ]]; then
         echo -e "\n=== 交互式删除模式 ==="
         while IFS= read -r -d '' item; do
-            read -r -p "删除 '${item#./}'? [y/N]: " confirm
+            read -r -e -p "删除 '${item#./}'? [y/N]: " confirm
             if [[ "$confirm" =~ ^[Yy]$ ]]; then
                 if rm -rf -- "$item" 2>/dev/null; then
                     echo -e "${gl_lv}已删除: ${gl_huang}${item#./}${gl_bai}"
@@ -8450,7 +8468,7 @@ format_and_copy_script() {
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
     local backup_path
-    backup_path="${script_path}.backup.$(date +%Y%m%d%H%M%S)"
+    backup_path="${script_path}.backup.$(date +%Y%m%d_%H%M%S)"
     if cp "$script_path" "$backup_path"; then
         echo -e "${gl_bai}原始脚本已备份到: ${gl_huang}${backup_path}${gl_bai}"
     else
@@ -8509,7 +8527,7 @@ format_and_copy_script() {
         echo -e "${gl_huang}注意: PuTTY不支持Zmodem协议${gl_bai}"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
-        if command -v sz >/dev/null 2>&1; then
+        if command -v sz &>/dev/null; then
             echo -e "${gl_bai}执行命令: ${gl_zi}sz \"${script_path}\"${gl_bai}"
             echo ""
 
@@ -8589,7 +8607,7 @@ rz_upload_file() {
     done
     echo ""
 
-    if command -v rz >/dev/null 2>&1; then
+    if command -v rz &>/dev/null; then
         echo -e "${gl_bai}执行命令: ${gl_zi}rz${gl_bai}"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}提示: 按${gl_lv}Ctrl+C${gl_bai}取消上传${gl_bai}"
@@ -8627,7 +8645,7 @@ rz_upload_compressed_file() {
     local -a files_before
     files_before=(*)
 
-    read -r -e -p "$(echo -e "${gl_bai}是否自动解压? (${gl_lv}y${gl_bai}/${gl_hong}n${gl_bai}): ")" extract_choice
+    read -r -e -p "$(echo -e "${gl_bai}是否自动解压? (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}}): ")" extract_choice
 
     for i in {2..1}; do
         echo -ne "${gl_huang}将在 ${gl_lv}$i${gl_bai} 秒后开始上传 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}\r"
@@ -8635,7 +8653,7 @@ rz_upload_compressed_file() {
     done
     echo ""
 
-    if ! command -v rz >/dev/null 2>&1; then
+    if ! command -v rz &>/dev/null; then
         log_error "rz命令不可用，请先安装 lrzsz"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         exit_animation
@@ -8705,7 +8723,7 @@ rz_upload_compressed_file() {
         local extract_success=false
 
         if [[ "$zip_file" == *.zip ]]; then
-            if command -v unzip >/dev/null 2>&1; then
+            if command -v unzip &>/dev/null; then
                 if unzip -o "$zip_file" 2>/dev/null; then
                     log_ok "ZIP解压完成 → 当前目录"
                     extract_success=true
@@ -8781,7 +8799,7 @@ rz_upload_compressed_file() {
         fi
 
         if [[ "$extract_success" == true ]]; then
-            read -r -e -p "$(echo -e "${gl_bai}是否删除压缩包? (${gl_lv}y${gl_bai}/${gl_hong}n${gl_bai}): ")" delete_choice
+            read -r -e -p "$(echo -e "${gl_bai}是否删除压缩包? (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}}): ")" delete_choice
             if [[ "$delete_choice" == "y" || "$delete_choice" == "Y" ]]; then
                 rm -f "$zip_file" 2>/dev/null && log_ok "已删除压缩包" || log_warn "删除失败"
             fi
@@ -8891,7 +8909,7 @@ rz_download_folder() {
             ;;
         2)
             zip_file="${zip_file}.zip"
-            if command -v zip >/dev/null 2>&1; then
+            if command -v zip &>/dev/null; then
                 echo -e ""
                 echo -e "${gl_huang}>>> 正在压缩为zip格式 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
                 echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -8950,7 +8968,7 @@ rz_download_folder() {
     esac
 
     if [[ -f "$zip_file" ]]; then
-        read -r -e -p "$(echo -e "${gl_bai}是否下载压缩包? (${gl_lv}y${gl_bai}/${gl_hong}n${gl_bai}): ")" download_choice
+        read -r -e -p "$(echo -e "${gl_bai}是否下载压缩包? (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}}): ")" download_choice
         if [[ "$download_choice" == "y" || "$download_choice" == "Y" ]]; then
             echo -e "${gl_bai}使用命令: ${gl_zi}sz \"${zip_file}\"${gl_bai}"
             echo -e "${gl_huang}请在本地客户端接收文件 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
@@ -8972,7 +8990,7 @@ rz_download_folder() {
             fi
         fi
 
-        read -r -e -p "$(echo -e "${gl_bai}是否删除临时压缩包? (${gl_lv}y${gl_bai}/${gl_hong}n${gl_bai}): ")" delete_choice
+        read -r -e -p "$(echo -e "${gl_bai}是否删除临时压缩包? (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}}): ")" delete_choice
         if [[ "$delete_choice" == "y" || "$delete_choice" == "Y" ]]; then
             if rm -f "$zip_file" 2>/dev/null; then
                 log_ok "已删除临时压缩包"
@@ -9121,7 +9139,7 @@ rz_download_files_interactive() {
         echo -e "  ${gl_bufan}• ${gl_bai}$(basename "$file") (${gl_huang}$size_display${gl_bai})"
     done
 
-    read -r -e -p "$(echo -e "${gl_bai}确认下载 ${gl_huang}${#selected_files[@]} ${gl_bai}个文件? (${gl_lv}y${gl_bai}/${gl_hong}n${gl_bai}): ")" confirm
+    read -r -e -p "$(echo -e "${gl_bai}确认下载 ${gl_huang}${#selected_files[@]} ${gl_bai}个文件? (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}}): ")" confirm
     if [[ "$confirm" == "y" || "$confirm" == "Y" ]]; then
         log_info "开始批量下载文件 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
         echo -e "${gl_huang}请在本地客户端接收文件 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
@@ -9158,7 +9176,7 @@ rz_upload_files_batch() {
     echo -e "${gl_huang}注意: 请确保终端支持Zmodem批量上传${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
-    read -r -e -p "$(echo -e "${gl_bai}是否继续? (${gl_lv}y${gl_bai}/${gl_hong}n${gl_bai}): ")" confirm
+    read -r -e -p "$(echo -e "${gl_bai}是否继续? (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}}): ")" confirm
     if [[ "$confirm" == "y" || "$confirm" == "Y" ]]; then
         echo -e "${gl_bai}使用命令: ${gl_zi}rz -bye${gl_bai}"
         echo -e "${gl_huang}请在本地客户端选择多个文件 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
@@ -9170,7 +9188,7 @@ rz_upload_files_batch() {
         done
         echo ""
 
-        if command -v rz >/dev/null 2>&1; then
+        if command -v rz &>/dev/null; then
             if rz -bye 2>/dev/null; then
                 log_ok "批量上传完成!"
 
@@ -9205,7 +9223,7 @@ rz_check_zmodem_support() {
     echo -e "${gl_bai}Zmodem协议支持检测:${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
-    if command -v sz >/dev/null 2>&1 && command -v rz >/dev/null 2>&1; then
+    if command -v sz &>/dev/null && command -v rz &>/dev/null; then
         echo -e "  ${gl_lv}✓ ${gl_bai}lrzsz已安装: ${gl_huang}$(sz --version 2>&1 | head -1)${gl_bai}"
     else
         echo -e "  ${gl_hong}✗ ${gl_bai}lrzsz未安装"
@@ -9237,7 +9255,7 @@ rz_check_zmodem_support() {
     echo -e "  ${gl_bufan}• ${gl_bai}HTTP: ${gl_zi}python3 -m http.server${gl_bai}"
 
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-    read -r -e -p "$(echo -e "${gl_bai}是否创建测试文件? (${gl_lv}y${gl_bai}/${gl_hong}n${gl_bai}): ")" test_choice
+    read -r -e -p "$(echo -e "${gl_bai}是否创建测试文件? (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}}): ")" test_choice
     if [[ "$test_choice" == "y" || "$test_choice" == "Y" ]]; then
         echo "这是一个Zmodem传输测试文件，创建于: $(date)" > zmodem_test.txt
         {
@@ -9356,7 +9374,7 @@ rz_clean_temp_files() {
         done
 
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "$(echo -e "${gl_bai}是否删除这些临时文件? (${gl_lv}y${gl_bai}/${gl_hong}n${gl_bai}): ")" delete_choice
+        read -r -e -p "$(echo -e "${gl_bai}是否删除这些临时文件? (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}}): ")" delete_choice
 
         if [[ "$delete_choice" == "y" || "$delete_choice" == "Y" ]]; then
             local deleted_count=0
@@ -9446,7 +9464,7 @@ rz_create_test_files() {
         echo -e "${gl_bai}测试文件信息:${gl_bai}"
         ls -lh test_*.txt 2>/dev/null
 
-        read -r -e -p "$(echo -e "${gl_bai}是否立即测试下载? (${gl_lv}y${gl_bai}/${gl_hong}n${gl_bai}): ")" download_test
+        read -r -e -p "$(echo -e "${gl_bai}是否立即测试下载? (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}}): ")" download_test
         if [[ "$download_test" == "y" || "$download_test" == "Y" ]]; then
             for i in {2..1}; do
                 echo -ne "${gl_huang}将在 ${gl_lv}$i${gl_bai} 秒后开始下载测试文件${gl_bai}\r"
@@ -10146,7 +10164,7 @@ install_add_docker() {
         return
     fi
 
-    if [ -f /etc/os-release ] && grep -q "Fedora" /etc/os-release; then
+    if [[ "$(mf_os_field ID_LIKE)" == *fedora* || "$(mf_os_field PRETTY_NAME)" == *Fedora* ]]; then
         install_add_docker_guanfang
     elif command -v dnf &>/dev/null; then
         dnf update -y
@@ -10162,7 +10180,7 @@ install_add_docker() {
         dnf install -y docker-ce docker-ce-cli containerd.io
         install_add_docker_cn
 
-    elif [ -f /etc/os-release ] && grep -q "Kali" /etc/os-release; then
+    elif [[ "$(mf_os_field ID_LIKE)" == *kali* || "$(mf_os_field PRETTY_NAME)" == *Kali* ]]; then
         apt update
         apt upgrade -y
         apt install -y apt-transport-https ca-certificates curl gnupg lsb-release
@@ -11345,7 +11363,7 @@ docker_image() {
             done
             echo ""
 
-            if ! command -v rz >/dev/null 2>&1; then
+            if ! command -v rz &>/dev/null; then
                 log_error "rz命令不可用，请先安装lrzsz"
                 echo -e "${gl_bai}安装命令: ${gl_lv}apt-get install lrzsz${gl_bai} (Debian/Ubuntu)"
                 echo -e "${gl_bai}安装命令: ${gl_lv}yum install lrzsz${gl_bai} (CentOS/RHEL)"
@@ -11598,16 +11616,17 @@ docker_image() {
 
 # 检查 crontab 是否已安装，如果未安装则自动安装。
 check_crontab_installed() {
-    if ! command -v crontab >/dev/null 2>&1; then
+    if ! command -v crontab &>/dev/null; then
         install_crontab
     fi
 }
 
 install_crontab() {
 
-    if [ -f /etc/os-release ]; then
-        . /etc/os-release
-        case "$ID" in
+    local distro_id
+    distro_id=$(mf_os_field ID)
+    if [[ -n "$distro_id" ]]; then
+        case "$distro_id" in
         ubuntu | debian | kali)
             apt update
             apt install -y cron
@@ -12856,11 +12875,11 @@ iptables_on() {
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
     log_info "正在安装必要的软件包 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
-    if command -v apt-get >/dev/null 2>&1; then
+    if command -v apt-get &>/dev/null; then
         apt-get update
         apt-get install -y iptables-persistent
         local service_name="netfilter-persistent"
-    elif command -v yum >/dev/null 2>&1 || command -v dnf >/dev/null 2>&1; then
+    elif command -v yum &>/dev/null || command -v dnf &>/dev/null; then
         yum install -y iptables-services || dnf install -y iptables-services
         local service_name="iptables"
     else
@@ -12921,7 +12940,7 @@ iptables_on() {
         log_ok "创建基本防火墙规则文件"
     fi
 
-    if command -v ip6tables-save >/dev/null 2>&1; then
+    if command -v ip6tables-save &>/dev/null; then
         ip6tables-save >/etc/iptables/rules.v6 2>/dev/null && log_ok "IPv6 防火墙规则已保存"
     fi
 
@@ -13265,7 +13284,7 @@ iptables_manager() {
                         echo -e "${gl_lv}检测到使用 firewalld，已通过 firewalld 添加封禁规则${gl_bai}"
                     else
                         iptables-save >/etc/sysconfig/iptables 2>/dev/null
-                        if command -v systemctl >/dev/null 2>&1; then
+                        if command -v systemctl &>/dev/null; then
                             systemctl enable iptables --now 2>/dev/null || true
                         fi
                     fi
@@ -13276,7 +13295,7 @@ iptables_manager() {
                     if systemctl is-enabled netfilter-persistent >/dev/null 2>&1; then
                         systemctl restart netfilter-persistent 2>/dev/null || true
                     else
-                        if command -v apt-get >/dev/null 2>&1; then
+                        if command -v apt-get &>/dev/null; then
                             apt-get update >/dev/null 2>&1
                             DEBIAN_FRONTEND=noninteractive apt-get install -y iptables-persistent >/dev/null 2>&1
                             systemctl enable netfilter-persistent 2>/dev/null || true
@@ -13361,7 +13380,7 @@ iptables_manager() {
                             echo -e "${gl_lv}检测到使用 firewalld，已通过 firewalld 更新规则${gl_bai}"
                         else
                             iptables-save >/etc/sysconfig/iptables 2>/dev/null
-                            if command -v systemctl >/dev/null 2>&1; then
+                            if command -v systemctl &>/dev/null; then
                                 systemctl enable iptables --now 2>/dev/null || true
                             fi
                         fi
@@ -13372,7 +13391,7 @@ iptables_manager() {
                         if systemctl is-enabled netfilter-persistent >/dev/null 2>&1; then
                             systemctl restart netfilter-persistent 2>/dev/null || true
                         else
-                            if command -v apt-get >/dev/null 2>&1; then
+                            if command -v apt-get &>/dev/null; then
                                 apt-get update >/dev/null 2>&1
                                 DEBIAN_FRONTEND=noninteractive apt-get install -y iptables-persistent >/dev/null 2>&1
                                 systemctl enable netfilter-persistent 2>/dev/null || true
@@ -13787,7 +13806,7 @@ fail2ban_backup_config() {
 
                 if [[ -z "$remote_ip" ]]; then
                     echo -e "${gl_hong}错误: 请输入远端服务器IP${gl_bai}"
-                    read -r -e -p "$(echo -e "${gl_hong}是否重新输入？ (${gl_lv}y${gl_bai}/${gl_hong}n${gl_bai}返回上级): ")" retry_choice
+                    read -r -e -p "$(echo -e "${gl_hong}是否重新输入？ (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}}返回上级): ")" retry_choice
                     if [[ "$retry_choice" =~ [Nn] ]]; then
                         break
                     fi
@@ -14720,7 +14739,7 @@ f2b_status() {
 # }
 
 check_f2b_status() {
-    if command -v fail2ban-client >/dev/null 2>&1; then
+    if command -v fail2ban-client &>/dev/null; then
         check_f2b_status="${gl_lv}已安装${gl_bai}"
     else
         check_f2b_status="${gl_hui}未安装${gl_bai}"
@@ -14786,10 +14805,9 @@ update_fail2ban() {
     echo -e "${gl_huang}>>> 开始更新 fail2ban ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}" | sudo tee -a "$LOG_FILE"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
-    if [[ -f /etc/os-release ]]; then
-        source /etc/os-release
-        DISTRO="$ID"
-    else
+    local DISTRO
+    DISTRO=$(mf_os_field ID)
+    if [[ -z "$DISTRO" ]]; then
         echo "错误：无法检测系统发行版" | sudo tee -a "$LOG_FILE"
         return 1
     fi
@@ -15367,10 +15385,10 @@ ldnmp_web_status() {
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单                  ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
-        read -rp "请输入你的选择: " sub_choice
+        read -r -e -p "请输入你的选择: " sub_choice
         case $sub_choice in
         1)
-            read -rp "请输入你的域名: " yuming
+            read -r -e -p "请输入你的域名: " yuming
             [ "$yuming" = "0" ] && continue
             [ -z "$yuming" ] && continue
             # 在任何写入前备份，作为失败回滚点（apply 内部备份的是已改配置，属假回滚）
@@ -15384,10 +15402,10 @@ ldnmp_web_status() {
             nginx_ops_apply systemd reload site-mgmt "$site_pre_backup" || echo -e "${gl_hong}配置生效失败，请查看上方回滚结果${gl_bai}"
             ;;
         2)
-            read -rp "请输入旧域名: " oddyuming
+            read -r -e -p "请输入旧域名: " oddyuming
             [ "$oddyuming" = "0" ] && continue
             [ -z "$oddyuming" ] && continue
-            read -rp "请输入新域名: " yuming
+            read -r -e -p "请输入新域名: " yuming
             [ "$yuming" = "0" ] && continue
             [ -z "$yuming" ] && continue
             # 在任何写入前备份，作为失败回滚点
@@ -15431,10 +15449,10 @@ ldnmp_web_status() {
             ;;
         4)
             echo -e "为现有的站点再关联一个新域名用于访问"
-            read -rp "请输入现有的域名: " oddyuming
+            read -r -e -p "请输入现有的域名: " oddyuming
             [ "$oddyuming" = "0" ] && continue
             [ -z "$oddyuming" ] && continue
-            read -rp "请输入新域名: " yuming
+            read -r -e -p "请输入新域名: " yuming
             [ "$yuming" = "0" ] && continue
             [ -z "$yuming" ] && continue
             # 在任何写入前备份，作为失败回滚点
@@ -15495,7 +15513,7 @@ ldnmp_web_status() {
             ;;
         20)
             web_del
-            read -rp "请输入要删除证书的域名: " yuming
+            read -r -e -p "请输入要删除证书的域名: " yuming
             [ "$yuming" = "0" ] && continue
             [ -z "$yuming" ] && continue
             certbot delete --cert-name "$yuming" 2>/dev/null
@@ -16497,14 +16515,14 @@ fetch_remote_ssh_keys() {
 
     temp_file=$(mktemp)
 
-    if command -v curl >/dev/null 2>&1; then
+    if command -v curl &>/dev/null; then
         curl -fsSL --connect-timeout 10 "${keys_url}" -o "${temp_file}" || {
             echo "错误：无法从 URL 下载公钥（网络问题或地址无效）" >&2
             rm -f "${temp_file}"
             exit_animation
             return 1
         }
-    elif command -v wget >/dev/null 2>&1; then
+    elif command -v wget &>/dev/null; then
         wget -q --timeout=10 -O "${temp_file}" "${keys_url}" || {
             echo "错误：无法从 URL 下载公钥（网络问题或地址无效）" >&2
             rm -f "${temp_file}"
@@ -16544,7 +16562,7 @@ fetch_remote_ssh_keys() {
     chmod 600 "${authorized_keys}"
 
     if [[ -f "${authorized_keys}" ]]; then
-        cp "${authorized_keys}" "${authorized_keys}.bak.$(date +%Y%m%d-%H%M%S)"
+        cp "${authorized_keys}" "${authorized_keys}.bak.$(date +%Y%m%d_%H%M%S)"
         echo -e "${gl_bai}已备份原有 ${gl_huang}authorized_keys ${gl_bai}文件"
     fi
 
@@ -16707,10 +16725,9 @@ mf_dd_guard() {
         return 3
     fi
     local os_info="未知系统"
-    if [[ -r /etc/os-release ]]; then
-        # shellcheck disable=SC1091
-        os_info=$(. /etc/os-release; printf '%s %s' "${PRETTY_NAME:-}" "${VERSION_ID:-}")
-    fi
+    local os_info=""
+    os_info="$(mf_os_field PRETTY_NAME) $(mf_os_field VERSION_ID)"
+    os_info="${os_info% }"
     mf_confirm_danger "一键重装操作系统（不可逆）" "${os_info} @ $(hostname -f 2>/dev/null || hostname)" "$token"
 }
 
@@ -17000,7 +17017,8 @@ elrepo_install() {
     local os_version
     os_version=$(rpm -q --qf "%{VERSION}" "$(rpm -qf /etc/os-release)" 2>/dev/null | awk -F '.' '{print $1}')
     local os_name
-    os_name=$(awk -F= '/^NAME/{print $2}' /etc/os-release)
+    os_name=$(mf_os_field NAME)
+    [[ -n "$os_name" ]] || os_name=$(mf_os_field PRETTY_NAME)
     if [[ "$os_name" != *"Red Hat"* && "$os_name" != *"AlmaLinux"* && "$os_name" != *"Rocky"* && "$os_name" != *"Oracle"* && "$os_name" != *"CentOS"* ]]; then
         echo "不支持的操作系统：$os_name"
         break_end
@@ -17411,9 +17429,10 @@ update_locale() {
     local lang=$1
     local locale_file=$2
 
-    if [ -f /etc/os-release ]; then
-        . /etc/os-release
-        case $ID in
+    local distro_id
+    distro_id=$(mf_os_field ID)
+    if [[ -n "$distro_id" ]]; then
+        case $distro_id in
         debian | ubuntu | kali)
             mf_pkg_install locales
             sed -i "s/^\s*#\?\s*${locale_file}/${locale_file}/" /etc/locale.gen
@@ -17817,6 +17836,7 @@ linux_backup() {
 MF_SSH_CONN_FILE="$MF_STATE_DIR/ssh_connections"
 MF_SSH_KEY_DIR="$MF_STATE_DIR/ssh_keys"
 MF_RSYNC_TASK_FILE="$MF_STATE_DIR/remote_rsync_tasks"
+MF_LOCAL_SYNC_CONFIG="$MF_STATE_DIR/local_rsync_tasks"
 
 declare -a MF_CONN=()
 declare -a MF_TASK=()
@@ -18320,7 +18340,7 @@ mf_task_file_edit() {
         return 1
     }
     nano "$path"
-    if [[ $EUID -ne 0 ]]; then
+    if ! mf_is_root; then
         if ! sudo cp "$path" "$src" >/dev/null 2>&1; then
             echo -e "${gl_hong}提示：写回任务文件失败！${gl_bai}"
             break_end
@@ -18711,7 +18731,7 @@ mount_partition() {
     lsblk -o NAME,SIZE,FSTYPE,MOUNTPOINT,TYPE,UUID,LABEL | grep -w "$PARTITION"
     echo -e "${gl_hui}————————————————————————————————————————————————${gl_bai}"
 
-    read -r -p "$(echo -e "${gl_bai}是否确认挂载该分区? (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" CONFIRM
+    read -r -e -p "$(echo -e "${gl_bai}是否确认挂载该分区? (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" CONFIRM
     if [[ ! "$CONFIRM" =~ ^[Yy]$ ]]; then
         log_info "操作已取消"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -18863,7 +18883,7 @@ unmount_partition() {
     echo -e "${gl_huang}将要卸载：${gl_lv}$target_dev${gl_bai}"
     echo -e "${gl_huang}挂载点：${gl_lv}$target_mp${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-    read -r -p "$(echo -e "${gl_bai}确认卸载吗？(${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" confirm
+    read -r -e -p "$(echo -e "${gl_bai}确认卸载吗？(${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" confirm
     [[ ! "$confirm" =~ ^[Yy]$ ]] && { log_info "已取消"; exit_animation; return; }
 
     echo ""
@@ -18915,7 +18935,7 @@ check_partition() {
     fi
 
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-    read -r -p "$(echo -e "${gl_bai}请选择分区序号 (1-${#PARTITION_NAMES[@]}) 或输入分区名称(${gl_huang}0${gl_bai}返回): ")" SELECTION
+    read -r -e -p "$(echo -e "${gl_bai}请选择分区序号 (1-${#PARTITION_NAMES[@]}) 或输入分区名称(${gl_huang}0${gl_bai}返回): ")" SELECTION
     [[ "$SELECTION" == "00" || "$SELECTION" == "000" || "$SELECTION" == "0000" ]] && exit_script
 
     if [[ "$SELECTION" == "0" ]]; then
@@ -19574,7 +19594,7 @@ format_disk() {
 
     ntfs)
         echo -e "创建 NTFS 文件系统 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
-        if command -v mkfs.ntfs >/dev/null 2>&1; then
+        if command -v mkfs.ntfs &>/dev/null; then
             if timeout 300 mkfs.ntfs -f "/dev/$NEW_PARTITION" 2>&1; then
                 FORMAT_SUCCESS=true
             else
@@ -19584,7 +19604,7 @@ format_disk() {
                     log_error "格式化失败！"
                 fi
             fi
-        elif command -v mkntfs >/dev/null 2>&1; then
+        elif command -v mkntfs &>/dev/null; then
             if timeout 300 mkntfs -f "/dev/$NEW_PARTITION" 2>&1; then
                 FORMAT_SUCCESS=true
             else
@@ -19684,7 +19704,7 @@ format_disk() {
                     if [ "$FSTAB_CONFIRM" = "y" ] || [ "$FSTAB_CONFIRM" = "Y" ]; then
                         UUID=$(blkid -s UUID -o value "/dev/$NEW_PARTITION" 2>/dev/null)
                         if [ -n "$UUID" ]; then
-                            cp /etc/fstab "/etc/fstab.backup.$(date +%Y%m%d%H%M%S)" 2>/dev/null
+                            cp /etc/fstab "/etc/fstab.backup.$(date +%Y%m%d_%H%M%S)" 2>/dev/null
 
                             echo "# /dev/$NEW_PARTITION $(date)" | sudo tee -a /etc/fstab >/dev/null
                             echo "UUID=$UUID $MOUNT_POINT $FS_TYPE defaults 0 2" | sudo tee -a /etc/fstab >/dev/null
@@ -19816,7 +19836,7 @@ add_to_fstab() {
         return
     fi
 
-    FSTAB_BACKUP="/etc/fstab.backup.$(date +%Y%m%d%H%M%S)"
+    FSTAB_BACKUP="/etc/fstab.backup.$(date +%Y%m%d_%H%M%S)"
     cp /etc/fstab "$FSTAB_BACKUP"
     echo -e "${gl_bai}已备份 /etc/fstab 到 $FSTAB_BACKUP"
 
@@ -21062,11 +21082,13 @@ fix_nano_config() {
     echo -e "${gl_zi}开始修复 nano 配置 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
-    if [ -f /etc/os-release ]; then
-        . /etc/os-release
-        distro_id="${ID:-unknown}"
-        distro_version="${VERSION_ID:-unknown}"
-        echo -e "${gl_lv}检测到系统: $PRETTY_NAME${gl_bai}"
+    local distro_id distro_version
+    distro_id=$(mf_os_field ID)
+    distro_version=$(mf_os_field VERSION_ID)
+    if [[ -n "$distro_id" ]]; then
+        distro_id="${distro_id:-unknown}"
+        distro_version="${distro_version:-unknown}"
+        echo -e "${gl_lv}检测到系统: $(mf_os_field PRETTY_NAME)${gl_bai}"
     else
         distro_id=$(uname -s)
         distro_version=$(uname -r)
@@ -27849,15 +27871,15 @@ linux_ldnmp() {
 set_locales_zh() {
     clear
     local os_id os_ver
-    if [[ -f /etc/os-release ]]; then
-        . /etc/os-release
-        os_id="$ID"
-        os_ver="$VERSION_ID"
+    local os_id os_ver
+    os_id=$(mf_os_field ID)
+    os_ver=$(mf_os_field VERSION_ID)
+    if [[ -n "$os_id" ]]; then
+        log_info "检测到系统: ${os_id^^} $os_ver"
     else
         log_error "无法识别当前操作系统"
         return 1
     fi
-    log_info "检测到系统: ${os_id^^} $os_ver"
 
     case "$os_id" in
     debian | ubuntu | pve | fnos | linuxmint | devuan | kali)
@@ -28232,7 +28254,7 @@ EOF
             if grep -q "由set_locales_zh脚本添加" /etc/ssh/sshd_config 2>/dev/null; then
                 log_warn "SSH配置已修改，跳过"
             else
-                cp -f /etc/ssh/sshd_config /etc/ssh/sshd_config.bak."$(date +%Y%m%d%H%M%S)" 2>/dev/null || true
+                cp -f /etc/ssh/sshd_config /etc/ssh/sshd_config.bak."$(date +%Y%m%d_%H%M%S)" 2>/dev/null || true
 
                 sed -i 's/^AcceptEnv/#AcceptEnv/g' /etc/ssh/sshd_config
 
@@ -29094,7 +29116,7 @@ connect_and_select_share() {
     fi
 
     while [[ $mf_conn_chosen -eq 0 ]]; do
-        read -r -p "$(echo -e "${gl_bai}请输入 Samba 服务器 IP 地址 (${gl_huang}0 ${gl_bai}返回) : ")" server_ip
+        read -r -e -p "$(echo -e "${gl_bai}请输入 Samba 服务器 IP 地址 (${gl_huang}0 ${gl_bai}返回) : ")" server_ip
         [[ "$server_ip" == "00" || "$server_ip" == "000" || "$server_ip" == "0000" ]] && exit_script
         server_ip=$(echo "$server_ip" | xargs)
 
@@ -29149,7 +29171,7 @@ connect_and_select_share() {
         if [[ $mf_conn_chosen -eq 1 ]]; then
             echo -e "${gl_huang}连接未提供可用密码，请手动输入 Samba 认证信息${gl_bai}"
         fi
-        read -r -p "$(echo -e "${gl_bai}请输入 Samba 用户名 (${gl_huang}0 ${gl_bai}返回) : ")" samba_user
+        read -r -e -p "$(echo -e "${gl_bai}请输入 Samba 用户名 (${gl_huang}0 ${gl_bai}返回) : ")" samba_user
         [[ "$samba_user" == "00" || "$samba_user" == "000" || "$samba_user" == "0000" ]] && exit_script
         samba_user=$(echo "$samba_user" | xargs)
 
@@ -29158,7 +29180,7 @@ connect_and_select_share() {
         fi
 
         if [[ -z "$samba_user" ]]; then
-            read -r -p "$(echo -e "${gl_huang}是否使用匿名访问? (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" use_guest
+            read -r -e -p "$(echo -e "${gl_huang}是否使用匿名访问? (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" use_guest
             if [[ $use_guest =~ ^[Yy]$ ]]; then
                 samba_user=""
                 samba_pass=""
@@ -29168,7 +29190,7 @@ connect_and_select_share() {
                 return 1
             fi
         else
-            read -r -p "$(echo -e "${gl_bai}请输入 Samba 密  码 (${gl_huang}0 ${gl_bai}返回) : ")" samba_pass
+            read -r -e -p "$(echo -e "${gl_bai}请输入 Samba 密  码 (${gl_huang}0 ${gl_bai}返回) : ")" samba_pass
             echo
 
             [[ "$samba_pass" == "00" || "$samba_pass" == "000" || "$samba_pass" == "0000" ]] && exit_script
@@ -29177,7 +29199,7 @@ connect_and_select_share() {
             fi
 
             if [[ -z "$samba_pass" ]]; then
-                read -r -p "$(echo -e "${gl_huang}密码为空，是否继续? (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" empty_pass
+                read -r -e -p "$(echo -e "${gl_huang}密码为空，是否继续? (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" empty_pass
                 [[ ! $empty_pass =~ ^[Yy]$ ]] && {
                     log_info "操作已取消"
                     return 1
@@ -29334,7 +29356,7 @@ mount_cifs_share() {
             echo -e "${gl_huang}连接未提供可用密码，请手动输入 Samba 认证信息${gl_bai}"
         fi
 
-        read -r -p "$(echo -e "${gl_bai}请输入 Samba 用户名 (${gl_huang}0 ${gl_bai}返回) : ")" samba_user
+        read -r -e -p "$(echo -e "${gl_bai}请输入 Samba 用户名 (${gl_huang}0 ${gl_bai}返回) : ")" samba_user
         [[ "$samba_user" == "00" || "$samba_user" == "000" || "$samba_user" == "0000" ]] && exit_script
         samba_user=$(echo "$samba_user" | xargs) # 去除首尾空格
 
@@ -29343,7 +29365,7 @@ mount_cifs_share() {
         fi
 
         if [[ -z "$samba_user" ]]; then
-            read -r -p "$(echo -e "${gl_huang}是否使用匿名访问? (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" use_guest
+            read -r -e -p "$(echo -e "${gl_huang}是否使用匿名访问? (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" use_guest
             if [[ $use_guest =~ ^[Yy]$ ]]; then
                 samba_user=""
                 samba_pass=""
@@ -29360,7 +29382,7 @@ mount_cifs_share() {
         [ "$samba_pass" == "0" ] && { cancel_return; return 1; }
 
         if [[ -z "$samba_pass" ]]; then
-            read -r -p "$(echo -e "${gl_huang}密码为空，是否继续? (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" empty_pass
+            read -r -e -p "$(echo -e "${gl_huang}密码为空，是否继续? (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" empty_pass
             [[ ! $empty_pass =~ ^[Yy]$ ]] && {
                 log_info "操作已取消"
                 return 1
@@ -29464,7 +29486,7 @@ mount_cifs_share() {
 
         if [ -n "$(ls -A "$mount_dir" 2>/dev/null)" ]; then
             log_warn "挂载目录 $mount_dir 不为空"
-            read -r -p "$(echo -e "${gl_bai}是否继续挂载? (${gl_hong}y${gl_bai}/${gl_hong}N${gl_bai})(${gl_huang}0${gl_bai}返回): ")" continue_empty
+            read -r -e -p "$(echo -e "${gl_bai}是否继续挂载? (${gl_hong}y${gl_bai}/${gl_hong}N${gl_bai})(${gl_huang}0${gl_bai}返回): ")" continue_empty
             [[ "$continue_empty" == "00" || "$continue_empty" == "000" || "$continue_empty" == "0000" ]] && exit_script
             [ "$continue_empty" == "0" ] && { cancel_return; return 1; }
             [[ ! $continue_empty =~ ^[Yy]$ ]] && {
@@ -29620,7 +29642,7 @@ mount_cifs_share() {
                     log_ok "使用共享: ${gl_lv}$share_name${gl_bai}"
                     break
                 else
-                    read -r -p "$(echo -e "${gl_huang}共享名 '$input' 不在列表中，是否继续? (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" use_custom
+                    read -r -e -p "$(echo -e "${gl_huang}共享名 '$input' 不在列表中，是否继续? (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" use_custom
                     if [[ $use_custom =~ ^[Yy]$ ]]; then
                         share_name="$input"
                         log_ok "使用自定义共享: ${gl_lv}$share_name${gl_bai}"
@@ -29635,7 +29657,7 @@ mount_cifs_share() {
     elif [ $list_result -eq 2 ]; then
         echo -e "${gl_huang}步骤 2/5: ${gl_bai}输入共享名称${gl_bai}"
         while true; do
-            read -r -p "$(echo -e "${gl_bai}请输入共享名称 (输入 '${gl_huang}quit${gl_bai}' 退出)(${gl_huang}0${gl_bai}返回): ")" input
+            read -r -e -p "$(echo -e "${gl_bai}请输入共享名称 (输入 '${gl_huang}quit${gl_bai}' 退出)(${gl_huang}0${gl_bai}返回): ")" input
             [[ "$input" == "00" || "$input" == "000" || "$input" == "0000" ]] && exit_script
             [ "$input" == "0" ] && { cancel_return; return 1; }
 
@@ -29660,7 +29682,7 @@ mount_cifs_share() {
     echo -e "${gl_huang}>>> 测试连接${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     if ! test_samba_connection; then
-        read -r -p "$(echo -e "${gl_bai}是否继续尝试挂载? (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" continue_mount
+        read -r -e -p "$(echo -e "${gl_bai}是否继续尝试挂载? (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" continue_mount
         [[ ! $continue_mount =~ ^[Yy]$ ]] && return 1
     fi
 
@@ -30022,7 +30044,7 @@ EOF
             echo
 
             if [[ -z "$samba_pass" ]]; then
-                read -r -p "$(echo -e "${gl_huang}密码为空，是否继续? (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" empty_pass
+                read -r -e -p "$(echo -e "${gl_huang}密码为空，是否继续? (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" empty_pass
                 [[ $empty_pass =~ ^[Yy]$ ]] && {
                     samba_pass=""
                     break
@@ -30146,7 +30168,7 @@ EOF
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
     while true; do
-        read -r -p "$(echo -e "${gl_bai}请输入共享目录路径 (默认为${gl_lv}/mnt${gl_bai})(${gl_huang}0${gl_bai}返回) : ")" share_dir
+        read -r -e -p "$(echo -e "${gl_bai}请输入共享目录路径 (默认为${gl_lv}/mnt${gl_bai})(${gl_huang}0${gl_bai}返回) : ")" share_dir
         [[ "$share_dir" == "00" || "$share_dir" == "000" || "$share_dir" == "0000" ]] && exit_script
         [[ "$share_dir" == "0" ]] && return 1
         share_dir=${share_dir:-/mnt}
@@ -30178,7 +30200,7 @@ EOF
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
     while true; do
-        read -r -p "$(echo -e "${gl_bai}请输入Samba用户名 (默认为${gl_lv}$(whoami)${gl_bai})(${gl_huang}0${gl_bai}返回) : ")" samba_user
+        read -r -e -p "$(echo -e "${gl_bai}请输入Samba用户名 (默认为${gl_lv}$(whoami)${gl_bai})(${gl_huang}0${gl_bai}返回) : ")" samba_user
         [[ "$samba_user" == "00" || "$samba_user" == "000" || "$samba_user" == "0000" ]] && exit_script
 
         [[ "$samba_user" == "0" ]] && return 1
@@ -30195,7 +30217,7 @@ EOF
 
     user_created=false
     if ! id "$samba_user" &>/dev/null; then
-        read -r -p "$(echo -e "${gl_bai}用户 '$samba_user' 不存在，是否创建? (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" create_user
+        read -r -e -p "$(echo -e "${gl_bai}用户 '$samba_user' 不存在，是否创建? (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" create_user
         if [[ $create_user =~ ^[Yy]$ ]]; then
             if useradd -m -s /sbin/nologin "$samba_user" 2>/dev/null; then
                 user_created=true
@@ -30221,7 +30243,7 @@ EOF
     }
 
     if is_samba_user "$samba_user"; then
-        read -r -p "$(echo -e "${gl_bai}用户 '$samba_user' 已经是Samba用户，是否重置密码? (${gl_hong}y${gl_bai}/${gl_lv}N${gl_bai}): ")" reset_pass
+        read -r -e -p "$(echo -e "${gl_bai}用户 '$samba_user' 已经是Samba用户，是否重置密码? (${gl_hong}y${gl_bai}/${gl_lv}N${gl_bai}): ")" reset_pass
         if [[ $reset_pass =~ ^[Yy]$ ]]; then
             if ! set_samba_password "$samba_user"; then
                 log_warn "密码重置失败，继续使用原有密码"
@@ -30232,7 +30254,7 @@ EOF
     else
         if ! set_samba_password "$samba_user"; then
             log_error "密码设置失败，但继续配置（可以稍后手动设置）"
-            read -r -p "$(echo -e "${gl_bai}是否继续配置共享? (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" continue_setup
+            read -r -e -p "$(echo -e "${gl_bai}是否继续配置共享? (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" continue_setup
             if [[ ! $continue_setup =~ ^[Yy]$ ]]; then
                 return 1
             fi
@@ -30259,7 +30281,7 @@ EOF
     [[ -z $default_share_name || $default_share_name == "/" ]] && default_share_name="share"
 
     while true; do
-        read -r -p "$(echo -e "${gl_bai}请输入共享名称 (默认为 ${gl_huang}$default_share_name${gl_bai}): ")" input_share
+        read -r -e -p "$(echo -e "${gl_bai}请输入共享名称 (默认为 ${gl_huang}$default_share_name${gl_bai}): ")" input_share
         share_name=${input_share:-$default_share_name}
 
         if [[ -z "$share_name" ]]; then
@@ -30268,7 +30290,7 @@ EOF
         fi
 
         if grep -q "\[$share_name\]" /etc/samba/smb.conf 2>/dev/null; then
-            read -r -p "$(echo -e "${gl_huang}共享名 '$share_name' 已存在，是否覆盖? (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" overwrite
+            read -r -e -p "$(echo -e "${gl_huang}共享名 '$share_name' 已存在，是否覆盖? (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" overwrite
             if [[ $overwrite =~ ^[Yy]$ ]]; then
                 sed -i "/^\[$share_name\]/,/^\[/ { /^\[$share_name\]/d; /^\[/q; d; }" /etc/samba/smb.conf 2>/dev/null
                 break
@@ -30387,11 +30409,11 @@ samba_user_management() {
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单"
         echo -e "${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -p "$(echo -e "${gl_bai}请输入你的选择(${gl_huang}0${gl_bai}返回): ")" user_choice
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择(${gl_huang}0${gl_bai}返回): ")" user_choice
 
         case $user_choice in
         1)
-            read -r -p "$(echo -e "${gl_bai}请输入用户名: ")" new_user
+            read -r -e -p "$(echo -e "${gl_bai}请输入用户名: ")" new_user
             if id "$new_user" &>/dev/null; then
                 if smbpasswd -a "$new_user"; then
                     log_ok "用户添加成功"
@@ -30401,7 +30423,7 @@ samba_user_management() {
                     log_error "添加失败，请检查Samba服务状态[1](@ref)"
                 fi
             else
-                read -r -p "$(echo -e "${gl_huang}系统用户 '$new_user' 不存在，是否创建? (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" create_sys
+                read -r -e -p "$(echo -e "${gl_huang}系统用户 '$new_user' 不存在，是否创建? (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" create_sys
                 if [[ $create_sys =~ ^[Yy]$ ]]; then
                     if useradd -m -s /sbin/nologin "$new_user" && smbpasswd -a "$new_user"; then
                         log_ok "用户创建并添加成功"
@@ -30412,11 +30434,11 @@ samba_user_management() {
                     log_error "系统用户不存在，无法添加Samba用户[1,2](@ref)"
                 fi
             fi
-            read -r -p "$(echo -e "${gl_bai}按回车键继续 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}")"
+            read -r -e -p "$(echo -e "${gl_bai}按回车键继续 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}")"
 
             ;;
         2)
-            read -r -p "$(echo -e "${gl_bai}请输入要删除的用户名: ")" del_user
+            read -r -e -p "$(echo -e "${gl_bai}请输入要删除的用户名: ")" del_user
             if pdbedit -L | grep -q "^$del_user:"; then
                 if smbpasswd -x "$del_user" 2>/dev/null; then
                     log_ok "用户删除成功"
@@ -30426,10 +30448,10 @@ samba_user_management() {
             else
                 log_error "Samba用户不存在"
             fi
-            read -r -p "$(echo -e "${gl_bai}按回车键继续 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}")"
+            read -r -e -p "$(echo -e "${gl_bai}按回车键继续 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}")"
             ;;
         3)
-            read -r -p "$(echo -e "${gl_bai}请输入要修改密码的用户名: ")" pass_user
+            read -r -e -p "$(echo -e "${gl_bai}请输入要修改密码的用户名: ")" pass_user
             if pdbedit -L | grep -q "^$pass_user:"; then
                 if smbpasswd "$pass_user"; then
                     log_ok "密码修改成功"
@@ -30439,7 +30461,7 @@ samba_user_management() {
             else
                 log_error "用户不存在，请先添加用户[1](@ref)"
             fi
-            read -r -p "$(echo -e "${gl_bai}按回车键继续 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}")"
+            read -r -e -p "$(echo -e "${gl_bai}按回车键继续 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}")"
             ;;
         0) cancel_return; return 0 ;;
         00 | 000 | 0000) exit_script ;;
@@ -30630,7 +30652,7 @@ samba_view_logs() {
         tail -n 20 "/var/log/samba/log.smbd"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
-        read -r -p "$(echo -e "${gl_bai}是否跟踪实时日志? (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" follow_log
+        read -r -e -p "$(echo -e "${gl_bai}是否跟踪实时日志? (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" follow_log
 
         if [[ $follow_log =~ ^[Yy]$ ]]; then
             echo -e ""
@@ -30892,9 +30914,10 @@ show_system_info() {
     echo -e "${gl_huang}>>> 系统信息${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
-    if [ -f /etc/os-release ]; then
-        . /etc/os-release
-        echo -e "${gl_bai}系统版本:  ${gl_lv}$PRETTY_NAME${gl_bai}"
+    local os_pretty
+    os_pretty=$(mf_os_field PRETTY_NAME)
+    if [[ -n "$os_pretty" ]]; then
+        echo -e "${gl_bai}系统版本:  ${gl_lv}$os_pretty${gl_bai}"
     else
         echo -e "${gl_bai}系统版本:  ${gl_lv}未知${gl_bai}"
     fi
@@ -31073,7 +31096,7 @@ configure_static_ip_netplan() {
     fi
 
     local backup_file
-    backup_file="${config_file}.backup.$(date +%Y%m%d%H%M%S)"
+    backup_file="${config_file}.backup.$(date +%Y%m%d_%H%M%S)"
     log_info "备份配置文件到: $backup_file"
     cp "$config_file" "$backup_file" 2>/dev/null || true
 
@@ -31431,7 +31454,7 @@ configure_static_ip() {
         local nm="$5"
         local interfaces_file="/etc/network/interfaces"
         local backup_file
-        backup_file="${interfaces_file}.bak.$(date +%Y%m%d%H%M%S)"
+        backup_file="${interfaces_file}.bak.$(date +%Y%m%d_%H%M%S)"
         local tmp_file="${interfaces_file}.tmp"
 
         cp "$interfaces_file" "$backup_file"
@@ -31522,7 +31545,7 @@ configure_static_ip() {
         local config_dir="/etc/sysconfig/network-scripts"
         local config_file="$config_dir/ifcfg-$iface"
         local backup_file
-        backup_file="$config_file.bak.$(date +%Y%m%d%H%M%S)"
+        backup_file="$config_file.bak.$(date +%Y%m%d_%H%M%S)"
         local ip_part
         ip_part=$(echo "$ip_cidr" | cut -d'/' -f1)
         local prefix
@@ -31584,7 +31607,7 @@ EOF
 
         if systemctl is-active NetworkManager >/dev/null 2>&1; then
             log_info "检测到NetworkManager，使用nmcli重启连接"
-            if command -v nmcli >/dev/null 2>&1; then
+            if command -v nmcli &>/dev/null; then
                 nmcli connection down "$iface" 2>/dev/null || true
                 nmcli connection up "$iface" && restart_ok=0
             fi
@@ -31596,7 +31619,7 @@ EOF
             fi
         fi
 
-        if [ $restart_ok -ne 0 ] && command -v nmcli >/dev/null 2>&1; then
+        if [ $restart_ok -ne 0 ] && command -v nmcli &>/dev/null; then
             log_info "重新加载NetworkManager配置"
             nmcli connection reload
             nmcli connection up "$iface" && restart_ok=0
@@ -31658,7 +31681,7 @@ EOF
         ;;
     "NetworkManager")
         log_info "使用 NetworkManager 配置静态IP"
-        if command -v nmcli >/dev/null 2>&1; then
+        if command -v nmcli &>/dev/null; then
             log_info "使用 nmcli 配置静态IP"
 
             local conn_name
@@ -31884,7 +31907,7 @@ set_gateway() {
         local interface="$2"
         local netplan_file="$3"
         local backup_file
-        backup_file="${netplan_file}.bak.$(date +%Y%m%d%H%M%S)"
+        backup_file="${netplan_file}.bak.$(date +%Y%m%d_%H%M%S)"
 
         cp "$netplan_file" "$backup_file"
         log_info "已备份原文件到: ${gl_lv}$backup_file${gl_bai}"
@@ -32037,7 +32060,7 @@ EOF
 
         elif [[ -f /etc/network/interfaces ]]; then
             local backup_file
-            backup_file="/etc/network/interfaces.bak.$(date +%Y%m%d%H%M%S)"
+            backup_file="/etc/network/interfaces.bak.$(date +%Y%m%d_%H%M%S)"
             cp /etc/network/interfaces "$backup_file"
             log_info "已备份原文件到: $backup_file"
 
@@ -32094,7 +32117,7 @@ EOF
     }
 
     local os_info
-    os_info=$(lsb_release -si 2>/dev/null || cat /etc/os-release 2>/dev/null | grep -E '^NAME=' | cut -d'"' -f2 || uname -o 2>/dev/null || echo "未知")
+    os_info=$(lsb_release -si 2>/dev/null || mf_os_field NAME || uname -o 2>/dev/null || echo "未知")
     log_info "检测到操作系统: ${gl_lv}$os_info${gl_bai}"
 
     if [[ -f /etc/debian_version ]]; then
@@ -32106,7 +32129,7 @@ EOF
     elif [[ -f /etc/arch-release ]]; then
         _set_gateway_arch "$gateway" "$interface"
         exit_code=$?
-    elif [[ -f /etc/SuSE-release ]] || { [[ -f /etc/os-release ]] && grep -iq opensuse /etc/os-release 2>/dev/null; }; then
+    elif [[ -f /etc/SuSE-release ]] || { [[ -n "$(mf_os_field ID_LIKE)" ]] && [[ "$(mf_os_field ID_LIKE)" == *suse* || "$(mf_os_field ID)" == *suse* ]]; }; then
         _set_gateway_suse "$gateway" "$interface"
         exit_code=$?
     else
@@ -32252,7 +32275,7 @@ fix_dns_config() {
                     ;;
                 esac
 
-                cp /etc/resolv.conf /etc/resolv.conf.backup."$(date +%Y%m%d%H%M%S)" 2>/dev/null || true
+                cp /etc/resolv.conf /etc/resolv.conf.backup."$(date +%Y%m%d_%H%M%S)" 2>/dev/null || true
 
                 cat >/tmp/resolv.conf.new <<EOF
 # Generated by network configuration script
@@ -32699,11 +32722,10 @@ switch_mirror() {
 update_system_repo() {
     root_use
 
-    if [[ -f /etc/os-release ]]; then
-        . /etc/os-release
-        OS_ID="${ID,,}"          # debian ubuntu centos fedora arch opensuse rocky alma alpine
-        OS_VER="${VERSION_ID:-}" # 预留版本号，后续可扩展
-    else
+    OS_ID="$(mf_os_field ID)"
+    OS_ID="${OS_ID,,}"        # debian ubuntu centos fedora arch opensuse rocky alma alpine
+    OS_VER="$(mf_os_field VERSION_ID)"  # 预留版本号，后续可扩展
+    if [[ -z "$OS_ID" ]]; then
         log_error "无法识别当前系统 (/etc/os-release 不存在)"
         return 2
     fi
@@ -32820,14 +32842,14 @@ linux_net_menu() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单      ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -rp "请输入你的选择: " choice
+        read -r -e -p "请输入你的选择: " choice
 
         case $choice in
         1)
             echo
             echo -e "${gl_zi}>>> 启用网卡${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            read -rp "请输入要启用的网卡名: " nic
+            read -r -e -p "请输入要启用的网卡名: " nic
             [ "$nic" = "0" ] && continue
             [ -z "$nic" ] && continue
             if ip link show "$nic" &>/dev/null; then
@@ -32842,7 +32864,7 @@ linux_net_menu() {
             echo
             echo -e "${gl_zi}>>> 禁用网卡${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            read -rp "请输入要禁用的网卡名: " nic
+            read -r -e -p "请输入要禁用的网卡名: " nic
             [ "$nic" = "0" ] && continue
             [ -z "$nic" ] && continue
             if ip link show "$nic" &>/dev/null; then
@@ -32857,7 +32879,7 @@ linux_net_menu() {
             echo
             echo -e "${gl_zi}>>> 查看网卡详情${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            read -rp "请输入要查看的网卡名: " nic
+            read -r -e -p "请输入要查看的网卡名: " nic
             [ "$nic" = "0" ] && continue
             [ -z "$nic" ] && continue
             if ip link show "$nic" &>/dev/null; then
@@ -32911,14 +32933,14 @@ linux_log_menu() {
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单"
         echo -e "${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -rp "请输入你的选择: " choice
+        read -r -e -p "请输入你的选择: " choice
 
         case $choice in
         1)
             echo
             echo -e "${gl_zi}>>> 查看最近日志${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            read -rp "查看最近多少行日志？[默认 80]: " lines
+            read -r -e -p "查看最近多少行日志？[默认 80]: " lines
             lines=${lines:-80}
             list_beautify_journal_log "$lines"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -32928,7 +32950,7 @@ linux_log_menu() {
             echo
             echo -e "${gl_zi}>>> 查看指定服务日志${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            read -rp "请输入服务名（如 sshd、nginx）: " svc
+            read -r -e -p "请输入服务名（如 sshd、nginx）: " svc
             if systemctl list-unit-files | grep -q "^$svc"; then
                 journalctl -u "$svc" -n 100 --no-pager
             else
@@ -32959,11 +32981,11 @@ linux_log_menu() {
             echo -e "${gl_bufan}1.  ${gl_bai}系统日志"
             echo -e "${gl_bufan}2.  ${gl_bai}指定服务日志"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            read -rp "选择跟踪类型: " t
+            read -r -e -p "选择跟踪类型: " t
             if [ "$t" = "1" ]; then
                 journalctl -f
             elif [ "$t" = "2" ]; then
-                read -rp "输入服务名: " svc
+                read -r -e -p "输入服务名: " svc
                 journalctl -u "$svc" -f
             else
                 echo "无效选择"
@@ -32978,7 +33000,7 @@ linux_log_menu() {
             echo -e "${gl_bufan}2.  ${gl_bai}保留最近 3 天"
             echo -e "${gl_bufan}3.  ${gl_bai}限制日志最大 500M"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            read -rp "请选择清理方式: " c
+            read -r -e -p "请选择清理方式: " c
             case $c in
             1) journalctl --vacuum-time=7d ;;
             2) journalctl --vacuum-time=3d ;;
@@ -33073,7 +33095,7 @@ linux_env_menu() {
         source "$PROFILE"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_lv}✔ 环境变量已重新加载${gl_bai}"
-        read -rp "$(echo -e "${gl_bai}按回车继续 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}")"
+        read -r -e -p "$(echo -e "${gl_bai}按回车继续 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}")"
     }
 
     while true; do
@@ -33093,7 +33115,7 @@ linux_env_menu() {
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单"
         echo -e "${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -rp "请输入你的选择: " choice
+        read -r -e -p "请输入你的选择: " choice
 
         case "$choice" in
         1) show_env_vars ;;
@@ -33235,7 +33257,7 @@ linux_interactive_ping() {
 # 函数_rsync本地同步工具 - 修复优化版
 # 初始化目录结构和全局变量
 local_init_globals() {
-    LOCAL_SYNC_CONFIG="$MF_STATE_DIR/local_rsync_tasks"
+    LOCAL_SYNC_CONFIG="${MF_LOCAL_SYNC_CONFIG:-$MF_STATE_DIR/local_rsync_tasks}"
 
     mkdir -p "$(dirname "$LOCAL_SYNC_CONFIG")" 2>/dev/null || {
         echo -e "${gl_hong}错误: 无法创建配置目录${gl_bai}"
@@ -33755,11 +33777,11 @@ local_schedule_task() {
     cron_job="$cron_time m local_rsync_run $num"
 
     local cron_service_active=false
-    if command -v systemctl >/dev/null 2>&1; then
+    if command -v systemctl &>/dev/null; then
         if systemctl is-active cron >/dev/null 2>&1 || systemctl is-active crond >/dev/null 2>&1; then
             cron_service_active=true
         fi
-    elif command -v service >/dev/null 2>&1; then
+    elif command -v service &>/dev/null; then
         if service cron status >/dev/null 2>&1 || service crond status >/dev/null 2>&1; then
             cron_service_active=true
         fi
@@ -33767,9 +33789,9 @@ local_schedule_task() {
 
     if ! $cron_service_active; then
         echo -e "${gl_huang}警告: cron服务未运行，正在尝试启动 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
-        if command -v systemctl >/dev/null 2>&1; then
+        if command -v systemctl &>/dev/null; then
             sudo systemctl start cron 2>/dev/null || sudo systemctl start crond 2>/dev/null
-        elif command -v service >/dev/null 2>&1; then
+        elif command -v service &>/dev/null; then
             sudo service cron start 2>/dev/null || sudo service crond start 2>/dev/null
         fi
     fi
@@ -33814,11 +33836,11 @@ local_view_schedules() {
     echo "当前的本地同步定时任务:"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     local cron_active=false
-    if command -v systemctl >/dev/null 2>&1; then
+    if command -v systemctl &>/dev/null; then
         if systemctl is-active cron >/dev/null 2>&1 || systemctl is-active crond >/dev/null 2>&1; then
             cron_active=true
         fi
-    elif command -v service >/dev/null 2>&1; then
+    elif command -v service &>/dev/null; then
         if service cron status >/dev/null 2>&1 || service crond status >/dev/null 2>&1; then
             cron_active=true
         fi
@@ -36198,7 +36220,7 @@ dd_backup_restore_tool() {
                 local current_size_hr=""
                 local total_size_hr=""
 
-                if command -v numfmt >/dev/null 2>&1; then
+                if command -v numfmt &>/dev/null; then
                     current_size_hr=$(numfmt --to=iec "$current_size" 2>/dev/null || echo "$current_size")
                     total_size_hr=$(numfmt --to=iec "$total_size" 2>/dev/null || echo "$total_size")
                 else
@@ -36250,7 +36272,7 @@ dd_backup_restore_tool() {
         fi
 
         local final_size_hr=""
-        if command -v numfmt >/dev/null 2>&1; then
+        if command -v numfmt &>/dev/null; then
             final_size_hr=$(numfmt --to=iec "$final_size" 2>/dev/null || echo "$final_size")
         else
             if [[ $final_size -ge $((1024 * 1024 * 1024)) ]]; then
@@ -36321,7 +36343,7 @@ dd_backup_restore_tool() {
             local backup_pid=$!
             ;;
         "pigz")
-            if command -v pigz >/dev/null 2>&1; then
+            if command -v pigz &>/dev/null; then
                 (dd if="$source_device" bs="$block_size" conv=sync,noerror status=none 2>/dev/null |
                     pigz -c >"$target_file") &
             else
@@ -36355,7 +36377,7 @@ dd_backup_restore_tool() {
         fi
 
         if [[ "$source_file" == *.gz ]] || file "$source_file" 2>/dev/null | grep -q "gzip compressed"; then
-            if command -v pigz >/dev/null 2>&1; then
+            if command -v pigz &>/dev/null; then
                 (pigz -dc "$source_file" 2>/dev/null |
                     dd of="$target_device" bs="$block_size" conv=sync,noerror status=none) &
             else
@@ -36921,7 +36943,7 @@ dd_backup_restore_tool() {
 
     init_backup_dir
 
-    if [[ $EUID -ne 0 ]]; then
+    if ! mf_is_root; then
         log_warn "当前不是root用户，备份真实设备需要root权限"
         log_info "建议使用: ${gl_huang}sudo${gl_bai} 执行脚本"
         echo ""
@@ -38155,29 +38177,27 @@ linux_setup_ssh() {
     log_info "使用 SSH 端口: $SSH_PORT"
 
     log_info "检测操作系统 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
-    if [ -f /etc/os-release ]; then
-        . /etc/os-release
-        OS=$ID
-        OS_VERSION=$VERSION_ID
-        OS_NAME=$PRETTY_NAME
-    elif type lsb_release >/dev/null 2>&1; then
+    OS="$(mf_os_field ID)"
+    OS_VERSION="$(mf_os_field VERSION_ID)"
+    OS_NAME="$(mf_os_field PRETTY_NAME)"
+    if [[ -z "$OS" ]] && type lsb_release >/dev/null 2>&1; then
         OS=$(lsb_release -si | tr '[:upper:]' '[:lower:]')
         OS_VERSION=$(lsb_release -sr)
         OS_NAME=$(lsb_release -sd)
-    elif [ -f /etc/lsb-release ]; then
+    elif [[ -z "$OS" ]] && [ -f /etc/lsb-release ]; then
         . /etc/lsb-release
         OS=$DISTRIB_ID
         OS_VERSION=$DISTRIB_RELEASE
         OS_NAME=$DISTRIB_DESCRIPTION
-    elif [ -f /etc/debian_version ]; then
+    elif [[ -z "$OS" ]] && [ -f /etc/debian_version ]; then
         OS=debian
         OS_VERSION=$(cat /etc/debian_version)
         OS_NAME="Debian $OS_VERSION"
-    elif [ -f /etc/redhat-release ]; then
+    elif [[ -z "$OS" ]] && [ -f /etc/redhat-release ]; then
         OS=$(awk '{print tolower($1)}' /etc/redhat-release)
         OS_VERSION=$(awk '{print $3}' /etc/redhat-release)
         OS_NAME=$(cat /etc/redhat-release)
-    else
+    elif [[ -z "$OS" ]]; then
         log_error "无法检测操作系统"; exit 1
     fi
     log_info "检测到操作系统: $OS_NAME"
@@ -38189,7 +38209,7 @@ linux_setup_ssh() {
             apt-get install -y openssh-server
             ;;
         centos|rhel|fedora|rocky|almalinux)
-            if command -v dnf >/dev/null 2>&1; then
+            if command -v dnf &>/dev/null; then
                 dnf install -y openssh-server
             else
                 yum install -y openssh-server
@@ -38209,7 +38229,7 @@ linux_setup_ssh() {
 
     log_info "开始配置 SSH 服务 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
     [ -f /etc/ssh/sshd_config ] && \
-        cp /etc/ssh/sshd_config /etc/ssh/sshd_config.backup."$(date +%Y%m%d%H%M%S)"
+        cp /etc/ssh/sshd_config /etc/ssh/sshd_config.backup."$(date +%Y%m%d_%H%M%S)"
 
     declare -A SSH_DEF
     SSH_DEF=(
@@ -38249,14 +38269,14 @@ linux_setup_ssh() {
     log_ok "SSH 配置已更新/补全"
 
     log_info "开始配置防火墙 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
-    if command -v ufw >/dev/null 2>&1; then
+    if command -v ufw &>/dev/null; then
         ufw allow "$SSH_PORT"/tcp
         echo "y" | ufw enable
-    elif command -v firewall-cmd >/dev/null 2>&1; then
+    elif command -v firewall-cmd &>/dev/null; then
         systemctl enable --now firewalld
         firewall-cmd --permanent --add-port="$SSH_PORT"/tcp
         firewall-cmd --reload
-    elif command -v iptables >/dev/null 2>&1; then
+    elif command -v iptables &>/dev/null; then
         iptables -A INPUT -p tcp --dport "$SSH_PORT" -j ACCEPT
         mkdir -p /etc/iptables
         iptables-save > /etc/iptables/rules.v4
@@ -39392,7 +39412,7 @@ disk_dd_test() {
     break_end
 }
 
-# ===== 管理 GitHub 加速链接菜单 =====
+# ===== 管理GitHub加速链接菜单 =====
 mf_gh_proxy_menu() {
     if ! mf_is_interactive; then
         printf '当前加速: %s\n候选清单: %s\n' "$gh_proxy" "$MF_GH_PROXY_LIST"
@@ -39403,7 +39423,7 @@ mf_gh_proxy_menu() {
     local -a tmp_arr=()
     while :; do
         clear
-        echo -e "${gl_zi}>>> 管理 GitHub 加速链接${gl_bai}"
+        echo -e "${gl_zi}>>> 管理GitHub加速链接${gl_bai}"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         cur="$gh_proxy"
         [[ -n "${MF_GH_PROXY:-}" ]] && cur="${MF_GH_PROXY}（手动指定）"
@@ -39673,7 +39693,7 @@ linux_Settings() {
         echo -e "${gl_bufan}69. ${gl_bai}CPU详细信息显示     ${gl_bufan}70. ${gl_bai}PCI设备信息显示"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_bufan}71. ${gl_bai}展示所有系统信息    ${gl_bufan}72. ${gl_bai}磁盘测试工具"
-        echo -e "${gl_bufan}73. ${gl_bai}设置默认备份根目录  ${gl_bufan}74. ${gl_bai}管理 GitHub 加速链接"
+        echo -e "${gl_bufan}73. ${gl_bai}设置默认备份根目录  ${gl_bufan}74. ${gl_bai}管理GitHub加速链接"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回主菜单          ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -39753,7 +39773,7 @@ linux_Settings() {
         71) list_beautify_all ;;                # 展示所有系统信息
         72) disk_dd_test ;;                     # 磁盘测速工具
         73) mf_backup_root_set ;;               # 设置默认备份根目录
-        74) mf_gh_proxy_menu ;;                 # 管理 GitHub 加速链接
+        74) mf_gh_proxy_menu ;;                 # 管理GitHub加速链接
         0) cancel_return "主菜单"; mobufan ;;
         00 | 000 | 0000) exit_script ;;
         *) handle_invalid_input ;;
@@ -42651,7 +42671,7 @@ verify_script_checksum() {
     local file="$1" url="$2" backup_url="${3:-}"
     local remote_sum local_sum second_sum tmp_second
 
-    if ! command -v sha256sum >/dev/null 2>&1; then
+    if ! command -v sha256sum &>/dev/null; then
         log_error "系统无 sha256sum 命令，无法校验，已中止更新"
         return 1
     fi
@@ -42868,7 +42888,7 @@ tmp2="$HOME/.mobufan_auto_update.crosscheck"
 curl -fsSL -A "Mozilla/5.0" --connect-timeout 10 --max-time 120 -o "$tmp" "$download_url" || exit 1
 [ -s "$tmp" ] || exit 1
 bash -n "$tmp" 2>/dev/null || exit 1
-command -v sha256sum >/dev/null 2>&1 || exit 1
+command -v sha256sum &>/dev/null || exit 1
 
 # 防降级：远端版本不得低于本地
 new_v=$(grep -m1 '^sh_v="' "$tmp" | cut -d'"' -f2)
@@ -43667,7 +43687,7 @@ qm_destroy_vm() {
         return
     fi
 
-    read -r -p "$(echo -e "${gl_bai}确认销毁 VM ${gl_hong}$VMID${gl_bai} 并删除所有卷？(${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" choice
+    read -r -e -p "$(echo -e "${gl_bai}确认销毁 VM ${gl_hong}$VMID${gl_bai} 并删除所有卷？(${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" choice
     [ "$choice" = "0" ] && return 1
     case "$choice" in
     [yY])
@@ -45588,7 +45608,7 @@ install_i915_sriov_driver() {
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     echo -e "${gl_bai}准备安装 ${gl_lv}$DEB${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-    read -rp "$(echo -e "${gl_bai}确认安装吗？ (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" confirm
+    read -r -e -p "$(echo -e "${gl_bai}确认安装吗？ (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" confirm
     case "$confirm" in
     [yY])
         dpkg -i "$DEB"
@@ -46880,7 +46900,7 @@ pve_onekey_sriov() {
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     echo -e "${gl_bai}准备安装 ${gl_lv}$DEB${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-    read -rp "$(echo -e "${gl_bai}确认安装吗？ (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" confirm_install_deb
+    read -r -e -p "$(echo -e "${gl_bai}确认安装吗？ (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" confirm_install_deb
     case "$confirm_install_deb" in
     [yY])
         dpkg -i "$DEB"
@@ -47423,7 +47443,7 @@ show_compose_commands_menu() {
                     echo -e "${gl_bai}$((i+1)). ${gl_lv}${services[$i]}${gl_bai}"
                 done
                 echo -e "${gl_bai}0. 返回${gl_bai}"
-                read -r -p "$(echo -e "${gl_bai}请输入序号(${gl_huang}0${gl_bai}返回): ")" s_choice
+                read -r -e -p "$(echo -e "${gl_bai}请输入序号(${gl_huang}0${gl_bai}返回): ")" s_choice
                 [[ "$s_choice" == "00" || "$s_choice" == "000" || "$s_choice" == "0000" ]] && exit_script
                 if [[ "$s_choice" == "0" ]]; then break_end; continue; fi
                 if ! [[ "$s_choice" =~ ^[0-9]+$ ]] || [[ "$s_choice" -lt 1 ]] || [[ "$s_choice" -gt ${#services[@]} ]]; then
@@ -47507,7 +47527,7 @@ show_compose_commands_menu() {
                     echo -e "${gl_bai}$((i+1)). ${gl_lv}${services[$i]}${gl_bai}"
                 done
                 echo -e "${gl_bai}0. 返回${gl_bai}"
-                read -r -p "$(echo -e "${gl_bai}请输入序号(${gl_huang}0${gl_bai}返回): ")" s_choice
+                read -r -e -p "$(echo -e "${gl_bai}请输入序号(${gl_huang}0${gl_bai}返回): ")" s_choice
                 [[ "$s_choice" == "00" || "$s_choice" == "000" || "$s_choice" == "0000" ]] && exit_script
                 if [[ "$s_choice" == "0" ]]; then
                     break_end
@@ -47561,7 +47581,7 @@ show_compose_commands_menu() {
             echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单"
             echo -e "${gl_hong}00. ${gl_bai}退出脚本"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            read -r -p "$(echo -e "请输入选择 [0-5](${gl_huang}0${gl_bai}返回): ")" policy_choice
+            read -r -e -p "$(echo -e "请输入选择 [0-5](${gl_huang}0${gl_bai}返回): ")" policy_choice
             case $policy_choice in
                 1) new_policy="no" ;;
                 2) new_policy="always" ;;
@@ -47906,7 +47926,7 @@ git_clone_docker_projects() {
 
 # 检查docker状态
 docker_status() {
-    if ! command -v docker >/dev/null 2>&1; then
+    if ! command -v docker &>/dev/null; then
         echo -e "${gl_bufan}Docker${gl_bai} 状态：${gl_hong}未安装${gl_bai}"
         return 1
     fi
@@ -47985,7 +48005,7 @@ check_git_version() {
 
 # 检查Git状态
 git_status() {
-    if ! command -v git >/dev/null 2>&1; then
+    if ! command -v git &>/dev/null; then
         echo -e "${gl_bufan}Git ${gl_bai}状态：${gl_hong}未安装${gl_bai}"
         return 1
     fi
@@ -53825,7 +53845,7 @@ wallpaper_upload_local() {
     done
     echo ""
 
-    if command -v rz >/dev/null 2>&1; then
+    if command -v rz &>/dev/null; then
         echo -e "${gl_bai}执行命令: ${gl_zi}rz${gl_bai}"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}提示: 按${gl_lv}Ctrl+C${gl_bai}取消上传${gl_bai}"
@@ -54504,13 +54524,13 @@ auto_download_extract() {
 
     echo -e "${gl_bai}正在下载: ${gl_huang}$filename${gl_bai}"
 
-    if command -v wget >/dev/null 2>&1; then
+    if command -v wget &>/dev/null; then
         wget -q --show-progress -O "$filepath" "$url" 2>&1 || {
             echo -e "${gl_hong}下载失败: $url${gl_bai}" >&2
             rm -f "$filepath" 2>/dev/null
             return 1
         }
-    elif command -v curl >/dev/null 2>&1; then
+    elif command -v curl &>/dev/null; then
         curl -# -L -o "$filepath" "$url" 2>&1 || {
             echo -e "${gl_hong}下载失败: $url${gl_bai}" >&2
             rm -f "$filepath" 2>/dev/null
@@ -56089,20 +56109,23 @@ gateway_menu() {
 
 # 检查 Linux 版本
 check_linux_distro() {
-    if [ -f "/etc/os-release" ]; then
-        . /etc/os-release
-        if [ -n "$PRETTY_NAME" ]; then
-            distro_info="$PRETTY_NAME"
-        elif [ -n "$NAME" ] && [ -n "$VERSION_ID" ]; then
-            distro_info="$NAME $VERSION_ID"
-        elif [ -n "$NAME" ]; then
-            distro_info="$NAME"
+    local distro_info
+    distro_info="$(mf_os_field PRETTY_NAME)"
+    if [[ -z "$distro_info" ]]; then
+        local d_name d_ver
+        d_name="$(mf_os_field NAME)"
+        d_ver="$(mf_os_field VERSION_ID)"
+        if [[ -n "$d_name" && -n "$d_ver" ]]; then
+            distro_info="$d_name $d_ver"
+        elif [[ -n "$d_name" ]]; then
+            distro_info="$d_name"
         else
-            distro_info="未知Linux发行版"
+            distro_info=""
         fi
-    elif [ -f "/etc/redhat-release" ]; then
+    fi
+    if [[ -z "$distro_info" ]] && [ -f "/etc/redhat-release" ]; then
         distro_info=$(cat /etc/redhat-release)
-    elif [ -f "/etc/lsb-release" ]; then
+    elif [[ -z "$distro_info" ]] && [ -f "/etc/lsb-release" ]; then
         . /etc/lsb-release
         if [ -n "$DISTRIB_DESCRIPTION" ]; then
             distro_info="$DISTRIB_DESCRIPTION"
@@ -56111,7 +56134,7 @@ check_linux_distro() {
         else
             distro_info="Ubuntu/Debian"
         fi
-    else
+    elif [[ -z "$distro_info" ]]; then
         distro_info=$(uname -o 2>/dev/null || echo "Linux")
     fi
 
@@ -56135,7 +56158,7 @@ NGINX_OPS_LAST_BACKUP=""
 nginx_ops_backup() {
     local tag="${1:-manual}"
     local stamp
-    stamp=$(date +%Y%m%d-%H%M%S)
+    stamp=$(date +%Y%m%d_%H%M%S)
     mkdir -p "$NGINX_OPS_BACKUP_DIR" || { log_error "无法创建备份目录 $NGINX_OPS_BACKUP_DIR"; return 1; }
     local dest="$NGINX_OPS_BACKUP_DIR/${stamp}-${tag}.tar.gz"
     if tar -czf "$dest" -C /etc nginx 2>/dev/null; then
@@ -58190,7 +58213,7 @@ func_git_proxy() {
     [[ "$sub_choice" == "00" || "$sub_choice" == "000" || "$sub_choice" == "0000" ]] && exit_script
     case $sub_choice in
         1)
-            read -r -p "输入代理地址(例 socks5://127.0.0.1:7890): " proxy_addr
+            read -r -e -p "输入代理地址(例 socks5://127.0.0.1:7890): " proxy_addr
             if [[ -n "$proxy_addr" ]];then
                 git config --global http.proxy "$proxy_addr"
                 git config --global https.proxy "$proxy_addr"
@@ -60414,9 +60437,10 @@ compress_tool() {
     fi
 
     _detect_system() {
-        if [[ -f /etc/os-release ]]; then
-            source /etc/os-release
-            echo "$ID"
+        local os_id
+        os_id=$(mf_os_field ID)
+        if [[ -n "$os_id" ]]; then
+            printf '%s\n' "$os_id"
         elif command -v lsb_release &>/dev/null; then
             lsb_release -si | tr '[:upper:]' '[:lower:]'
         else
@@ -61056,10 +61080,10 @@ OpenClash_init_env() {
 
 # 检测包管理器
 OpenClash_detect_pkg_manager() {
-    if command -v opkg >/dev/null 2>&1; then
+    if command -v opkg &>/dev/null; then
         OPENCLASH_PKG_MANAGER="opkg"
         OPENCLASH_PKG_EXT="ipk"
-    elif command -v apk >/dev/null 2>&1; then
+    elif command -v apk &>/dev/null; then
         OPENCLASH_PKG_MANAGER="apk"
         OPENCLASH_PKG_EXT="apk"
     else
@@ -61070,7 +61094,7 @@ OpenClash_detect_pkg_manager() {
 
 # 检测防火墙类型
 OpenClash_detect_firewall() {
-    if command -v nft >/dev/null 2>&1; then
+    if command -v nft &>/dev/null; then
         OPENCLASH_FIREWALL_TYPE="nftables"
     else
         OPENCLASH_FIREWALL_TYPE="iptables"
@@ -61160,9 +61184,9 @@ OpenClash_download() {
 
     if [ $? -eq 0 ] && [ -f "$OPENCLASH_OUTPUT_FILE" ]; then
         if [ -f "$OPENCLASH_OUTPUT_FILE" ]; then
-            if command -v wc >/dev/null 2>&1; then
+            if command -v wc &>/dev/null; then
                 file_size=$(wc -c < "$OPENCLASH_OUTPUT_FILE")
-            elif command -v ls >/dev/null 2>&1; then
+            elif command -v ls &>/dev/null; then
                 file_size=$(ls -l "$OPENCLASH_OUTPUT_FILE" 2>/dev/null | awk '{print $5}' 2>/dev/null)
             else
                 file_size=0
@@ -62019,7 +62043,7 @@ wukongdaily_restore_system() {
     echo -e "${gl_bai}文件路径: ${gl_huang}${file_path}${gl_bai}"
     echo -e "${gl_bai}修改时间: ${gl_huang}$(stat -c "%y" "$file_path" 2>/dev/null | cut -d'.' -f1)${gl_bai}"
 
-    if command -v md5sum >/dev/null 2>&1; then
+    if command -v md5sum &>/dev/null; then
         echo -n -e "${gl_bai}MD5校验: ${gl_huang}"
         md5sum "$file_path" | awk '{print $1}' | head -c 16
         echo " ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
@@ -62287,9 +62311,9 @@ wukongdaily_restore_from_url() {
         log_info "正在从网络下载备份文件 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
         log_info "URL: ${gl_huang}${backup_url}${gl_bai}"
 
-        if command -v wget >/dev/null 2>&1; then
+        if command -v wget &>/dev/null; then
             wget --show-progress -O "$download_path" "$backup_url"
-        elif command -v curl >/dev/null 2>&1; then
+        elif command -v curl &>/dev/null; then
             curl -L -o "$download_path" "$backup_url"
         else
             log_error "未找到wget或curl，请先安装其中任意一个下载工具"
@@ -62526,7 +62550,7 @@ istoreos_backup_system() {
         return 1
     }
 
-    if ! command -v sysupgrade >/dev/null 2>&1; then
+    if ! command -v sysupgrade &>/dev/null; then
         log_error "sysupgrade 命令不可用，请检查系统 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
         exit_animation
         return 1
@@ -62787,7 +62811,7 @@ istoreos_restore_system() {
     echo -e "${gl_bai}文件路径: ${gl_huang}${file_path}${gl_bai}"
     echo -e "${gl_bai}修改时间: ${gl_huang}$(stat -c "%y" "$file_path" 2>/dev/null | cut -d'.' -f1)${gl_bai}"
 
-    if command -v md5sum >/dev/null 2>&1; then
+    if command -v md5sum &>/dev/null; then
         echo -n -e "${gl_bai}MD5校验: ${gl_huang}"
         md5sum "$file_path" | awk '{print $1}' | head -c 16
         echo " ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
@@ -63132,9 +63156,9 @@ istoreos_restore_from_url() {
         log_info "正在从网络下载备份文件 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
         log_info "URL: ${gl_huang}${backup_url}${gl_bai}"
 
-        if command -v wget >/dev/null 2>&1; then
+        if command -v wget &>/dev/null; then
             wget --show-progress -O "$download_path" "$backup_url"
-        elif command -v curl >/dev/null 2>&1; then
+        elif command -v curl &>/dev/null; then
             curl -L -o "$download_path" "$backup_url"
         else
             log_error "未找到wget或curl，请先安装其中任意一个下载工具"
