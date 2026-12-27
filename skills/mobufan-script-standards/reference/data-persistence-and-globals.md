@@ -29,7 +29,7 @@
 | 路径 | `${MF_STATE_DIR:-$HOME/.mobufan}` |
 | 权限 | `700`（`mf_state_init()` 内 `chmod 700`） |
 | 创建者 | `mf_state_init()`，首次使用自动创建 |
-| 管理入口 | `m state`（菜单）/ `m state list\|path\|backup\|restore\|menu`（CLI） |
+| 管理入口 | `m state`（菜单）/ `m state list\|path\|backup\|restore\|menu\|files`（CLI）/ 系统工具 75. 数据持久化文件管理 |
 | 备份 | `m state backup` → `$HOME/.mobufan_state_backup_<YYYYmmdd_HHMMSS>.tar.gz` |
 | 恢复 | `m state restore <包> [令牌]`，**高危**，需 `mf_confirm_danger` 输入主机名 |
 
@@ -50,6 +50,20 @@
 | 11 | `known_hosts` | 600 | OpenSSH known_hosts 格式 | 独立主机密钥库 | `mf_ssh_known_hosts_init`、`mf_ssh_hostkey_policy` |
 | 12 | `smbcredentials/` | 700 | 目录 | SMB 持久凭据目录 | SMB 挂载流程 |
 | 13 | `smb_cred_<IP>` | 600 | `username=` / `password=` | 单台 SMB 临时凭据（IP 中的点替换为下划线） | `smb_cifs_cred_file` |
+
+### 2.2.1 脱敏规则元数据（`MF_STATE_FILES_META`）
+
+系统工具 75「数据持久化文件管理」以 `MF_STATE_FILES_META` 为单一来源，每项五段：`名称|期望权限|字段格式|用途|脱敏规则`。查看文件内容时由第 5 段驱动 `mf_state_files_masked_one`，不在函数内按文件名硬编码。
+
+| 规则 | 含义 | 适用文件 |
+|---|---|---|
+| `none` | 明文显示 | `paths.conf`、`gh_proxy.conf`、`gh_proxy_candidates.conf`、`smb_targets`、`license`、`trash.conf` |
+| `field:N` | 按 `\|` 分段，掩码第 N 段为 `******` | `ssh_connections`（`field:5`）、`remote_rsync_tasks` / `local_rsync_tasks`（`field:8`） |
+| `password=` | 掩码以 `password=` 开头的行 | `smb_cred_<IP>` |
+| `dir:deny` | 仅列目录项，禁止明文查看 | `ssh_keys/`、`smbcredentials/` |
+| `head:N` | 仅显示前 N 行并提示总行数 | `known_hosts`（`head:30`） |
+
+新增状态文件时须同步登记五段元数据，并优先复用上述规则。
 
 ### 2.3 状态层临时文件（运行时，不持久）
 

@@ -1,5 +1,5 @@
 #!/bin/bash
-sh_v="2.1.3"
+sh_v="2.2.0"
 
 # ===== 统一退出码常量（E01）=====
 readonly MF_EXIT_OK=0
@@ -76,25 +76,41 @@ mf_state_menu() {
         [[ "$choice" == "00" || "$choice" == "000" || "$choice" == "0000" ]] && exit_script
         case "$choice" in
         1)
+            echo -e ""
+            echo -e "${gl_huang}>>> 状态目录与文件列表${gl_bai}"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             mf_state_list
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
             ;;
         2)
+            echo -e ""
+            echo -e "${gl_huang}>>> 打包备份状态目录${gl_bai}"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             read -r -e -p "$(echo -e "${gl_bai}备份包路径 (回车使用默认): ")" out || return 130
             [[ "$out" == "0" ]] && { cancel_return; continue; }
             mf_state_backup "${out:-}"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
             ;;
         3)
+            echo -e ""
+            echo -e "${gl_huang}>>> 从备份包恢复${gl_bai}"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             read -r -e -p "$(echo -e "${gl_bai}请输入备份包路径 (0 取消): ")" archive || return 130
             [[ -z "$archive" || "$archive" == "0" ]] && { log_warn "已取消"; continue; }
             mf_state_restore "$archive"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
             ;;
         4)
+            echo -e ""
+            echo -e "${gl_huang}>>> 状态目录说明${gl_bai}"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             echo -e "${gl_bai}默认状态目录: ${gl_huang}${MF_STATE_DIR}${gl_bai}"
             echo -e "${gl_bai}可用环境变量: ${gl_hui}MF_STATE_DIR 覆盖默认目录${gl_bai}"
             echo -e "${gl_bai}命令行: ${gl_lv}m state list|path|backup|restore <包>|menu${gl_bai}"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
             ;;
         0) cancel_return; return 0 ;;
@@ -127,6 +143,10 @@ mf_state_cli() {
         mf_state_menu
         return $?
         ;;
+    files | 文件 | 数据文件)
+        mf_state_files_menu
+        return $?
+        ;;
     help | -h | --help)
         cat <<EOF
 用法:
@@ -137,6 +157,7 @@ mf_state_cli() {
   m state restore <备份包> [确认令牌]
                             恢复状态目录（需 mf_confirm_danger 确认）
   m state menu              强制打开交互菜单
+  m state files | 文件      数据持久化文件管理（终端）/ 状态文件清单（非 TTY）
   m state help              显示本帮助
 EOF
         return 0
@@ -3107,10 +3128,12 @@ select_and_display_file_info() {
                                 vim "$full_path"
                             else
                                 echo -e "${gl_hong}未找到可用的编辑器${gl_bai}"
+                                echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                                 read -n1 -r -e -p "$(echo -e ${gl_huang}"按任意键继续{gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"${gl_bai})"
                             fi
                         else
                             echo -e "${gl_hong}不能编辑目录${gl_bai}"
+                            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                             read -n1 -r -e -p "$(echo -e ${gl_huang}"按任意键继续{gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"${gl_bai})"
                         fi
                         clear
@@ -3124,6 +3147,7 @@ select_and_display_file_info() {
                 esac
             else
                 echo -e "${gl_hong}无效的选择序号${gl_bai}"
+                echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                 read -n1 -r -e -p "$(echo -e ${gl_huang}"按任意键继续{gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"${gl_bai})"
                 clear
                 select_and_display_file_info "$target_dir" "$show_hidden" "$custom_cols"
@@ -3137,6 +3161,7 @@ select_and_display_file_info() {
         00 | 000 | 0000) exit_script ;;
         *)
             echo -e "${gl_hong}无效的选择${gl_bai}"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             read -n1 -r -e -p "$(echo -e ${gl_huang}"按任意键继续{gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"${gl_bai})"
             clear
             select_and_display_file_info "$target_dir" "$show_hidden" "$custom_cols"
@@ -4072,6 +4097,7 @@ check_disk_space() {
         echo "当前可用空间: $((available_space_mb / 1024))G"
         echo "最小需求空间: ${required_gb}G"
         echo "无法继续安装，请清理磁盘空间后重试。"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         break_end
         mobufan
     fi
@@ -4448,6 +4474,7 @@ clone_custom_repo() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_lv}仓库 ${gl_huang}'$repoName'${gl_lv} 克隆成功！${gl_bai}"
     fi
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     read -r -e -p "$(echo -e "${gl_bai}按任意键继续 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}")"
     return $clone_status
 }
@@ -4778,6 +4805,7 @@ rz_download_files_to_local() {
         if sz "${selected_files[@]}"; then
             echo -e "${gl_bai}${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             log_ok "✅ 文件下载成功!"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             echo -e "${gl_bai}按任意键继续 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai} \c"
             read -r -n 1 -s -r -p ""
         else
@@ -4955,6 +4983,7 @@ manual_file_search_and_process() {
                 [Yy])
                     mkdir -p "$target_dir" && log_ok "目录已创建: ${gl_bufan}$target_dir${gl_bai}" || {
                         log_error "创建目录失败！"
+                        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                         break_end
                         return 1
                     }
@@ -4962,6 +4991,7 @@ manual_file_search_and_process() {
                 [Nn])
                     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                     echo -e "${gl_huang}已取消安装${gl_bufan}mobufan${gl_huang}脚本${gl_bai}"
+                    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                     echo -e "${gl_bai}按任意键继续 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai} \c"
                     read -r -n 1 -s -r -p ""
                     continue
@@ -4981,12 +5011,14 @@ manual_file_search_and_process() {
                         ((copy_count++))
                         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                         echo -e "${gl_lv}复制完成${gl_bai}"
+                        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                         echo -e "${gl_bai}按任意键继续 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai} \c"
                         read -r -n 1 -s -r -p ""
                         continue # 完成后返回菜单
                     else
                         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                         echo -e "${gl_hong}复制复制失败: ${gl_bufan}${files[$file_idx]}${gl_bai}"
+                        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                         echo -e "${gl_bai}按任意键继续 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai} \c"
                         read -r -n 1 -s -r -p ""
                         continue # 完成后返回菜单
@@ -5011,6 +5043,7 @@ manual_file_search_and_process() {
                 [Yy])
                     mkdir -p "$target_dir" && log_ok "目录已创建: ${gl_bufan}$target_dir${gl_bai}" || {
                         log_error "创建目录失败！"
+                        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                         break_end
                         return 1
                     }
@@ -5018,6 +5051,7 @@ manual_file_search_and_process() {
                 [Nn])
                     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                     echo -e "${gl_huang}已取消安装${gl_bufan}mobufan${gl_huang}脚本${gl_bai}"
+                    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                     echo -e "${gl_bai}按任意键继续 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai} \c"
                     read -r -n 1 -s -r -p ""
                     continue
@@ -5044,6 +5078,7 @@ manual_file_search_and_process() {
             fi
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             echo -e "${gl_lv}复制完成${gl_bai}"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             echo -e "${gl_bai}按任意键继续 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai} \c"
             read -r -n 1 -s -r -p ""
             continue # 完成后返回菜单
@@ -5069,6 +5104,7 @@ manual_file_search_and_process() {
                 [Yy])
                     mkdir -p "$target_dir" && log_ok "目录已创建: ${gl_bufan}$target_dir${gl_bai}" || {
                         log_error "创建目录失败！"
+                        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                         break_end
                         return 1
                     }
@@ -5076,6 +5112,7 @@ manual_file_search_and_process() {
                 [Nn])
                     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                     echo -e "${gl_huang}已取消安装${gl_bufan}mobufan${gl_huang}脚本${gl_bai}"
+                    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                     echo -e "${gl_bai}按任意键继续 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai} \c"
                     read -r -n 1 -s -r -p ""
                     continue
@@ -5119,6 +5156,7 @@ manual_file_search_and_process() {
 
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             echo -e "${gl_lv}移动完成${gl_bai}"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             echo -e "${gl_bai}按任意键继续 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai} \c"
             read -r -n 1 -s -r -p ""
             continue # 完成后返回菜单（已刷新）
@@ -5140,6 +5178,7 @@ manual_file_search_and_process() {
                 [Yy])
                     mkdir -p "$target_dir" && log_ok "目录已创建: ${gl_bufan}$target_dir${gl_bai}" || {
                         log_error "创建目录失败！"
+                        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                         break_end
                         return 1
                     }
@@ -5147,6 +5186,7 @@ manual_file_search_and_process() {
                 [Nn])
                     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                     echo -e "${gl_huang}已取消安装${gl_bufan}mobufan${gl_huang}脚本${gl_bai}"
+                    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                     echo -e "${gl_bai}按任意键继续 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai} \c"
                     read -r -n 1 -s -r -p ""
                     continue
@@ -5173,6 +5213,7 @@ manual_file_search_and_process() {
             fi
 
             files=()
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
             break # 退出菜单（无文件剩余）
             ;;
@@ -5224,6 +5265,7 @@ manual_file_search_and_process() {
                     log_ok "成功删除 ${delete_count} 个文件"
                     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                     echo -e "${gl_lv}删除完成${gl_bai}"
+                    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                     echo -e "${gl_bai}按任意键继续 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai} \c"
                     read -r -n 1 -s -r -p ""
                     continue # 完成后返回菜单（已刷新）
@@ -5232,6 +5274,7 @@ manual_file_search_and_process() {
                 if [[ ${#files[@]} -eq 0 ]]; then
                     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                     echo -e "${gl_lv}删除完成${gl_bai}"
+                    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                     echo -e "${gl_bai}按任意键继续 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai} \c"
                     read -r -n 1 -s -r -p ""
                     continue # 完成后返回菜单（已刷新）
@@ -5240,6 +5283,7 @@ manual_file_search_and_process() {
             [Nn])
                 echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                 echo -e "${gl_huang}已取消安装${gl_bufan}mobufan${gl_huang}脚本${gl_bai}"
+                echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                 echo -e "${gl_bai}按任意键继续 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai} \c"
                 read -r -n 1 -s -r -p ""
                 continue
@@ -5276,6 +5320,7 @@ manual_file_search_and_process() {
                 fi
                 echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                 echo -e "${gl_lv}删除完成${gl_bai}"
+                echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                 echo -e "${gl_bai}按任意键继续 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai} \c"
                 read -r -n 1 -s -r -p ""
 
@@ -5332,6 +5377,7 @@ manual_file_search_and_process() {
                 read -r -n 1 -s -r -p ""
             else
                 log_error "无效的文件编号！"
+                echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                 echo -e "${gl_bai}按任意键继续 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai} \c"
                 read -r -n 1 -s -r -p ""
             fi
@@ -5492,6 +5538,7 @@ manual_file_search_and_process() {
                 mapfile -t sorted_files < <(printf '%s\n' "${files[@]}" | sort)
                 files=("${sorted_files[@]}")
             fi
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             echo -e "${gl_bai}按任意键继续 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai} \c"
             read -r -n 1 -s -r -p ""
             continue
@@ -5540,6 +5587,7 @@ manual_file_search_and_process() {
                     log_ok "成功修改 ${chmod_count}/${#files[@]} 个文件的权限"
                 fi
             fi
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             echo -e "${gl_bai}按任意键继续 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai} \c"
             read -r -n 1 -s -r -p ""
             continue
@@ -5809,6 +5857,7 @@ interactive_remove_duplicates() {
                     else
                         log_warn "没有文件被删除"
                     fi
+                    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                     echo -e "${gl_bai}按任意键继续 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai} \c"
                     read -r -n 1 -s -r -p ""
                     break
@@ -5861,6 +5910,7 @@ interactive_remove_duplicates() {
                     else
                         log_error "无效的选择"
                     fi
+                    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                     echo -e "${gl_bai}按任意键继续 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai} \c"
                     read -r -n 1 -s -r -p ""
                     break
@@ -5868,6 +5918,7 @@ interactive_remove_duplicates() {
                 3) # 跳过此组
                     skipped_count=$((skipped_count + 1))
                     log_warn "已跳过第 ${current_group} 组重复文件"
+                    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                     echo -e "${gl_bai}按任意键继续 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai} \c"
                     read -r -n 1 -s -r -p ""
                     break
@@ -6032,6 +6083,7 @@ auto_remove_duplicates() {
         fi
     fi
 
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     echo -e "${gl_bai}按任意键继续 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai} \c"
     read -r -n 1 -s -r -p ""
 }
@@ -6566,6 +6618,7 @@ preview_file_content() {
 
             echo -e "${gl_bai}${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             log_ok "预览结束"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             echo -e "${gl_bai}按任意键继续 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai} \c"
             read -r -n 1 -s -r -p ""
         else
@@ -6841,12 +6894,14 @@ linux_script_manager() {
                                 log_ok "已添加执行权限: $selected_script"
                             else
                                 log_error "添加执行权限失败"
+                                echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                                 break_end
                                 continue
                             fi
                             ;;
                         *)
                             log_info "已取消"
+                            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                             break_end
                             continue
                             ;;
@@ -6865,10 +6920,12 @@ linux_script_manager() {
 
                         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                         echo -e "${gl_lv}脚本执行完成${gl_bai}"
+                        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                         break_end
                         ;;
                     *)
                         log_info "已取消执行"
+                        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                         break_end
                         ;;
                     esac
@@ -6889,12 +6946,14 @@ linux_script_manager() {
                                 log_ok "已添加执行权限: $script_input"
                             else
                                 log_error "添加执行权限失败"
+                                echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                                 break_end
                                 continue
                             fi
                             ;;
                         *)
                             log_info "已取消"
+                            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                             break_end
                             continue
                             ;;
@@ -6913,15 +6972,18 @@ linux_script_manager() {
 
                         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                         echo -e "${gl_lv}脚本执行完成${gl_bai}"
+                        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                         break_end
                         ;;
                     *)
                         log_info "已取消执行"
+                        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                         break_end
                         ;;
                     esac
                 else
                     log_error "脚本不存在: $script_input"
+                    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                     break_end
                 fi
                 ;;
@@ -6940,12 +7002,14 @@ linux_script_manager() {
                                     log_ok "已添加执行权限: $script_input"
                                 else
                                     log_error "添加执行权限失败"
+                                    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                                     break_end
                                     continue
                                 fi
                                 ;;
                             *)
                                 log_info "已取消"
+                                echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                                 break_end
                                 continue
                                 ;;
@@ -6964,10 +7028,12 @@ linux_script_manager() {
 
                             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                             echo -e "${gl_lv}脚本执行完成${gl_bai}"
+                            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                             break_end
                             ;;
                         *)
                             log_info "已取消执行"
+                            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                             break_end
                             ;;
                         esac
@@ -6996,12 +7062,14 @@ linux_script_manager() {
                                         log_ok "已添加执行权限: $selected_script"
                                     else
                                         log_error "添加执行权限失败"
+                                        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                                         break_end
                                         continue
                                     fi
                                     ;;
                                 *)
                                     log_info "已取消"
+                                    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                                     break_end
                                     continue
                                     ;;
@@ -7020,10 +7088,12 @@ linux_script_manager() {
 
                                 echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                                 echo -e "${gl_lv}脚本执行完成${gl_bai}"
+                                echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                                 break_end
                                 ;;
                             *)
                                 log_info "已取消执行"
+                                echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                                 break_end
                                 ;;
                             esac
@@ -9795,6 +9865,7 @@ file_chmod() {
             log_error "修改失败，请检查文件系统权限或输入格式"
         fi
 
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         break_end
     done
 }
@@ -10012,6 +10083,7 @@ search_here() {
 
         [[ "$non_interactive" == true ]] && break
 
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         break_end
     done
 }
@@ -11120,6 +11192,7 @@ docker_image() {
             echo -e "${gl_bai}验证：剩余镜像"
             [[ -n "$img_list" ]] &&
                 docker images | grep -Fw -f <(echo "$img_list" | tr ' ' '\n') || echo -e "${gl_lv}✓ 已无任何匹配镜像${gl_bai}"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
             ;;
         4)
@@ -11328,6 +11401,7 @@ docker_image() {
                 fi
 
                 echo ""
+                echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                 break_end
             done
             ;;
@@ -12396,6 +12470,7 @@ certs_status() {
         echo -e "4. 防火墙限制 ➠ 检查80/443端口是否开放，确保验证可访问"
         echo -e "5. 申请次数超限 ➠ Let's Encrypt有每周限额(5次/域名/周)"
         echo -e "6. 国内备案限制 ➠ 中国大陆环境请确认域名是否备案"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         break_end
         clear
         echo "请再次尝试部署 $webname"
@@ -16049,6 +16124,7 @@ yt_menu_pro() {
             chmod a+rx /usr/local/bin/yt-dlp
 
             add_app_id
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             echo -e "安装完成。按任意键继续 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai} \c"
             read -r
             ;;
@@ -16057,6 +16133,7 @@ yt_menu_pro() {
             yt-dlp -U
 
             add_app_id
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             echo -e "更新完成。按任意键继续 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai} \c"
             read -r
             ;;
@@ -16065,6 +16142,7 @@ yt_menu_pro() {
             rm -f /usr/local/bin/yt-dlp
 
             sed -i "/\b${app_id}\b/d" /home/docker/appno.txt
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             echo -e "卸载完成。按任意键继续 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai} \c"
             read -r
             ;;
@@ -16094,6 +16172,7 @@ yt_menu_pro() {
                 -a "$URL_FILE" \
                 -o "$VIDEO_DIR/%(title)s/%(title)s.%(ext)s" \
                 --no-overwrites --no-post-overwrites
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             read -r -e -p "$(echo -e "批量下载完成，按任意键继续 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}")"
             ;;
         7)
@@ -16631,6 +16710,7 @@ import_sshkey() {
     chmod 600 ~/.ssh/authorized_keys
 
     echo -e "${gl_lv}公钥已成功导入（未改动 sshd 配置）${gl_bai}"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     break_end
 }
 
@@ -16743,6 +16823,7 @@ linux_dd_xitong_legacy() {
 
     dd_xitong_1() {
         echo -e "重装后初始用户名: ${gl_huang}root${gl_bai}  初始密码: ${gl_huang}LeitboGi0ro${gl_bai}  初始端口: ${gl_huang}22${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "按任意键继续 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai} \c"
         read -r -n 1 -s -r -p ""
         mf_pkg_install wget
@@ -16751,6 +16832,7 @@ linux_dd_xitong_legacy() {
 
     dd_xitong_2() {
         echo -e "重装后初始用户名: ${gl_huang}Administrator${gl_bai}  初始密码: ${gl_huang}Teddysun.com${gl_bai}  初始端口: ${gl_huang}3389${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "按任意键继续 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai} \c"
         read -r -n 1 -s -r -p ""
         mf_pkg_install wget
@@ -16759,6 +16841,7 @@ linux_dd_xitong_legacy() {
 
     dd_xitong_3() {
         echo -e "重装后初始用户名: ${gl_huang}root${gl_bai}  初始密码: ${gl_huang}123@@@${gl_bai}  初始端口: ${gl_huang}22${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "按任意键继续 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai} \c"
         read -r -n 1 -s -r -p ""
         dd_xitong_bin456789
@@ -16766,6 +16849,7 @@ linux_dd_xitong_legacy() {
 
     dd_xitong_4() {
         echo -e "重装后初始用户名: ${gl_huang}Administrator${gl_bai}  初始密码: ${gl_huang}123@@@${gl_bai}  初始端口: ${gl_huang}3389${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "按任意键继续 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai} \c"
         read -r -n 1 -s -r -p ""
         dd_xitong_bin456789
@@ -17021,6 +17105,7 @@ elrepo_install() {
     [[ -n "$os_name" ]] || os_name=$(mf_os_field PRETTY_NAME)
     if [[ "$os_name" != *"Red Hat"* && "$os_name" != *"AlmaLinux"* && "$os_name" != *"Rocky"* && "$os_name" != *"Oracle"* && "$os_name" != *"CentOS"* ]]; then
         echo "不支持的操作系统：$os_name"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         break_end
         linux_Settings "$@"
     fi
@@ -17036,6 +17121,7 @@ elrepo_install() {
         yum -y install https://www.elrepo.org/elrepo-release-10.el10.elrepo.noarch.rpm
     else
         echo "不支持的系统版本：$os_version"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         break_end
         linux_Settings "$@"
     fi
@@ -17441,6 +17527,7 @@ update_locale() {
             export LANG=${lang}
             echo -e "${gl_lv}系统语言已经修改为: $lang 重新连接SSH生效。${gl_bai}"
             hash -r
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
 
             ;;
@@ -17450,15 +17537,18 @@ update_locale() {
             echo "LANG=${lang}" | tee /etc/locale.conf
             echo -e "${gl_lv}系统语言已经修改为: $lang 重新连接SSH生效。${gl_bai}"
             hash -r
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
             ;;
         *)
             echo "不支持的系统: $ID"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
             ;;
         esac
     else
         echo "不支持的系统，无法识别系统类型。"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         break_end
     fi
 }
@@ -17507,6 +17597,7 @@ shell_bianse_profile() {
     echo -e "${gl_lv}变更完成。重新连接SSH后可查看变化！${gl_bai}"
 
     hash -r
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     break_end
 
 }
@@ -17693,6 +17784,7 @@ create_backup() {
         exit 1
     fi
 
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     break_end
 }
 
@@ -18013,6 +18105,7 @@ mf_schedule_overview() {
 
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     echo -e "${gl_hui}提示: 远程/本地任务的管理请在对应 Rsync 工具中进行，本页只读${gl_bai}"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     break_end
 }
 
@@ -18162,6 +18255,7 @@ mf_backup_root_set() {
     root="${root:-$current}"
     mf_paths_set BACKUP_ROOT "$root" || return 1
     echo -e "${gl_lv}默认备份根目录已设为: $root${gl_bai}"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     break_end
 }
 
@@ -18311,6 +18405,7 @@ mf_task_file_view() {
     fi
     path=$(mf_task_access_path "$src") || {
         echo -e "${gl_hong}提示：读取任务文件失败！${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         break_end
         return 1
     }
@@ -18336,6 +18431,7 @@ mf_task_file_edit() {
     fi
     path=$(mf_task_access_path "$src") || {
         echo -e "${gl_hong}提示：复制任务文件到本地失败！${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         break_end
         return 1
     }
@@ -18343,6 +18439,7 @@ mf_task_file_edit() {
     if ! mf_is_root; then
         if ! sudo cp "$path" "$src" >/dev/null 2>&1; then
             echo -e "${gl_hong}提示：写回任务文件失败！${gl_bai}"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
             return 1
         fi
@@ -18408,11 +18505,13 @@ add_connection() {
     [ "$name" = "0" ] && { cancel_return "SSH 远程连接工具"; return; }
     if [[ -z "$name" || "$name" == *"|"* ]]; then
         echo -e "${gl_hong}错误：连接名称不能为空，也不能包含 | 字符。${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         break_end
         return 1
     fi
     if mf_ssh_conn_get_by_name "$name" >/dev/null 2>&1; then
         echo -e "${gl_hong}错误：连接名称 ${gl_huang}$name${gl_hong} 已存在，Rsync 任务按名称引用连接，请使用唯一名称。${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         break_end
         return 1
     fi
@@ -19297,6 +19396,7 @@ format_partition() {
     else
         log_error "分区格式化失败！"
     fi
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     break_end
 }
 
@@ -19733,6 +19833,7 @@ format_disk() {
         echo -e "${gl_bai}尝试检查硬盘状态 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
         smartctl -H "/dev/$DISK" 2>/dev/null | grep -i "test" || echo "无法检查硬盘健康状况"
     fi
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     break_end
 }
 
@@ -21604,6 +21705,7 @@ tools_install_ninvaders() {
 tools_install_all() {
     clear
     mf_pkg_install curl wget sudo socat htop iftop unzip tar tmux ffmpeg btop ranger ncdu fzf cmatrix sl bastet nsnake ninvaders vim nano git rsync
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     break_end
 }
 
@@ -21631,6 +21733,7 @@ tools_remove_all() {
     fi
     clear
     remove htop iftop tmux ffmpeg btop ranger ncdu fzf cmatrix sl bastet nsnake ninvaders vim nano git
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     break_end
 }
 
@@ -21772,6 +21875,7 @@ tools_install_custom() {
         00 | 000 | 0000) exit_script ;;
         *)
             log_error "无效的序号！"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             echo -e "${gl_bai}按任意键继续 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai} \c"
             read -r -n 1 -s -r -p ""
             ;;
@@ -21888,6 +21992,7 @@ tools_remove_custom() {
         00 | 000 | 0000) exit_script ;;
         *)
             log_error "无效的序号！"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             echo -e "${gl_bai}按任意键继续 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai} \c"
             read -r -n 1 -s -r -p ""
             ;;
@@ -22743,6 +22848,7 @@ docker_commit_interactive() {
                 echo -e "${gl_bai}新镜像: ${gl_bufan}${new_image_name}${gl_bai}"
             else
                 log_error "容器提交失败${gl_hong}!${gl_huang}!${gl_lv}!${gl_bai}"
+                echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                 break_end
                 return 1
             fi
@@ -25859,6 +25965,7 @@ docker_install_wireguard_server() {
         echo -e "${gl_lv}2. Windows下载客户端，复制配置代码连接网络。${gl_bai}"
         echo -e "${gl_lv}3. Linux用脚本部署WG客户端，复制配置代码连接网络。${gl_bai}"
         echo -e "${gl_lv}官方客户端下载方式: ${gl_bai}https://www.wireguard.com/install/${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         break_end
     }
     local docker_describe="现代化、高性能的虚拟专用网络工具，使用先进的加密技术，配置简单，性能高效。"
@@ -25908,6 +26015,7 @@ docker_install_wireguard_client() {
             kjlion/wireguard:alpine
         sleep_fractional 3
         docker logs wireguardc
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         break_end
     }
     local docker_describe="WireGuard客户端，用于连接WireGuard VPN服务器，提供安全加密的网络连接。"
@@ -26710,6 +26818,7 @@ restore_app_data() {
     read -r -e -p "回车键还原最新的备份，输入备份文件名还原指定的备份，输入0退出：" filename
     [[ "$filename" == "00" || "$filename" == "000" || "$filename" == "0000" ]] && exit_script
     if [ "$filename" == "0" ]; then
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         break_end
         linux_panel
     fi
@@ -27687,6 +27796,7 @@ linux_ldnmp() {
             [[ "$filename" == "00" || "$filename" == "000" || "$filename" == "0000" ]] && exit_script
 
             if [ "$filename" == "0" ]; then
+                echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                 break_end
                 linux_ldnmp
             fi
@@ -28659,17 +28769,20 @@ add_cifs_mount() {
 
     if [[ -z "$SVC" ]]; then
         log_error "服务名不能为空！"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         break_end
         return
     fi
     if [[ ! "$SVC" =~ ^[a-zA-Z0-9_]+$ ]]; then
         log_error "服务名只能包含字母、数字和下划线！"
         echo -e "${gl_huang}建议使用英文服务名，如: aliyun, nas_mount, smb_share${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         break_end
         return
     fi
     if mountpoint -q "$MOUNT"; then
         log_warn "挂载点 $MOUNT 已被使用，请选择其他路径"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_bai}按任意键继续 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai} \c"
         read -r -n 1 -s
         echo ""
@@ -28855,6 +28968,7 @@ del_cifs_mount() {
 
     if [[ ! -f "$UNIT" ]]; then
         log_error "服务 ${SVC} 不存在！"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         break_end
         return
     fi
@@ -28863,6 +28977,7 @@ del_cifs_mount() {
     read -r confirm
     if [[ ! "$confirm" =~ ^[Yy]$ ]]; then
         log_info "操作已取消"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         break_end
         return
     fi
@@ -29048,6 +29163,7 @@ force_clean_all() {
     read -r confirm
     if [[ "$confirm" != "CONFIRM" ]]; then
         log_info "操作已取消"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         break_end
         return
     fi
@@ -30608,6 +30724,7 @@ samba_edit_and_restart() {
         break_end
     else
         echo -e "${gl_huang}已取消重启Samba服务${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_bai}按任意键继续 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai} \c"
         read -r -n 1 -s -r -p ""
         echo ""
@@ -32270,6 +32387,7 @@ fix_dns_config() {
                 00 | 000 | 0000) exit_script ;;
                 *)
                     log_error "无效的选择"
+                    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                     break_end
                     return
                     ;;
@@ -32355,6 +32473,7 @@ EOF
         rm -f /etc/systemd/resolved.conf.d/*.conf
         systemctl restart systemd-resolved
         log_ok "已恢复systemd-resolved默认配置 (127.0.0.53)"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         break_end
         return
         ;;
@@ -32362,6 +32481,7 @@ EOF
     00 | 000 | 0000) exit_script ;;
     *)
         log_error "无效的选择"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         break_end
         return
         ;;
@@ -33062,6 +33182,7 @@ linux_env_menu() {
 
         echo
         echo -e "${gl_bufan}===============================================${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         break_end
     }
 
@@ -33076,6 +33197,7 @@ linux_env_menu() {
         else
             echo -e "${gl_bai}文件不存在：${gl_huang}$file${gl_bai}"
         fi
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         break_end
     }
 
@@ -34658,6 +34780,7 @@ ${gl_zi}└────────────────── ${gl_zi}分钟
     fi
 
     rm -f "$temp_file"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     break_end
 }
 
@@ -34746,6 +34869,7 @@ delete_crontab() {
         log_error "行号超出范围 (1-${total_tasks})"
     fi
 
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     break_end
 }
 
@@ -35836,6 +35960,7 @@ restart_1panel() {
             else
                 log_error "切换监听 IP 失败"
             fi
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
             ;;
         2)
@@ -35845,6 +35970,7 @@ restart_1panel() {
             else
                 log_error "切换监听 IP 失败"
             fi
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
             ;;
         0) cancel_return; break ;;
@@ -35873,16 +35999,19 @@ restart_1panel() {
         1)
             log_info "准备修改面板用户 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
             1pctl update username
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
             ;;
         2)
             log_info "准备修改面板密码 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
             1pctl update password
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
             ;;
         3)
             log_info "准备修改面板端口 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
             1pctl update port
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
             ;;
         0) cancel_return; break ;;
@@ -36500,6 +36629,7 @@ dd_backup_restore_tool() {
 
                 if [[ ! -e "$device_path" ]]; then
                     log_error "设备不存在: $device_path"
+                    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                     break_end
                     continue
                 fi
@@ -36548,6 +36678,7 @@ dd_backup_restore_tool() {
                         ;;
                     *)
                         log_info "备份已取消"
+                        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                         break_end
                         continue
                         ;;
@@ -36739,6 +36870,7 @@ dd_backup_restore_tool() {
 
             if [[ ! -e "$target_disk" ]]; then
                 log_error "设备不存在: $target_disk"
+                echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                 break_end
                 continue
             fi
@@ -36763,6 +36895,7 @@ dd_backup_restore_tool() {
             [ "$confirm" == "0" ] && { cancel_return; return 1; }
             if [[ "$confirm" != "YES" ]]; then
                 log_info "恢复已取消"
+                echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                 break_end
                 continue
             fi
@@ -36778,6 +36911,7 @@ dd_backup_restore_tool() {
                 log_error "❌ 系统恢复失败!"
             fi
 
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
         done
     }
@@ -36827,6 +36961,7 @@ dd_backup_restore_tool() {
                     init_backup_dir
                     log_ok "备份目录已更改为: $BACKUP_DIR"
                 fi
+                echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                 break_end
                 ;;
             3)
@@ -36845,6 +36980,7 @@ dd_backup_restore_tool() {
                 echo -e ""
                 echo -e "${gl_bai}磁盘空间:${gl_bai}"
                 df -h "$BACKUP_DIR" 2>/dev/null || echo "无法获取磁盘信息"
+                echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                 break_end
                 ;;
             *) handle_invalid_input ;;
@@ -38396,6 +38532,7 @@ linux_change_ssh_port() {
                     echo -e "${gl_hong}错误：new_ssh_port函数未定义${gl_bai}"
                 fi
 
+                echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                 break_end
                 break
             elif [[ $new_port -eq 0 ]]; then
@@ -38403,10 +38540,12 @@ linux_change_ssh_port() {
                 break
             else
                 echo -e "${gl_hong}端口号无效，请输入1到65535之间的数字。${gl_bai}"
+                echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                 break_end
             fi
         else
             echo -e "${gl_hong}输入无效，请输入数字。${gl_bai}"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
         fi
     done
@@ -38924,6 +39063,7 @@ linux_install_kejilion() {
     [Nn])
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}已取消安装${gl_bufan}mobufan${gl_huang}脚本${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_bai}按任意键继续 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai} \c"
         read -r -n 1 -s -r -p ""
         ;;
@@ -38955,6 +39095,7 @@ linux_uninstall_kejilion() {
     [Nn])
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}已取消安装${gl_bufan}mobufan${gl_huang}脚本${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_bai}按任意键继续 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai} \c"
         read -r -n 1 -s -r -p ""
         ;;
@@ -38986,6 +39127,7 @@ linux_install_mobufan() {
     [Nn])
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}已取消安装${gl_bufan}mobufan${gl_huang}脚本${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_bai}按任意键继续 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai} \c"
         read -r -n 1 -s -r -p ""
         ;;
@@ -39019,6 +39161,7 @@ linux_uninstall_mobufan() {
     [Nn])
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}已取消安装${gl_bufan}mobufan${gl_huang}脚本${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_bai}按任意键继续 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai} \c"
         read -r -n 1 -s -r -p ""
         ;;
@@ -39079,6 +39222,7 @@ linux_set_shortcut() {
 linux_system_info_display() {
     clear
     mf_run_remote "https://gitee.com/meimolihan/script/raw/master/sh/install/check.sh"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     break_end
 }
 
@@ -39167,12 +39311,14 @@ linux_system_optimization() {
         echo -e ""
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_lv}一条龙系统调优已完成${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_bai}按任意键继续 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai} \c"
         read -r -n 1 -s -r -p ""
         ;;
     [Nn])
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}已取消安装${gl_bufan}mobufan${gl_huang}脚本${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_bai}按任意键继续 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai} \c"
         read -r -n 1 -s -r -p ""
         ;;
@@ -39409,6 +39555,7 @@ disk_dd_test() {
     fi
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     log_ok "磁盘测速完成"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     break_end
 }
 
@@ -39475,6 +39622,7 @@ mf_gh_proxy_menu() {
             url="${url//[[:space:]]/}"
             if [[ "$url" != https://* || "$url" == "https://" ]]; then
                 log_error "格式错误：必须以 https:// 开头且不能是裸 https://"
+                echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                 break_end
                 continue
             fi
@@ -39509,6 +39657,7 @@ mf_gh_proxy_menu() {
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             if (( ${#MF_GH_PROXY_CANDIDATES[@]} <= 1 )); then
                 log_warn "至少保留一个加速候选"
+                echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                 break_end
                 continue
             fi
@@ -39644,6 +39793,433 @@ mf_gh_proxy_menu() {
     done
 }
 
+# ===== 数据持久化文件管理（系统工具 75）=====
+# 管理 $MF_STATE_DIR 下的 13 项状态文件，遵循 N06–N09 / N30 / N72
+# MF_STATE_FILES_META 五段格式: 名称|期望权限|字段格式|用途|脱敏规则
+# 脱敏规则: none 明文 / field:N 按 | 分段掩码第 N 段 / password= 掩码该前缀行
+#           dir:deny 目录禁止明文查看 / head:N 仅显示前 N 行
+MF_STATE_FILES_META=(
+    "paths.conf|600|KEY=VALUE|全局路径配置（BACKUP_ROOT / COMPOSE_ROOT）|none"
+    "gh_proxy.conf|600|前缀,时间戳|GitHub 加速地址缓存（TTL 1800s）|none"
+    "gh_proxy_candidates.conf|600|每行一个前缀|GitHub 加速候选清单|none"
+    "ssh_connections|600|名称,IP,用户,端口,凭据|SSH 连接表|field:5"
+    "ssh_keys/|700|私钥文件|SSH 私钥目录|dir:deny"
+    "remote_rsync_tasks|600|名称,本地,远端,路径,端口,选项,认证,凭据|远程 rsync 同步任务|field:8"
+    "local_rsync_tasks|600|名称,本地,远端,路径,端口,选项,认证,凭据|本地 rsync 同步任务|field:8"
+    "smb_targets|600|标签,IP|SMB 挂载目标表|none"
+    "license|600|agreed|用户协议同意状态|none"
+    "trash.conf|600|TRASH_CMD=...|回收站命令配置|none"
+    "known_hosts|600|known_hosts 格式|独立主机密钥库|head:30"
+    "smbcredentials/|700|凭据目录|SMB 持久凭据目录|dir:deny"
+    "smb_cred_<IP>|600|username=/password=|单台 SMB 临时凭据|password="
+)
+
+mf_state_files_stat() {
+    local path="$1" field="$2"
+    command -v stat &>/dev/null || { printf '%s' "-"; return 127; }
+    stat -c "$field" "$path" 2>/dev/null || printf '%s' "-"
+}
+
+mf_state_files_list() {
+    mf_state_init || return 1
+    local entry name want fmt desc mask path perm size mtime row_color f
+    {
+        printf "%s%-30s\t%-6s\t%-12s\t%-20s\t%-40s%s\n" \
+            "$gl_hui" "文件/目录" "权限" "大小" "修改时间" "用途" "$reset"
+        printf "%s%-30s\t%-6s\t%-12s\t%-20s\t%-40s%s\n" \
+            "$gl_hui" "------------------------------" "------" "------------" "--------------------" "----------------------------------------" "$reset"
+        for entry in "${MF_STATE_FILES_META[@]}"; do
+            IFS='|' read -r name want fmt desc mask <<< "$entry"
+            if [[ "$name" == "smb_cred_<IP>" ]]; then
+                for f in "$MF_STATE_DIR"/smb_cred_*; do
+                    [[ -f "$f" ]] || continue
+                    path="$f"; name="${f##*/}"
+                    perm=$(mf_state_files_stat "$path" %a)
+                    size=$(mf_state_files_stat "$path" %s)
+                    mtime=$(mf_state_files_stat "$path" %y); mtime="${mtime:0:19}"
+                    [[ "$perm" == "600" ]] && row_color="$gl_lv" || row_color="$gl_hong"
+                    printf "%s%-30s\t%-6s\t%-12s\t%-20s\t%-40s%s\n" \
+                        "$row_color" "$name" "$perm" "$size" "$mtime" "$desc" "$reset"
+                done
+                continue
+            fi
+            path="$MF_STATE_DIR/$name"
+            [[ -e "$path" ]] || continue
+            perm=$(mf_state_files_stat "$path" %a)
+            size=$(mf_state_files_stat "$path" %s)
+            mtime=$(mf_state_files_stat "$path" %y); mtime="${mtime:0:19}"
+            [[ "$perm" == "$want" ]] && row_color="$gl_lv" || row_color="$gl_hong"
+            printf "%s%-30s\t%-6s\t%-12s\t%-20s\t%-40s%s\n" \
+                "$row_color" "$name" "$perm" "$size" "$mtime" "$desc" "$reset"
+        done
+    } | column_if_available
+    return 0
+}
+
+mf_state_files_describe() {
+    local entry name want fmt desc mask
+    {
+        printf "%s%-30s\t%-6s\t%-25s\t%-40s\t%-12s%s\n" \
+            "$gl_hui" "文件/目录" "权限" "格式" "用途" "脱敏规则" "$reset"
+        printf "%s%-30s\t%-6s\t%-25s\t%-40s\t%-12s%s\n" \
+            "$gl_hui" "------------------------------" "------" "-------------------------" "----------------------------------------" "------------" "$reset"
+        for entry in "${MF_STATE_FILES_META[@]}"; do
+            IFS='|' read -r name want fmt desc mask <<< "$entry"
+            printf "%s%-30s\t%-6s\t%-25s\t%-40s\t%-12s%s\n" \
+                "$gl_lv" "$name" "$want" "$fmt" "$desc" "$mask" "$reset"
+        done
+    } | column_if_available
+    return 0
+}
+
+# 返回选中项编号（1..13），由调用方按 MF_STATE_FILES_META 解析全部字段
+mf_state_files_pick() {
+    mf_state_init || return 1
+    local entry name want fmt desc mask i=0 choice
+    echo -e "" >&2
+    echo -e "${gl_huang}>>> 选择状态文件${gl_bai}" >&2
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}" >&2
+    for entry in "${MF_STATE_FILES_META[@]}"; do
+        IFS='|' read -r name want fmt desc mask <<< "$entry"
+        (( i += 1 ))
+        echo -e "  ${gl_lv}${i}.${gl_bai} ${name}${gl_hui}  ${desc}${gl_bai}" >&2
+    done
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}" >&2
+    read -r -e -p "$(echo -e "${gl_bai}请输入编号 (${gl_huang}0${gl_bai} 取消): ")" choice || return 130
+    [[ -z "$choice" || "$choice" == "0" ]] && { log_info "已取消"; return 1; }
+    if [[ ! "$choice" =~ ^[0-9]+$ ]] || (( choice < 1 || choice > ${#MF_STATE_FILES_META[@]} )); then
+        log_error "无效编号"
+        return 2
+    fi
+    printf '%s' "$choice"
+    return 0
+}
+
+# 按 MF_STATE_FILES_META 第 5 段规则输出文件内容
+mf_state_files_masked_one() {
+    local name="$1" path="$2" rule="${3:-none}" line="" total=0 mask_idx idx segs=() masked="" head_limit=0
+    if [[ "$rule" == "dir:deny" ]]; then
+        path="${path%/}"
+        [[ -d "$path" ]] || { log_warn "目录不存在: ${path##*/}"; return 1; }
+        echo -e "${gl_huang}>>> 目录内容: ${path}（私钥/凭据内容禁止明文查看）${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        ls -la "$path"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        return 0
+    fi
+    [[ -f "$path" ]] || { log_warn "文件不存在: ${path##*/}"; return 1; }
+    echo -e ""
+    echo -e "${gl_huang}>>> 文件内容: ${path}（脱敏规则: ${rule}）${gl_bai}"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        (( total += 1 ))
+        case "$rule" in
+        field:[0-9]*)
+            mask_idx="${rule#field:}"
+            segs=()
+            IFS='|' read -r -a segs <<< "$line"
+            masked=""
+            for (( idx = 1; idx <= ${#segs[@]}; idx++ )); do
+                if (( idx == mask_idx )); then
+                    masked+="${masked:+|}******"
+                else
+                    masked+="${masked:+|}${segs[idx - 1]}"
+                fi
+            done
+            printf '%s\n' "$masked"
+            ;;
+        password=*)
+            if [[ "$line" == "$rule"* ]]; then
+                printf '%s\n' "${rule}******"
+            else
+                printf '%s\n' "$line"
+            fi
+            ;;
+        head:[0-9]*)
+            head_limit="${rule#head:}"
+            if (( total <= head_limit )); then printf '%s\n' "$line"; fi
+            ;;
+        *) printf '%s\n' "$line" ;;
+        esac
+    done < "$path"
+    if [[ "$rule" == head:[0-9]* && "$total" -gt "$head_limit" ]]; then
+        echo -e "${gl_hui}... 共 ${total} 行，仅显示前 ${head_limit} 行${gl_bai}"
+    fi
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    return 0
+}
+
+mf_state_files_view() {
+    local idx name want fmt desc mask f found=0
+    idx=$(mf_state_files_pick) || return $?
+    IFS='|' read -r name want fmt desc mask <<< "${MF_STATE_FILES_META[idx - 1]}"
+    if [[ "$name" == "smb_cred_<IP>" ]]; then
+        for f in "$MF_STATE_DIR"/smb_cred_*; do
+            [[ -f "$f" ]] || continue
+            found=1
+            mf_state_files_masked_one "${f##*/}" "$f" "$mask"
+        done
+        (( found )) || log_info "暂无 smb_cred_* 凭据文件"
+        return 0
+    fi
+    mf_state_files_masked_one "$name" "$MF_STATE_DIR/$name" "$mask"
+}
+
+mf_state_files_paths_edit() {
+    mf_state_init || return 1
+    local sub_choice key value line k v
+    while :; do
+        echo -e ""
+        echo -e "${gl_huang}>>> 路径配置 paths.conf${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        echo -e "${gl_lv}1.${gl_bai} 查看全部键值    ${gl_bufan}2.${gl_bai} 设置/新增键    ${gl_bufan}3.${gl_bai} 删除键"
+        echo -e "${gl_huang}0.${gl_bai} 返回"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" sub_choice || return 130
+        [[ "$sub_choice" == "00" || "$sub_choice" == "000" || "$sub_choice" == "0000" ]] && exit_script
+        case "$sub_choice" in
+        1)
+            {
+                printf "%s%-20s\t%-40s%s\n" "$gl_hui" "键" "值" "$reset"
+                printf "%s%-20s\t%-40s%s\n" "$gl_hui" "--------------------" "----------------------------------------" "$reset"
+                if [[ -r "$MF_BACKUP_PATHS_FILE" ]]; then
+                    while IFS= read -r line || [[ -n "$line" ]]; do
+                        [[ -z "$line" || "$line" == \#* ]] && continue
+                        k="${line%%=*}"
+                        v="${line#*=}"
+                        printf "%s%-20s\t%-40s%s\n" "$gl_lv" "$k" "$v" "$reset"
+                    done < "$MF_BACKUP_PATHS_FILE"
+                fi
+            } | column_if_available
+            ;;
+        2)
+            read -r -e -p "$(echo -e "${gl_bai}键名（大写字母/数字/下划线，${gl_huang}0${gl_bai} 取消）: ")" key || return 130
+            [[ -z "$key" || "$key" == "0" ]] && { log_info "已取消"; continue; }
+            [[ "$key" =~ ^[A-Z_][A-Z0-9_]*$ ]] || { log_error "键名格式错误"; continue; }
+            read -r -e -p "$(echo -e "${gl_bai}键值（不能为空，${gl_huang}0${gl_bai} 取消）: ")" value || return 130
+            [[ -z "$value" || "$value" == "0" ]] && { log_info "已取消"; continue; }
+            mf_paths_set "$key" "$value" && log_ok "已设置: ${key}=${value}" || log_error "设置失败"
+            ;;
+        3)
+            read -r -e -p "$(echo -e "${gl_bai}键名（${gl_huang}0${gl_bai} 取消）: ")" key || return 130
+            [[ -z "$key" || "$key" == "0" ]] && { log_info "已取消"; continue; }
+            [[ "$key" =~ ^[A-Z_][A-Z0-9_]*$ ]] || { log_error "键名格式错误"; continue; }
+            mf_paths_unset "$key" && log_ok "已删除: ${key}" || log_error "删除失败"
+            ;;
+        0) cancel_return "数据持久化文件管理"; return 0 ;;
+        *) handle_invalid_input ;;
+        esac
+    done
+}
+
+mf_state_files_permissions() {
+    local fix="${1:-0}"
+    mf_state_init || return 1
+    command -v stat &>/dev/null || { log_error "缺少 stat 命令，无法执行权限巡检"; return 127; }
+    local entry name want fmt desc mask path cur bad=0 fixed=0 f
+    echo -e ""
+    echo -e "${gl_huang}>>> 权限巡检${gl_bai}"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    echo -e "${gl_bai}状态目录: ${gl_huang}${MF_STATE_DIR}${gl_bai}"
+    cur=$(mf_state_files_stat "$MF_STATE_DIR" %a)
+    if [[ "$cur" != "700" ]]; then
+        (( bad += 1 ))
+        echo -e "  ${gl_hong}[异常]${gl_bai} ${gl_huang}.${gl_bai} 当前 ${cur:-未知}，期望 700"
+        if [[ "$fix" == "1" ]]; then
+            if chmod 700 "$MF_STATE_DIR" 2>/dev/null; then
+                (( fixed += 1 ))
+                log_ok "已修复状态目录 -> 700"
+            else
+                log_error "修复失败: 状态目录"
+            fi
+        fi
+    fi
+    for entry in "${MF_STATE_FILES_META[@]}"; do
+        IFS='|' read -r name want fmt desc mask <<< "$entry"
+        [[ "$name" == "smb_cred_<IP>" ]] && continue
+        path="$MF_STATE_DIR/$name"
+        [[ -e "$path" ]] || continue
+        cur=$(mf_state_files_stat "$path" %a)
+        [[ "$cur" == "$want" ]] && continue
+        (( bad += 1 ))
+        echo -e "  ${gl_hong}[异常]${gl_bai} ${gl_huang}${name}${gl_bai} 当前 ${cur:-未知}，期望 ${want}"
+        if [[ "$fix" == "1" ]]; then
+            if chmod "$want" "$path" 2>/dev/null; then
+                (( fixed += 1 ))
+                log_ok "已修复 ${name} -> ${want}"
+            else
+                log_error "修复失败: ${name}"
+            fi
+        fi
+    done
+    for f in "$MF_STATE_DIR"/smb_cred_*; do
+        [[ -f "$f" ]] || continue
+        cur=$(mf_state_files_stat "$f" %a)
+        [[ "$cur" == "600" ]] && continue
+        (( bad += 1 ))
+        echo -e "  ${gl_hong}[异常]${gl_bai} ${gl_huang}${f##*/}${gl_bai} 当前 ${cur:-未知}，期望 600"
+        if [[ "$fix" == "1" ]]; then
+            if chmod 600 "$f" 2>/dev/null; then
+                (( fixed += 1 ))
+                log_ok "已修复 ${f##*/} -> 600"
+            else
+                log_error "修复失败: ${f##*/}"
+            fi
+        fi
+    done
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    if (( bad == 0 )); then
+        log_ok "状态目录权限全部符合规范（目录 700 / 文件 600 / 子目录 700）"
+        return 0
+    fi
+    if [[ "$fix" == "1" ]]; then
+        log_ok "权限巡检完成：发现 ${bad} 项异常，已修复 ${fixed} 项"
+        return 0
+    fi
+    log_warn "权限巡检发现 ${bad} 项异常"
+    return 1
+}
+
+mf_state_files_clean_tmp() {
+    mf_state_init || return 1
+    local -a tmp_files=()
+    local f confirm n=0
+    while IFS= read -r -d '' f; do
+        tmp_files+=("$f")
+    done < <(find "$MF_STATE_DIR" -maxdepth 1 -type f \
+        \( -name '.paths.*' -o -name '.gh_candidates.*' -o -name '.gh_proxy.*' \) -print0 2>/dev/null)
+    if (( ${#tmp_files[@]} == 0 )); then
+        log_ok "未发现临时残留文件"
+        return 0
+    fi
+    for f in "${tmp_files[@]}"; do
+        echo -e "  ${gl_hui}${f##*/}${gl_bai}"
+    done
+    read -r -e -p "$(echo -e "${gl_bai}确认删除以上 ${#tmp_files[@]} 个临时文件？(${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" confirm || return 130
+    if [[ "$confirm" =~ ^[Yy]$ ]]; then
+        for f in "${tmp_files[@]}"; do
+            rm -f -- "$f" && n=$((n + 1)) || log_error "删除失败: ${f##*/}"
+        done
+        log_ok "已清理 ${n} 个临时残留文件"
+    elif [[ -z "$confirm" || "$confirm" =~ ^[Nn]$ ]]; then
+        log_info "已取消"
+    else
+        handle_y_n
+        return 2
+    fi
+    return 0
+}
+
+mf_state_files_menu() {
+    if ! mf_is_interactive; then
+        mf_state_files_list
+        return $?
+    fi
+    local choice confirm out archive tmp_count=0 present=0 entry name
+    while :; do
+        clear
+        echo -e "${gl_zi}>>> 数据持久化文件管理${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        present=0
+        for entry in "${MF_STATE_FILES_META[@]}"; do
+            IFS='|' read -r name _ <<< "$entry"
+            [[ "$name" == "smb_cred_<IP>" ]] && continue
+            [[ -e "$MF_STATE_DIR/$name" ]] && (( present += 1 ))
+        done
+        tmp_count=$(find "$MF_STATE_DIR" -maxdepth 1 -type f \
+            \( -name '.paths.*' -o -name '.gh_candidates.*' -o -name '.gh_proxy.*' \) 2>/dev/null | wc -l)
+        echo -e "${gl_bai}状态目录: ${gl_lv}${MF_STATE_DIR}${gl_bai}"
+        echo -e "${gl_bai}已登记文件: ${gl_lv}${present}${gl_bai}/${gl_lv}$(( ${#MF_STATE_FILES_META[@]} - 1 ))${gl_bai}    ${gl_bai}临时残留: ${gl_hui}${tmp_count}${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        echo -e "${gl_lv}1.${gl_bai} 查看状态文件清单与权限"
+        echo -e "${gl_bufan}2.${gl_bai} 查看文件内容（敏感字段自动脱敏）"
+        echo -e "${gl_bufan}3.${gl_bai} 管理路径配置 paths.conf（键值）"
+        echo -e "${gl_bufan}4.${gl_bai} 权限巡检与一键修复（目录 700 / 文件 600）"
+        echo -e "${gl_bufan}5.${gl_bai} 清理临时残留文件"
+        echo -e "${gl_bufan}6.${gl_bai} 打包备份状态目录"
+        echo -e "${gl_bufan}7.${gl_bai} 从备份包恢复（覆盖现有配置，高危）"
+        echo -e "${gl_bufan}8.${gl_bai} 查看 13 项状态文件说明与格式"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        echo -e "${gl_huang}0.${gl_bai} 返回系统工具    ${gl_hong}00.${gl_bai} 退出脚本"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择 (${gl_huang}0${gl_bai}-${gl_lv}8${gl_bai}): ")" choice || return 130
+        [[ "$choice" == "00" || "$choice" == "000" || "$choice" == "0000" ]] && exit_script
+        case "$choice" in
+        1)
+            echo -e ""
+            echo -e "${gl_huang}>>> 状态文件清单与权限${gl_bai}"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            mf_state_files_list
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            break_end
+            ;;
+        2)
+            mf_state_files_view
+            break_end
+            ;;
+        3)
+            mf_state_files_paths_edit
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            break_end
+            ;;
+        4)
+            mf_state_files_permissions 0
+            read -r -e -p "$(echo -e "${gl_bai}是否执行一键修复？(${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" confirm || return 130
+            if [[ "$confirm" =~ ^[Yy]$ ]]; then
+                mf_state_files_permissions 1
+            elif [[ -z "$confirm" || "$confirm" =~ ^[Nn]$ ]]; then
+                log_info "已取消"
+            else
+                handle_y_n
+            fi
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            break_end
+            ;;
+        5)
+            echo -e ""
+            echo -e "${gl_huang}>>> 清理临时残留文件${gl_bai}"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            mf_state_files_clean_tmp
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            break_end
+            ;;
+        6)
+            echo -e ""
+            echo -e "${gl_huang}>>> 打包备份状态目录${gl_bai}"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            read -r -e -p "$(echo -e "${gl_bai}备份包路径 (回车使用默认，${gl_huang}0${gl_bai} 取消): ")" out || return 130
+            [[ "$out" == "00" || "$out" == "000" || "$out" == "0000" ]] && exit_script
+            [[ "$out" == "0" ]] && { log_warn "已取消"; continue; }
+            mf_state_backup "${out:-}"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            break_end
+            ;;
+        7)
+            echo -e ""
+            echo -e "${gl_huang}>>> 从备份包恢复${gl_bai}"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            read -r -e -p "$(echo -e "${gl_bai}请输入备份包路径 (${gl_huang}0${gl_bai} 取消): ")" archive || return 130
+            [[ "$archive" == "00" || "$archive" == "000" || "$archive" == "0000" ]] && exit_script
+            [[ -z "$archive" || "$archive" == "0" ]] && { log_warn "已取消"; continue; }
+            mf_state_restore "$archive"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            break_end
+            ;;
+        8)
+            echo -e ""
+            echo -e "${gl_huang}>>> 13 项状态文件说明与格式${gl_bai}"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            mf_state_files_describe
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            break_end
+            ;;
+        0) cancel_return "系统工具"; return 0 ;;
+        *) handle_invalid_input ;;
+        esac
+    done
+}
+
 # 系统工具菜单
 linux_Settings() {
     while true; do
@@ -39694,6 +40270,7 @@ linux_Settings() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_bufan}71. ${gl_bai}展示所有系统信息    ${gl_bufan}72. ${gl_bai}磁盘测试工具"
         echo -e "${gl_bufan}73. ${gl_bai}设置默认备份根目录  ${gl_bufan}74. ${gl_bai}管理GitHub加速链接"
+        echo -e "${gl_bufan}75. ${gl_bai}数据持久化文件管理"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回主菜单          ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -39774,6 +40351,7 @@ linux_Settings() {
         72) disk_dd_test ;;                     # 磁盘测速工具
         73) mf_backup_root_set ;;               # 设置默认备份根目录
         74) mf_gh_proxy_menu ;;                 # 管理GitHub加速链接
+        75) mf_state_files_menu ;;              # 数据持久化文件管理
         0) cancel_return "主菜单"; mobufan ;;
         00 | 000 | 0000) exit_script ;;
         *) handle_invalid_input ;;
@@ -39936,6 +40514,7 @@ search_dir_here() {
         [[ "$non_interactive" == false ]] && echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         [[ "$non_interactive" == true ]] && break
         echo -e "${gl_lv}操作完成${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         read -n 1 -s -r -p "$(echo -e "${gl_bai}按任意键继续搜索 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}")"
         echo
     done
@@ -41516,6 +42095,7 @@ move_file_or_directory() {
         log_info "移动完成: ${gl_lv}$success_count${gl_bai} 成功, ${gl_hong}$fail_count${gl_bai} 失败"
     fi
 
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     break_end
     return 0
 }
@@ -44406,6 +44986,7 @@ restore_vm() {
             for path in "${backup_paths[@]}"; do
                 echo "  - $path"
             done
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             echo -e "${gl_bai}按任意键继续 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai} \c"
             read -r -n 1 -s
             continue
@@ -44465,6 +45046,7 @@ restore_vm() {
         if [[ ${#supported_storage[@]} -eq 0 ]]; then
             log_error "没有找到支持 'images' 内容类型的存储！"
             log_info "请检查存储配置，确保至少有一个存储启用了 'images' 内容类型。"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             echo -e "${gl_bai}按任意键继续 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai} \c"
             read -r -n 1 -s
             continue
@@ -44522,6 +45104,7 @@ restore_vm() {
                         sleep_fractional 3
                     else
                         log_error "无法停止虚拟机 $vmid，请手动检查！"
+                        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                         echo -e "${gl_bai}按任意键继续 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai} \c"
                         read -r -n 1 -s
                         continue
@@ -45755,6 +46338,7 @@ pve_optimize_script() {
     is_pve_system || return 1
     clear
     wget -q -O /root/pve_source.tar.gz 'https://gitee.com/meimolihan/script/raw/master/sh/pve/pve_source.tar.gz' && tar zxvf /root/pve_source.tar.gz && /root/./pve_source
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     break_end
 }
 
@@ -45763,6 +46347,7 @@ show_all_vm_status() {
     is_pve_system || return 1
     clear
     pvesh get /cluster/resources
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     break_end
 }
 
@@ -46839,6 +47424,7 @@ pve_onekey_sriov() {
     read -r -e -p "$(echo -e "${gl_bai}确定要安装i915 SR-IOV驱动吗？(${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" confirm_driver
     if [[ ! $confirm_driver =~ ^[Yy]$ ]]; then
         echo -e "${gl_huang}已取消驱动安装，流程结束${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         break_end
         return 1
     fi
@@ -47138,6 +47724,7 @@ show_compose_project_menu() {
             cd "$base_path" || return
         else
             echo -e "${gl_hong}错误: 无法进入目录 '$full_path'${gl_bai}"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             echo -e "${gl_bai}按任意键继续 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
             read -r -r -n 1 -s
         fi
@@ -47530,12 +48117,14 @@ show_compose_commands_menu() {
                 read -r -e -p "$(echo -e "${gl_bai}请输入序号(${gl_huang}0${gl_bai}返回): ")" s_choice
                 [[ "$s_choice" == "00" || "$s_choice" == "000" || "$s_choice" == "0000" ]] && exit_script
                 if [[ "$s_choice" == "0" ]]; then
+                    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                     break_end
                     continue
                 fi
                 if ! [[ "$s_choice" =~ ^[0-9]+$ ]] || [[ "$s_choice" -lt 1 ]] || [[ "$s_choice" -gt ${#services[@]} ]]; then
                     log_error "输入序号无效"
                     sleep 1
+                    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                     break_end
                     continue
                 fi
@@ -47712,6 +48301,7 @@ show_compose_commands_menu() {
                 cd "${parent_dir}" || {
                     log_error "无法切换到上级目录 ${parent_dir}"
                     read -r
+                    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                     break_end
                 }
 
@@ -47915,6 +48505,7 @@ git_clone_docker_projects() {
 
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             echo -e "克隆完成: ${gl_lv}成功 $success_count${gl_bai}, ${gl_hong}失败 $fail_count${gl_bai}"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             read -r -e -p "$(echo -e "${gl_bai}按任意键继续 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}")"
             ;;
         0) cancel_return; break ;;
@@ -48504,6 +49095,7 @@ docker_mirror_menu() {
         5)
             mf_pkg_install nano
             nano /etc/hosts
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
             ;;
         11)
@@ -48528,6 +49120,7 @@ docker_mirror_menu() {
             read -r -e -p "请输入镜像地址（多个用空格分隔，直接回车或输入 0 取消）: " -a arr
             [[ ${arr[0]} == "0" ]] || [[ -z "$(echo "${arr[*]}" | xargs)" ]] && {
                 log_warn "${gl_huang}未输入任何地址，已取消修改${gl_bai}"
+                echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                 break_end
                 continue
             }
@@ -48580,6 +49173,7 @@ docker_mirror_menu() {
 
             [[ $min -ge 9999 ]] && {
                 log_error "所有镜像站均不可达！"
+                echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                 break_end
                 continue
             }
@@ -48589,6 +49183,7 @@ docker_mirror_menu() {
 
             [[ $yn =~ [Yy] ]] && {
                 set_mirrors "[\"$fastest\"]"
+                echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                 break_end
             }
             ;;
@@ -50376,6 +50971,7 @@ EOF
             1)
                 if [[ ${#ALL_IMAGES[@]} -eq 0 ]]; then
                     echo -e "${gl_huang}没有可删除的镜像${gl_bai}"
+                    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                     read -n 1 -s -r -p "$(echo -e "按任意键继续 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}")"
                     echo
                     continue
@@ -50453,6 +51049,7 @@ EOF
 
                 if [[ -z "$dangling_images" ]]; then
                     echo -e "${gl_huang}没有悬空镜像${gl_bai}"
+                    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                     read -n 1 -s -r -p "$(echo -e "按任意键继续 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}")"
                 else
                     echo -e "${gl_bai}找到悬空镜像:${gl_bai}"
@@ -50462,9 +51059,11 @@ EOF
                     if [[ "$confirm" =~ ^[Yy]$ ]]; then
                         if docker image prune -f; then
                             echo -e "${gl_lv}✓ 悬空镜像清理完成${gl_bai}"
+                            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                             read -n 1 -s -r -p "$(echo -e "按任意键继续 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}")"
                         else
                             echo -e "${gl_hong}✗ 清理失败${gl_bai}"
+                            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                             read -n 1 -s -r -p "$(echo -e "按任意键继续 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}")"
                         fi
                     fi
@@ -50575,6 +51174,7 @@ EOF
                 if [[ ${#backup_files[@]} -eq 0 ]]; then
                     echo -e "${gl_huang}在 /mnt/backup_images 目录中没有找到备份文件${gl_bai}"
                     echo -e "${gl_bai}支持的格式: .tar, .tar.gz, .tgz${gl_bai}"
+                    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                     read -n 1 -s -r -p "$(echo -e "按任意键继续 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}")"
                     echo
                     continue
@@ -50687,6 +51287,7 @@ EOF
                     echo -e "  4. 权限不足"
                     echo -e "  5. 镜像格式不正确"
                 fi
+                echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                 read -n 1 -s -r -p "$(echo -e "按任意键继续 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}")"
                 echo
                 ;;
@@ -54336,6 +54937,7 @@ docker_compose_manager() {
     if linux_file; then
         :
     else
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         break_end
     fi
 }
@@ -54925,6 +55527,7 @@ download_docker_projects() {
 
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             echo -e "下载完成: ${gl_lv}成功 $success_count${gl_bai}, ${gl_hong}失败 $fail_count${gl_bai}"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             read -r -e -p "$(echo -e "${gl_bai}按任意键继续 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}")"
             ;;
         0) cancel_return; break ;;
@@ -55125,6 +55728,7 @@ backup_compose_project() {
         4) format="tar.xz" ;;
         *)
             echo -e "${gl_hong}无效序号！${gl_bai}"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             echo -e "${gl_bai}按任意键继续 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
             read -r -n1 -s
             continue
@@ -56522,6 +57126,7 @@ monitor_nginx_access_logs() {
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     echo -e "${gl_huang}按 Ctrl+C 或等待 5 分钟自动返回菜单${gl_bai}"
     timeout 300 tail -f /var/log/nginx/access.log
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     break_end
 }
 
@@ -56534,6 +57139,7 @@ monitor_nginx_error_logs() {
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     echo -e "${gl_huang}按 Ctrl+C 或等待 5 分钟自动返回菜单${gl_bai}"
     timeout 300 tail -f /var/log/nginx/error.log
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     break_end
 }
 
@@ -56692,6 +57298,7 @@ install_nginx() {
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     if ! nginx_ops_apply systemd restart install "$install_pre_backup"; then
         echo -e "${gl_hong}安装后校验/启动失败，请查看回滚结果并核对配置${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         break_end
         return 1
     fi
@@ -57129,6 +57736,7 @@ git_safe_pull() {
                 git status --short
             fi
 
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
             return 0
         else
@@ -57166,6 +57774,7 @@ git_safe_pull() {
         echo -e "  ${gl_huang}2. 再拉取远程更新: git pull${gl_bai}"
         echo -e "  ${gl_huang}3. 或者合并远程分支: git pull --no-ff${gl_bai}"
 
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         break_end
         return 8
     fi
@@ -57792,6 +58401,7 @@ configure_gitee_ssh() {
     if [[ -n "$direct_exec" ]]; then
         exit 0
     fi
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     break_end
 }
 
@@ -57803,6 +58413,7 @@ configure_github_ssh() {
     if [[ -n "$direct_exec" ]]; then
         exit 0
     fi
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     break_end
 }
 
@@ -57814,6 +58425,7 @@ init_gitee_new_repo() {
     if [[ -n "$direct_exec" ]]; then
         exit 0
     fi
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     break_end
 }
 
@@ -57825,6 +58437,7 @@ init_github_new_repo() {
     if [[ -n "$direct_exec" ]]; then
         exit 0
     fi
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     break_end
 }
 
@@ -58089,6 +58702,7 @@ git_nuke_history() {
         echo -e "  ${gl_lan}git reset --hard origin/$CURRENT_BRANCH${gl_bai}"
     fi
 
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     break_end
     return 0
 }
@@ -58143,6 +58757,7 @@ git_clean_cache() {
         log_ok "缓存清除完成"
     else
         log_error "缓存清除失败，请检查当前目录是否为git仓库"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         break_end
         return 1
     fi
@@ -58154,6 +58769,7 @@ git_clean_cache() {
         log_ok "文件重新添加完成"
     else
         log_error "文件添加失败"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         break_end
         return 1
     fi
@@ -60209,6 +60825,7 @@ interactive_compress() {
 
         [[ -e "$target" ]] || {
             echo -e "${gl_hong}错误：'$target' 不存在！${gl_bai}"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             echo -e "${gl_bai}按任意键继续 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
             read -r -n1 -s
             continue
@@ -60230,6 +60847,7 @@ interactive_compress() {
         4) format="tar" ;;
         *)
             echo -e "${gl_hong}无效序号！${gl_bai}"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             echo -e "${gl_bai}按任意键继续 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
             read -r -n1 -s
             continue
@@ -60763,6 +61381,7 @@ download_single() {
         echo -e ""
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_hong}错误：未找到可用的下载工具 (wget/curl)${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         read -r -n 1 -p "$(echo -e "按任意键继续 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai} ")"
         return 1
     fi
@@ -60886,6 +61505,7 @@ download_file() {
 
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_lv}✓ 下载成功！${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         read -r -n 1 -p "$(echo -e "${gl_bai}按任意键继续下载 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}")"
     done
 }
@@ -61312,11 +61932,10 @@ OpenClash_install_core() {
                 echo -e "${gl_bai}6. 给予执行权限: ${gl_huang}chmod +x /etc/openclash/core/clash_meta${gl_bai}"
                 echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                 ;;
-            0) cancel_return; mobufan ;;
+            0) cancel_return "OpenClash 安装管理"; return 0 ;;
             00 | 000 | 0000) exit_script ;;
             *) handle_invalid_input ;;
         esac
-        break_end
     done
 }
 
@@ -61417,6 +62036,7 @@ OpenClash_menu() {
             ;;
         4)
             OpenClash_install_core
+            break_end
             ;;
         5)
             OpenClash_uninstall
@@ -61501,6 +62121,7 @@ istoreos_install_often() {
     mf_pkg_install bash nano rsync curl fdisk vsftpd openssh-sftp-server
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     log_ok "常用工具安装完成 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     echo -e "${gl_bai}按任意键继续 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai} \c"
     read -r -n 1 -s -r -p ""
     echo ""
@@ -61768,11 +62389,13 @@ istoreos_system_reset() {
             reboot
         else
             log_error "重置命令执行失败，请检查系统状态"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
             return 1
         fi
     else
         log_warn "操作已取消"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         break_end
         return 0
     fi
@@ -62618,6 +63241,7 @@ scp root@路由器IP:$full_path/$backup_file .
 EOF
         log_info "恢复说明已保存至: ${gl_huang}${full_path}/RESTORE_README.txt${gl_bai}"
 
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         break_end
         return 0
     else
@@ -64049,6 +64673,7 @@ linux_m_info() {
     echo -e "${gl_bufan}SMB目标表管理${gl_bai}       ${gl_huang}m smbtarget ${gl_hong}| ${gl_huang}m SMB目标表${gl_bai}"
     echo -e "${gl_bufan}默认备份根目录${gl_bai}      ${gl_huang}m backupdir ${gl_hong}| ${gl_huang}m 备份目录${gl_bai}"
     echo -e "${gl_bufan}统一状态配置管理${gl_bai}    ${gl_huang}m state ${gl_hong}| ${gl_huang}m 状态管理 ${gl_bai}${gl_lv}list|path|backup|restore|menu${gl_bai}"
+    echo -e "${gl_bufan}数据持久化文件管理${gl_bai}  ${gl_huang}m state files ${gl_hong}| ${gl_huang}m 数据文件${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     break_end
 }
@@ -64097,6 +64722,7 @@ mobufan.sh v${sh_v:-unknown} — 服务器运维菜单与命令行工具
   m clean                 系统清理
   m dd [--yes <主机名>]    重装系统（高危，需二次确认）
   m state                 统一状态目录管理（查看/备份/恢复）
+  m state files           数据持久化文件管理（清单/脱敏查看/权限巡检）
 
 退出码:
   ${MF_EXIT_OK} 成功  ${MF_EXIT_FAIL} 失败  ${MF_EXIT_USAGE} 用法/非交互无参  ${MF_EXIT_PERM} 权限/授权拒绝  ${MF_EXIT_INTERRUPT} 用户取消
@@ -64434,6 +65060,9 @@ else
         else
             mf_state_cli "$@"
         fi
+        ;;
+    数据文件 | 数据持久化文件)
+        mf_state_files_menu
         ;;
     info)
         linux_info
