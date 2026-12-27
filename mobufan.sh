@@ -1,5 +1,5 @@
 #!/bin/bash
-sh_v="2.2.3"
+sh_v="2.2.4"
 
 # ===== 统一退出码常量（E01）=====
 readonly MF_EXIT_OK=0
@@ -988,7 +988,7 @@ list_beautify_docker_network() {
         printf "%s%s\t%s\t%s\t%s%s\n" "$gl_hui" "网络ID" "名称" "驱动" "作用域" "$reset"
         printf "%s%s\t%s\t%s\t%s%s\n" "$gl_hui" "--------" "--------" "--------" "--------" "$reset"
 
-        data=$(docker network ls --format "{{.ID}}\t{{.Name}}\t{{.Driver}}\t{{.Scope}}")
+        data=$(docker network ls --format "{{.ID}}\t{{.Name}}\t{{.Driver}}\t{{.Scope}}" 2>/dev/null)
         if [ -z "$data" ]; then
             printf "%s%s\t%s\t%s\t%s%s\n" "$gl_huang" "(无网络)" "(无网络)" "(无网络)" "(无网络)" "$reset"
         else
@@ -1011,13 +1011,13 @@ list_beautify_docker_network_info() {
         printf "%s%-20s\t%-20s\t%-15s%s\n" "$gl_hui" "容器名称" "网络名称" "IP地址" "$reset"
         printf "%s%-20s\t%-20s\t%-15s%s\n" "$gl_hui" "--------------------" "--------------------" "---------------" "$reset"
 
-        container_ids=$(docker ps -q)
+        container_ids=$(docker ps -q 2>/dev/null)
 
         if [ -z "$container_ids" ]; then
             printf "%s%-20s\t%-20s\t%-15s%s\n" "$gl_huang" "(无运行中容器)" "" "" "$reset"
         else
             for container_id in $container_ids; do
-                inspect_output=$(docker inspect --format '{{ .Name }}{{ range $net, $conf := .NetworkSettings.Networks }} {{ $net }} {{ $conf.IPAddress }}{{ end }}' "$container_id")
+                inspect_output=$(docker inspect --format '{{ .Name }}{{ range $net, $conf := .NetworkSettings.Networks }} {{ $net }} {{ $conf.IPAddress }}{{ end }}' "$container_id" 2>/dev/null)
                 container_name=$(echo "$inspect_output" | awk '{print $1}' | sed 's|^/||')
                 network_info=$(echo "$inspect_output" | cut -d' ' -f2-)
                 [ -z "$network_info" ] && continue
@@ -47798,7 +47798,7 @@ show_compose_project_menu() {
 show_inner_url() {
     local yml="docker-compose.yml"
     [[ -f $yml ]] || {
-        echo -e "服务访问链接：没找到 $yml"
+        echo -e "服务访问链接：未找到 $yml"
         return 1
     }
 
@@ -54791,11 +54791,13 @@ docker_network_manager() {
         clear
         echo -e "${gl_bufan}Docker网络列表${gl_bai}"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        echo ""
-        docker-network-ls-cn
+        list_beautify_docker_network
         echo ""
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        echo -e "${gl_huang}>>> 容器网络信息${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         list_beautify_docker_network_info
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
         echo ""
         echo -e "${gl_zi}>>> 网络操作${gl_bai}"

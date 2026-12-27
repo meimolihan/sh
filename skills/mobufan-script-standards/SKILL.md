@@ -8,7 +8,7 @@ description: "扩展或修改 mobufan.sh（服务器运维菜单脚本）时必�
 > 规范源文件：本目录 `skills/mobufan-script-standards/`（项目根目录下）。  
 > `~/.workbuddy/skills/` 与项目 `.workbuddy/skills/` 下的同名副本为镜像，修改时以本目录为准。
 
-目标脚本：`C:\Users\meimo\Downloads\sh\mobufan.sh`（单文件 Bash，65,163 行，`sh_v="2.2.1"`）。  
+目标脚本：`C:\Users\meimo\Downloads\sh\mobufan.sh`（单文件 Bash，65,232 行，`sh_v="2.2.3"`）。  
 本技能是**修改该脚本时的强制约束**，不是风格建议。违反规范的改动会导致脚本在 fnOS / iStoreOS / PVE 上行为不一致或引入安全缺陷。
 
 ## 使用流程
@@ -454,6 +454,12 @@ list_beautify_example() {
 - 已落地参考：系统工具 75 选项 2（`mf_state_files_pick` → `mf_state_files_view` → `mf_state_files_menu`）、系统工具 73（`mf_backup_root_set`）、`mf_compose_dir_picker`（首次引导/自定义路径/临时选择/主菜单 0 返回）、`show_compose_commands_menu` 选项 25 的服务选择面板（去掉 `break_end` 直接 `continue`）
 - **自循环子菜单**（自身含 `while :` 与「0. 返回」）的 `0` 分支同样 `return 3`，调用方分支**不补收尾分隔线、不调 `break_end`**，避免不可达代码；一次性选择子面板则在正常路径由调用方按 N76 收尾。已落地参考：系统工具 75 选项 3（`mf_state_files_paths_edit`）
 
+**N77** 脚本内**禁止残留不存在的伪命令**（把真实命令用连字符拼成一个词，如 `docker-network-ls-cn`），此类行在运行时必然报 `command not found` 并打断菜单渲染。调用 Docker / 系统命令时一律写真实命令名；需要展示格式化列表时调用已有的 `list_beautify_*` 表格函数，而不是自造命令。
+- 自检：扫描形如 `^[space]*[a-z]+(-[a-z0-9]+){2,}[space]*$` 的整行，除数组字面量元素（如 fail2ban jail 名）与真实外部命令（含连字符，如 `apt-get`、`fail2ban-client`、`docker-compose`）外应为空
+- 已落地参考：`docker_network_manager`（v2.2.3 修复 `docker-network-ls-cn` → `list_beautify_docker_network`，并为「容器网络信息」补 N75 子标题 + 收尾分隔线）；全脚本其余同类行经逐条核验均为数组元素或真实命令，伪命令残留为 0
+
+**N78** 只读探测类命令（`docker ps` / `docker network ls` / `docker inspect` 等）的 stderr 必须静默（`2>/dev/null`），避免 Docker daemon 未启动时把英文错误直接打到中文菜单界面上；已有的 `(无网络)` / `(无运行中容器)` 提示即为降级兜底。
+
 ## 扩展与既有代码的关系
 
 N26 / N27 / N29 / N62 / N63 / N64 / N65 / N70 已收敛（`sshpass -p`、`StrictHostKeyChecking=no`、`eval`、裸读 `/etc/os-release`、`EUID -ne 0` 均为 0；服务管理、容器探测与 Compose 命令走统一封装），剩余裸调用均为 N63/N65 明列的保留例外。
@@ -479,6 +485,8 @@ N26 / N27 / N29 / N62 / N63 / N64 / N65 / N70 已收敛（`sshpass -p`、`Strict
 - [ ] 子面板 `0` / 空取消或 EOF 直接返回上一级菜单，不触发 `break_end`（N76 补充）
 - [ ] 选择类子面板主动取消返回 `3`（不写死 `0`），调用方透传返回码（N76 补充）
 - [ ] 自循环子菜单「0. 返回」`return 3`，调用方不补分隔线/ `break_end`（N76 补充）
+- [ ] 无伪命令残留（连字符拼词的非真实命令），列表输出走 `list_beautify_*`（N77）
+- [ ] 只读探测命令的 stderr 已静默，daemon 未启动时界面不出现英文错误（N78）
 - [ ] 菜单项序号用 `${gl_bufan}`，例外项走白名单（N47）
 - [ ] 新增菜单项的显示行与 case 编号同步（N23）
 - [ ] 新增 `m` 别名同步进 `linux_m_info` 帮助表，且 `main()` 无遗漏分发（N23 补充）
