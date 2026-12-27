@@ -47798,7 +47798,7 @@ show_compose_project_menu() {
 show_inner_url() {
     local yml="docker-compose.yml"
     [[ -f $yml ]] || {
-        echo -e "当前目录没有 $yml"
+        echo -e "服务访问链接：没找到 $yml"
         return 1
     }
 
