@@ -8,7 +8,7 @@ description: "扩展或修改 mobufan.sh（服务器运维菜单脚本）时必�
 > 规范源文件：本目录 `skills/mobufan-script-standards/`（项目根目录下）。  
 > `~/.workbuddy/skills/` 与项目 `.workbuddy/skills/` 下的同名副本为镜像，修改时以本目录为准。
 
-目标脚本：`C:\Users\meimo\Downloads\sh\mobufan.sh`（单文件 Bash，65,081 行，`sh_v="2.1.9"`）。  
+目标脚本：`C:\Users\meimo\Downloads\sh\mobufan.sh`（单文件 Bash，65,087 行，`sh_v="2.2.0"`）。  
 本技能是**修改该脚本时的强制约束**，不是风格建议。违反规范的改动会导致脚本在 fnOS / iStoreOS / PVE 上行为不一致或引入安全缺陷。
 
 ## 使用流程
@@ -434,6 +434,11 @@ list_beautify_example() {
 **暂停归属统一（N76 补充）**：菜单分支调用的业务函数内部**不放 `break_end`**，由调用方菜单分支统一在调用后补 `break_end`，保证同一菜单各选项写法一致；禁止「函数内暂停、调用处不暂停」与「调用处暂停、函数内也暂停」两种不一致形态。子菜单函数内各分支正文仍须按 N76 自带收尾分隔线。
 - 已落地参考：`OpenClash_menu` 选项 4（v2.1.9 将 `OpenClash_install_core` 循环末尾的 `break_end` 移至菜单调用处，并将子菜单 `0` 分支由 `cancel_return; mobufan` 改为 `cancel_return "<上一级菜单名>"; return 0`，确保调用处 `break_end` 可达且导航回到上一级）
 
+**子面板主动取消（N76 补充）**：选择类子面板输入 `0` / 空取消或 EOF 时，子函数返回专用取消码（如 `3` / `130`），调用方菜单分支直接 `continue` 返回上一级菜单，**不执行 `break_end`、不打印「操作完成 / 按任意键继续」**。错误输入（如无效编号）仍按 N76 补收尾分隔线后 `break_end`；正常路径若被调用函数已自带收尾分隔线则不重复补。
+- **禁止主动取消分支写死 `return 0`**：`0` 表示业务成功，调用方按 N76 收尾会触发二次确认；取而代之应 `return 3`（主动取消）并透传返回码（`fn "$@" || return $?`）。注意区分：遵循「暂停归属统一」的子菜单 `0) cancel_return "<上一级菜单名>"; return 0` 属于合法形态（调用方依赖 `break_end` 可达），仅在选择类子面板/非自循环选择函数内统一改用 `return 3`
+- 已落地参考：系统工具 75 选项 2（`mf_state_files_pick` → `mf_state_files_view` → `mf_state_files_menu`）、系统工具 73（`mf_backup_root_set`）、`mf_compose_dir_picker`（首次引导/自定义路径/临时选择/主菜单 0 返回）、`show_compose_commands_menu` 选项 25 的服务选择面板（去掉 `break_end` 直接 `continue`）
+- **自循环子菜单**（自身含 `while :` 与「0. 返回」）的 `0` 分支同样 `return 3`，调用方分支**不补收尾分隔线、不调 `break_end`**，避免不可达代码；一次性选择子面板则在正常路径由调用方按 N76 收尾。已落地参考：系统工具 75 选项 3（`mf_state_files_paths_edit`）
+
 ## 扩展与既有代码的关系
 
 以上规范中 N62 / N63 / N64 / N70 描述的是**统一目标写法**，脚本内尚存一批未统一的既有调用点（如 10 处裸读 `/etc/os-release`、2 处裸写 `EUID -ne 0`、docker 探测 3 种写法）。
@@ -456,6 +461,9 @@ list_beautify_example() {
 - [ ] 菜单子面板按 N75 包裹空行 + 子标题 + 上下分隔线，函数内不重复输出子标题
 - [ ] 正文输出与 `break_end` / `按任意键继续` 之间有 48 个 `—` 收尾分隔线（N76）
 - [ ] `break_end` 由菜单分支统一调用，被调用函数内部不暂停（N76 补充）
+- [ ] 子面板 `0` / 空取消或 EOF 直接返回上一级菜单，不触发 `break_end`（N76 补充）
+- [ ] 选择类子面板主动取消返回 `3`（不写死 `0`），调用方透传返回码（N76 补充）
+- [ ] 自循环子菜单「0. 返回」`return 3`，调用方不补分隔线/ `break_end`（N76 补充）
 - [ ] 菜单项序号用 `${gl_bufan}`，例外项走白名单（N47）
 - [ ] 新增菜单项的显示行与 case 编号同步（N23）
 - [ ] 菜单变量名用 `choice` / `sub_choice`（N59）

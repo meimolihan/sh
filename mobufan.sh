@@ -18251,7 +18251,8 @@ mf_backup_root_set() {
     echo -e "${gl_bai}当前: ${gl_huang}$current${gl_bai}"
     read -r -e -p "新目录 (回车保持当前, 0 返回): " root
     [[ "$root" == "00" || "$root" == "000" || "$root" == "0000" ]] && exit_script
-    [[ "$root" == "0" ]] && { cancel_return "系统设置"; return 0; }
+    # 主动取消：返回专用取消码 3，调用方直接重绘菜单，不执行二次确认
+    [[ "$root" == "0" ]] && return 3
     root="${root:-$current}"
     mf_paths_set BACKUP_ROOT "$root" || return 1
     echo -e "${gl_lv}默认备份根目录已设为: $root${gl_bai}"
@@ -39886,7 +39887,8 @@ mf_state_files_pick() {
     done
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}" >&2
     read -r -e -p "$(echo -e "${gl_bai}请输入编号 (${gl_huang}0${gl_bai} 取消): ")" choice || return 130
-    [[ -z "$choice" || "$choice" == "0" ]] && { log_info "已取消"; return 1; }
+    # 3 = 主动取消：调用方直接返回菜单，不执行 break_end 二次确认
+    [[ -z "$choice" || "$choice" == "0" ]] && return 3
     if [[ ! "$choice" =~ ^[0-9]+$ ]] || (( choice < 1 || choice > ${#MF_STATE_FILES_META[@]} )); then
         log_error "无效编号"
         return 2
@@ -40006,7 +40008,7 @@ mf_state_files_paths_edit() {
             [[ "$key" =~ ^[A-Z_][A-Z0-9_]*$ ]] || { log_error "键名格式错误"; continue; }
             mf_paths_unset "$key" && log_ok "已删除: ${key}" || log_error "删除失败"
             ;;
-        0) cancel_return "数据持久化文件管理"; return 0 ;;
+        0) return 3 ;;  # 主动返回：调用方直接回到菜单，不执行 break_end 二次确认
         *) handle_invalid_input ;;
         esac
     done
@@ -40115,7 +40117,7 @@ mf_state_files_menu() {
         mf_state_files_list
         return $?
     fi
-    local choice confirm out archive tmp_count=0 present=0 entry name
+    local choice confirm out archive tmp_count=0 present=0 entry name rc
     while :; do
         clear
         echo -e "${gl_zi}>>> 数据持久化文件管理${gl_bai}"
@@ -40156,12 +40158,17 @@ mf_state_files_menu() {
             ;;
         2)
             mf_state_files_view
+            rc=$?
+            # 主动取消（3）或 EOF（130）直接返回菜单，不显示「操作完成 / 按任意键继续」
+            if (( rc == 3 || rc == 130 )); then
+                continue
+            fi
+            (( rc == 0 )) || echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
             ;;
         3)
+            # 子菜单「0. 返回」直接 return 3 回到本菜单，无 break_end 二次确认
             mf_state_files_paths_edit
-            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            break_end
             ;;
         4)
             mf_state_files_permissions 0
@@ -48032,7 +48039,8 @@ show_compose_commands_menu() {
                 echo -e "${gl_bai}0. 返回${gl_bai}"
                 read -r -e -p "$(echo -e "${gl_bai}请输入序号(${gl_huang}0${gl_bai}返回): ")" s_choice
                 [[ "$s_choice" == "00" || "$s_choice" == "000" || "$s_choice" == "0000" ]] && exit_script
-                if [[ "$s_choice" == "0" ]]; then break_end; continue; fi
+                # 主动取消：直接重绘项目菜单，不执行 break_end 二次确认
+                if [[ "$s_choice" == "0" ]]; then continue; fi
                 if ! [[ "$s_choice" =~ ^[0-9]+$ ]] || [[ "$s_choice" -lt 1 ]] || [[ "$s_choice" -gt ${#services[@]} ]]; then
                     log_error "输入序号无效"; sleep 1; break_end; continue
                 fi
@@ -49284,6 +49292,7 @@ docker_mirror_menu() {
 }
 
 # ===== Compose 根目录首次设置与自动读取（方案 1）=====
+# 返回码：0 成功进入目录 / 3 主动取消（调用方直接返回上一级，不二次确认）/ 1,2,130 失败或 EOF
 mf_compose_dir_picker() {
     check_and_install_docker || return 1
     mf_is_interactive || { log_error "Compose 目录选择需要交互终端"; return 2; }
@@ -49322,7 +49331,7 @@ mf_compose_dir_picker() {
         local first_input
         read -r -e -p "$(echo -e "${gl_bai}选择编号 (回车采用推荐 ${gl_huang}$suggested${gl_bai})，或直接输入路径，0 返回: ")" first_input || return 130
         [[ "$first_input" == "00" || "$first_input" == "000" || "$first_input" == "0000" ]] && exit_script
-        [[ "$first_input" == "0" ]] && { cancel_return; return 0; }
+        [[ "$first_input" == "0" ]] && return 3
         if [[ -z "$first_input" ]]; then
             first_input="$suggested"
         elif [[ "$first_input" =~ ^[0-9]+$ ]]; then
@@ -49331,7 +49340,7 @@ mf_compose_dir_picker() {
             elif (( first_input == ${#cand_paths[@]} + 1 )); then
                 read -r -e -p "$(echo -e "${gl_bai}请输入自定义绝对路径 (0 返回): ")" first_input || return 130
                 [[ "$first_input" == "00" || "$first_input" == "000" || "$first_input" == "0000" ]] && exit_script
-                [[ -z "$first_input" || "$first_input" == "0" ]] && { cancel_return; return 0; }
+                [[ -z "$first_input" || "$first_input" == "0" ]] && return 3
             else
                 log_warn "无效选择"; exit_animation; return 1
             fi
@@ -49380,13 +49389,13 @@ mf_compose_dir_picker() {
             read -r -e -p "$(echo -e "${gl_bai}请选择 (${gl_huang}0${gl_bai}-${gl_hong}${custom_option_index}${gl_bai}): ")" pick || return 130
             [[ "$pick" == "00" || "$pick" == "000" || "$pick" == "0000" ]] && exit_script
             case "$pick" in
-            0) cancel_return; return 0 ;;
+            0) return 3 ;;
             1) work_dir="$current_dir" ;;
             2|3|4|5) work_dir="${preset_dirs[$((pick - 2))]}" ;;
             "$custom_option_index")
                 read -r -e -p "$(echo -e "${gl_bai}请输入自定义路径 (${gl_huang}0${gl_bai}返回): ")" work_dir || return 130
                 [[ "$work_dir" == "00" || "$work_dir" == "000" || "$work_dir" == "0000" ]] && exit_script
-                [[ "$work_dir" == "0" ]] && { cancel_return; return 0; }
+                [[ "$work_dir" == "0" ]] && return 3
                 ;;
             *) log_warn "无效选择"; continue ;;
             esac
@@ -49404,7 +49413,8 @@ mf_compose_dir_picker() {
             log_warn "已清除默认项目根目录，下次进入将重新引导设置"
             return 0
             ;;
-        0) cancel_return; return 0 ;;
+        # 主动取消：返回 3，调用方直接回到上一级菜单，不执行二次确认
+        0) return 3 ;;
         *) log_warn "无效选择"; continue ;;
         esac
 

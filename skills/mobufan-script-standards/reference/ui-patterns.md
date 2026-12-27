@@ -133,6 +133,50 @@ linux_Settings() {
 - 子菜单 `0` 分支应 `cancel_return "<上一级菜单名>"; return 0` 返回调用方，避免直接 `mobufan` 跳主菜单导致调用处 `break_end` 不可达
 - 已落地参考：`OpenClash_menu` 选项 4（v2.1.9 起）
 
+### 4.4 子面板主动取消不二次确认（N76 补充）
+
+选择类子面板输入 `0` / 空取消或 EOF 时，子函数返回专用取消码（如 `3` / `130`），调用方菜单分支直接 `continue` 回到上一级菜单，不执行 `break_end`、不打印「操作完成 / 按任意键继续」。
+
+```bash
+# 子面板选择函数
+    read -r -e -p "$(echo -e "${gl_bai}请输入编号 (${gl_huang}0${gl_bai} 取消): ")" choice || return 130
+    # 3 = 主动取消：调用方直接返回菜单，不执行 break_end 二次确认
+    [[ -z "$choice" || "$choice" == "0" ]] && return 3
+
+# 调用方菜单分支
+        2)
+            mf_state_files_view
+            rc=$?
+            # 主动取消（3）或 EOF（130）直接返回菜单，不显示「操作完成 / 按任意键继续」
+            if (( rc == 3 || rc == 130 )); then
+                continue
+            fi
+            (( rc == 0 )) || echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            break_end
+            ;;
+```
+
+- 取消码与业务错误码（如 `2` 无效编号、`1` 文件不存在）分开，避免误跳过收尾
+- **禁止主动取消写死 `return 0`**：`0` 代表业务成功，调用方按 N76 收尾会触发二次确认；改返回 `3` 并由调用链透传（如 `mf_compose_dir_picker "$@" || return $?`）。区别：§4.3 中 `0) cancel_return "<上一级菜单名>"; return 0` 是「暂停归属统一」的合法子菜单形态，勿一并改动
+- 同一菜单内既有 `break_end; continue` 的 `0` 分支应去掉 `break_end` 直接 `continue`，让循环顶部 `clear` 重绘菜单
+- 错误输入仍按 N76 补收尾分隔线 + `break_end`；正常路径已自带收尾分隔线时不重复补
+- 已落地参考：系统工具 75 选项 2、系统工具 73 `mf_backup_root_set`、`mf_compose_dir_picker`、`show_compose_commands_menu` 选项 25（v2.2.0 起）
+
+**自循环子菜单变体**：子函数自身含 `while :` 与「0. 返回」时，`0` 分支直接 `return 3`，调用方分支**不补收尾分隔线、不调 `break_end`**（否则成为不可达代码）：
+
+```bash
+# 子菜单函数
+        0) return 3 ;;  # 主动返回：调用方直接回到菜单，不执行 break_end 二次确认
+
+# 调用方菜单分支
+        3)
+            # 子菜单「0. 返回」直接 return 3 回到本菜单，无 break_end 二次确认
+            mf_state_files_paths_edit
+            ;;
+```
+
+- 已落地参考：系统工具 75 选项 3（`mf_state_files_paths_edit`）
+
 ## 5. y/n 确认提示（N41–N45）
 
 ### 标准形态
