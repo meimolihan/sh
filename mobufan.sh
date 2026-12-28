@@ -1,5 +1,5 @@
 #!/bin/bash
-sh_v="2.3.4"
+sh_v="2.3.6"
 
 # ===== 统一退出码常量（E01）=====
 readonly MF_EXIT_OK=0
@@ -58801,6 +58801,7 @@ linux_nginx_menu() {
         check_linux_distro
         view_nginx_status
         nginx_ops_summary
+        mf_ssl_tools_summary
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
         echo -e "${gl_huang}【服务控制】${gl_bai}"
@@ -58821,13 +58822,13 @@ linux_nginx_menu() {
         echo -e "${gl_huang}【日志与证书】${gl_bai}"
         echo -e "${gl_bufan}13. ${gl_bai}访问日志实时监控    ${gl_bufan}14. ${gl_bai}错误日志实时监控"
         echo -e "${gl_bufan}15. ${gl_bai}查看证书路径        ${gl_bufan}16. ${gl_bai}查询指定证书过期"
+        echo -e "${gl_bufan}17. ${gl_bai}Certbot证书申请      ${gl_bufan}18. ${gl_bai}ACME证书申请"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
         echo -e "${gl_huang}【网关与建站】${gl_bai}"
-        echo -e "${gl_bufan}17. ${gl_bai}切换网关            ${gl_bufan}18. ${gl_bai}查看所有nginx服务"
-        echo -e "${gl_hong}19. ${gl_bai}反代配置(域名)      ${gl_hong}20. ${gl_bai}反代配置(静态)"
-        echo -e "${gl_hong}    注: 19/20 从 gitee 拉取远程脚本执行${gl_bai}"
-        echo -e "${gl_bufan}21. ${gl_bai}LDNMP 一键建站      ${gl_bufan}22. ${gl_bai}批量检查所有证书"
+        echo -e "${gl_bufan}19. ${gl_bai}切换网关            ${gl_bufan}20. ${gl_bai}查看所有nginx服务"
+        echo -e "${gl_hong}21. ${gl_bai}反代配置(域名)      ${gl_hong}22. ${gl_bai}反代配置(静态)"
+        echo -e "${gl_bufan}23. ${gl_bai}LDNMP 一键建站      ${gl_bufan}24. ${gl_bai}批量检查所有证书"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
         echo -e "${gl_lv}b.  ${gl_bai}手动备份配置        ${gl_hong}r.  ${gl_bai}一键回滚配置"
@@ -58856,18 +58857,579 @@ linux_nginx_menu() {
         14) monitor_nginx_error_logs ;;                                      # 错误日志实时监控
         15) show_ssl_certificate_paths ;;                                    # 查看证书路径
         16) check_ssl_certificate_expiry ;;                                  # 查询指定证书过期
-        17) gateway_menu ;;                                                  # 切换网关
-        18) extract_nginx_links_simple "/etc/nginx/conf.d" ;;                # 查看所有nginx服务
-        19) mf_run_remote "https://gitee.com/meimolihan/script/raw/master/sh/nginx/create_nginx_conf.sh" ;;     # 反代配置(域名)[远程脚本]
-        20) mf_run_remote "https://gitee.com/meimolihan/script/raw/master/sh/nginx/create_nginx_html_conf.sh" ;; # 反代配置(静态)[远程脚本]
-        21) linux_ldnmp ;;                                                   # LDNMP 一键建站
-        22) view_cert_expiry ;;                                              # 批量检查所有证书
+        17) mf_certbot_menu || continue ;;                                   # Certbot证书申请
+        18) mf_acme_menu || continue ;;                                      # ACME证书申请
+        19) gateway_menu ;;                                                  # 切换网关
+        20) extract_nginx_links_simple "/etc/nginx/conf.d" ;;                # 查看所有nginx服务
+        21) mf_run_remote "https://gitee.com/meimolihan/script/raw/master/sh/nginx/create_nginx_conf.sh" ;;     # 反代配置(域名)[远程脚本]
+        22) mf_run_remote "https://gitee.com/meimolihan/script/raw/master/sh/nginx/create_nginx_html_conf.sh" ;; # 反代配置(静态)[远程脚本]
+        23) linux_ldnmp ;;                                                   # LDNMP 一键建站
+        24) view_cert_expiry ;;                                              # 批量检查所有证书
         b | B | 24) nginx_ops_backup_menu ;;                                 # 手动备份配置
         r | R | 23) nginx_ops_rollback_menu ;;                               # 一键回滚配置
         66) install_nginx ;;                                                 # 安装Nginx
         99) uninstall_nginx || continue ;;                                   # 卸载Nginx
         0) cancel_return "主菜单"; mobufan ;;
         00 | 000 | 0000) exit_script ;;
+        *) handle_invalid_input ;;
+        esac
+    done
+}
+
+# ===== Certbot / acme.sh 证书申请菜单（参考 certbot-dns / certbot-api / acme.sh 文档）=====
+
+# 顶部状态摘要：证书工具安装情况 + Let's Encrypt 证书数量
+mf_ssl_tools_summary() {
+    local certbot_state="${gl_hong}未安装${gl_bai}" acme_state="${gl_hong}未安装${gl_bai}" cert_count=0
+    if command -v certbot &>/dev/null; then
+        certbot_state="${gl_lv}$(certbot --version 2>/dev/null | head -n1)${gl_bai}"
+    fi
+    local acme_bin
+    if acme_bin=$(mf_acme_bin); then
+        acme_state="${gl_lv}$("$acme_bin" --version 2>/dev/null | head -n1)${gl_bai}"
+    fi
+    [[ -d /etc/letsencrypt/live ]] && cert_count=$(find /etc/letsencrypt/live -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l)
+    echo -e "${gl_bai}证书工具：Certbot ${certbot_state}  |  acme.sh ${acme_state}  |  LE证书 ${gl_huang}${cert_count}${gl_bai}"
+}
+
+# 子菜单分支统一收尾：主动取消(3/130)不暂停，其余补分隔线并暂停
+mf_ssl_menu_finish() {
+    local rc=$?
+    [[ "$rc" -eq 3 || "$rc" -eq 130 ]] && return 3
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    break_end
+    return 0
+}
+
+# 计算 PEM 证书剩余天数；无法解析时返回非零
+mf_ssl_days_left() {
+    local cert_file="$1" end_date end_ts now_ts
+    command -v openssl &>/dev/null || return 1
+    end_date=$(openssl x509 -enddate -noout -in "$cert_file" 2>/dev/null | cut -d= -f2) || return 1
+    [[ -n "$end_date" ]] || return 1
+    end_ts=$(date -d "$end_date" +%s 2>/dev/null) || return 1
+    now_ts=$(date +%s)
+    echo $(( (end_ts - now_ts) / 86400 ))
+}
+
+# 列出 /etc/letsencrypt/live 下证书及剩余天数
+mf_letsencrypt_cert_list() {
+    [[ -d /etc/letsencrypt/live ]] || { log_info "未找到 /etc/letsencrypt/live，尚无 Certbot 证书"; return 0; }
+    local d cert days found=0
+    for d in /etc/letsencrypt/live/*; do
+        [[ -d "$d" && -f "$d/fullchain.pem" ]] || continue
+        found=1
+        cert="$d/fullchain.pem"
+        if days=$(mf_ssl_days_left "$cert"); then
+            printf "%s%-28s\t剩余 %s 天%s\n" "$gl_bai" "$(basename "$d")" "$days" "$gl_bai"
+        else
+            printf "%s%-28s\t到期时间未知%s\n" "$gl_bai" "$(basename "$d")" "$gl_bai"
+        fi
+    done
+    [[ "$found" -eq 1 ]] || log_info "/etc/letsencrypt/live 下暂无证书"
+}
+
+# 获取 acme.sh 可执行路径（优先用户主目录安装）
+mf_acme_bin() {
+    if [[ -x "$HOME/.acme.sh/acme.sh" ]]; then
+        printf '%s' "$HOME/.acme.sh/acme.sh"
+    elif command -v acme.sh &>/dev/null; then
+        command -v acme.sh
+    else
+        return 1
+    fi
+}
+
+# ===== Certbot 子面板 =====
+
+mf_certbot_status() {
+    echo -e "${gl_huang}>>> 当前状态${gl_bai}"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    if command -v certbot &>/dev/null; then
+        echo -e "${gl_bai}Certbot：${gl_lv}已安装${gl_bai}  $(certbot --version 2>/dev/null | head -n1)"
+        if certbot plugins 2>/dev/null | grep -q 'dns-cloudflare'; then
+            echo -e "${gl_bai}DNS插件：${gl_lv}dns-cloudflare 可用${gl_bai}"
+        else
+            echo -e "${gl_bai}DNS插件：${gl_hong}未检测到 dns-cloudflare${gl_bai}"
+        fi
+    else
+        echo -e "${gl_bai}Certbot：${gl_hong}未安装${gl_bai}  ${gl_huang}按 1 安装${gl_bai}"
+    fi
+    if [[ -f /etc/letsencrypt/cloudflare.ini ]]; then
+        local perm
+        perm=$(stat -c %a /etc/letsencrypt/cloudflare.ini 2>/dev/null || echo "?")
+        if [[ "$perm" == "600" ]]; then
+            echo -e "${gl_bai}CF凭据：${gl_lv}已配置${gl_bai} (/etc/letsencrypt/cloudflare.ini，权限 600)"
+        else
+            echo -e "${gl_bai}CF凭据：${gl_hong}已配置但权限为 ${perm}${gl_bai} (应为 600)"
+        fi
+    else
+        echo -e "${gl_bai}CF凭据：${gl_huang}未配置${gl_bai} (按 2 写入 Cloudflare API Token)"
+    fi
+    if crontab -l 2>/dev/null | grep -qF 'certbot renew'; then
+        echo -e "${gl_bai}自动续签：${gl_lv}已配置${gl_bai}"
+    else
+        echo -e "${gl_bai}自动续签：${gl_huang}未配置${gl_bai} (按 7 配置)"
+    fi
+    mf_letsencrypt_cert_list
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+}
+
+mf_certbot_install() {
+    mf_is_root || { log_error "该操作需要 root 权限"; return 1; }
+    if command -v certbot &>/dev/null; then
+        log_ok "Certbot 已安装：$(certbot --version 2>/dev/null | head -n1)"
+        return 0
+    fi
+    if command -v apt-get &>/dev/null; then
+        mf_pkg_install certbot python3-certbot-dns-cloudflare || return 1
+    elif command -v dnf &>/dev/null || command -v yum &>/dev/null; then
+        mf_pkg_install epel-release || return 1
+        mf_pkg_install certbot python3-certbot-dns-cloudflare || return 1
+    elif command -v apk &>/dev/null; then
+        mf_pkg_install certbot py3-certbot-dns-cloudflare || return 1
+    else
+        log_error "当前发行版未匹配自动安装方式，请按 certbot-dns / certbot-api 文档手动安装"
+        return 1
+    fi
+    command -v certbot &>/dev/null || { log_error "Certbot 安装后仍不可用"; return 1; }
+    log_ok "Certbot 安装完成：$(certbot --version 2>/dev/null | head -n1)"
+}
+
+mf_certbot_cf_credentials() {
+    mf_is_root || { log_error "该操作需要 root 权限"; return 1; }
+    log_info "请在 Cloudflare API Tokens 创建 Token，权限设为 Zone - DNS - Edit，资源指定目标域名"
+    local token tmp
+    read -r -e -p "$(echo -e "${gl_bai}请输入 Cloudflare API Token (${gl_huang}0${gl_bai}返回): ")" token || return 130
+    [[ "$token" == "00" || "$token" == "000" || "$token" == "0000" ]] && exit_script
+    [[ -z "$token" || "$token" == "0" ]] && return 3
+    mkdir -p /etc/letsencrypt || { log_error "创建目录失败"; return 1; }
+    tmp=$(mktemp) || { log_error "创建临时文件失败"; return 1; }
+    chmod 600 "$tmp" || { rm -f "$tmp"; log_error "设置凭据权限失败"; return 1; }
+    printf 'dns_cloudflare_api_token = %s\n' "$token" > "$tmp" || { rm -f "$tmp"; log_error "写入凭据失败"; return 1; }
+    mv -f "$tmp" /etc/letsencrypt/cloudflare.ini || { rm -f "$tmp"; log_error "保存凭据失败"; return 1; }
+    chmod 600 /etc/letsencrypt/cloudflare.ini
+    log_ok "已保存 Cloudflare 凭据至 /etc/letsencrypt/cloudflare.ini (权限 600)"
+}
+
+mf_certbot_issue_api() {
+    mf_is_root || { log_error "该操作需要 root 权限"; return 1; }
+    command -v certbot &>/dev/null || { log_error "未安装 Certbot，请先按 1 安装"; return 1; }
+    [[ -f /etc/letsencrypt/cloudflare.ini ]] || { log_error "未配置 Cloudflare 凭据，请先按 2 配置"; return 1; }
+    local domains email confirm
+    read -r -e -p "$(echo -e "${gl_bai}请输入域名，多个用空格分隔 (如 ${gl_huang}example.com *.example.com${gl_bai}) (${gl_huang}0${gl_bai}返回): ")" domains || return 130
+    [[ "$domains" == "00" || "$domains" == "000" || "$domains" == "0000" ]] && exit_script
+    [[ -z "$domains" || "$domains" == "0" ]] && return 3
+    read -r -e -p "$(echo -e "${gl_bai}请输入联系邮箱 (${gl_huang}0${gl_bai}返回): ")" email || return 130
+    [[ -z "$email" || "$email" == "0" ]] && return 3
+    read -r -e -p "$(echo -e "${gl_bai}使用测试环境避免频率限制？(${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" confirm || return 130
+    case "$confirm" in
+        [Yy]) ;;
+        [Nn]|"") ;;
+        *) handle_y_n || return 2 ;;
+    esac
+    local -a domain_arr=() args=(certonly --dns-cloudflare
+        --dns-cloudflare-credentials /etc/letsencrypt/cloudflare.ini
+        --dns-cloudflare-propagation-seconds 60
+        --agree-tos --non-interactive --email "$email")
+    [[ "$confirm" =~ ^[Yy]$ ]] && args+=(--test-cert)
+    read -r -a domain_arr <<< "$domains"
+    [[ "${#domain_arr[@]}" -gt 0 ]] || { log_error "未解析到有效域名"; return 1; }
+    local d
+    for d in "${domain_arr[@]}"; do args+=(-d "$d"); done
+    log_info "正在通过 Cloudflare DNS-01 申请证书，传播等待 60 秒..."
+    certbot "${args[@]}" || { log_error "证书申请失败，请检查 Token 权限、DNS 传播与 Let's Encrypt 频率限制"; return 1; }
+    log_ok "证书申请完成，证书路径：/etc/letsencrypt/live/<主域名>/"
+}
+
+mf_certbot_issue_manual() {
+    mf_is_root || { log_error "该操作需要 root 权限"; return 1; }
+    command -v certbot &>/dev/null || { log_error "未安装 Certbot，请先按 1 安装"; return 1; }
+    local domains
+    read -r -e -p "$(echo -e "${gl_bai}请输入域名，多个用空格分隔 (如 ${gl_huang}example.com *.example.com${gl_bai}) (${gl_huang}0${gl_bai}返回): ")" domains || return 130
+    [[ "$domains" == "00" || "$domains" == "000" || "$domains" == "0000" ]] && exit_script
+    [[ -z "$domains" || "$domains" == "0" ]] && return 3
+    local -a domain_arr=() args=(certonly --manual --preferred-challenges dns
+        --register-unsafely-without-email --agree-tos)
+    read -r -a domain_arr <<< "$domains"
+    [[ "${#domain_arr[@]}" -gt 0 ]] || { log_error "未解析到有效域名"; return 1; }
+    local d
+    for d in "${domain_arr[@]}"; do args+=(-d "$d"); done
+    log_info "按提示在 DNS 面板添加 _acme-challenge 的 TXT 记录，验证生效后回车继续"
+    certbot "${args[@]}" || { log_error "手动 DNS 验证申请失败"; return 1; }
+    log_ok "证书申请完成"
+}
+
+mf_certbot_view_certs() {
+    if command -v certbot &>/dev/null; then
+        certbot certificates 2>/dev/null || mf_letsencrypt_cert_list
+    else
+        mf_letsencrypt_cert_list
+    fi
+}
+
+mf_certbot_renew() {
+    mf_is_root || { log_error "该操作需要 root 权限"; return 1; }
+    command -v certbot &>/dev/null || { log_error "未安装 Certbot，请先按 1 安装"; return 1; }
+    local sub_choice
+    while true; do
+        echo -e ""
+        echo -e "${gl_huang}>>> Certbot 续签${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        echo -e "${gl_bufan}1.  ${gl_bai}测试续签 (--dry-run)      ${gl_bufan}2.  ${gl_bai}强制续签 (--force-renewal)"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        echo -e "${gl_huang}0.  ${gl_bai}返回Certbot菜单          ${gl_hong}00. ${gl_bai}退出脚本"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" sub_choice || return 130
+        case "$sub_choice" in
+        1)
+            log_info "正在测试续签（不会实际签发）..."
+            certbot renew --dry-run || { log_error "续签测试失败"; mf_ssl_menu_finish; continue; }
+            log_ok "续签测试通过"
+            mf_ssl_menu_finish
+            ;;
+        2)
+            log_info "正在强制续签所有证书..."
+            certbot renew --force-renewal || { log_error "强制续签失败"; mf_ssl_menu_finish; continue; }
+            log_ok "强制续签完成"
+            mf_ssl_menu_finish
+            ;;
+        0|"") return 3 ;;
+        00|000|0000) exit_script ;;
+        *) handle_invalid_input ;;
+        esac
+    done
+}
+
+mf_certbot_auto_renew() {
+    mf_is_root || { log_error "该操作需要 root 权限"; return 1; }
+    local hook_dir="/etc/letsencrypt/renewal-hooks/deploy"
+    local hook_file="$hook_dir/reload.sh"
+    local cron_job="0 3 * * * certbot renew --quiet"
+    mkdir -p "$hook_dir" || { log_error "创建续签钩子目录失败"; return 1; }
+    local tmp
+    tmp=$(mktemp) || { log_error "创建临时文件失败"; return 1; }
+    cat > "$tmp" <<'EOF'
+#!/bin/bash
+nginx -s reload 2>/dev/null
+EOF
+    chmod 755 "$tmp" || { rm -f "$tmp"; log_error "设置钩子权限失败"; return 1; }
+    mv -f "$tmp" "$hook_file" || { rm -f "$tmp"; log_error "保存续签钩子失败"; return 1; }
+    log_ok "已配置续签后重载 Nginx 钩子：$hook_file"
+    if crontab -l 2>/dev/null | grep -qF "$cron_job"; then
+        log_ok "每日续签检查任务已存在"
+    else
+        (crontab -l 2>/dev/null; echo "$cron_job") | crontab - || { log_error "写入 crontab 失败"; return 1; }
+        log_ok "已添加每日 03:00 续签检查任务"
+    fi
+}
+
+mf_certbot_manage() {
+    mf_is_root || { log_error "该操作需要 root 权限"; return 1; }
+    command -v certbot &>/dev/null || { log_error "未安装 Certbot，请先按 1 安装"; return 1; }
+    local sub_choice cert_name
+    while true; do
+        echo -e ""
+        echo -e "${gl_huang}>>> Certbot 证书管理${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        echo -e "${gl_bufan}1.  ${gl_bai}删除指定证书          ${gl_bufan}2.  ${gl_bai}查看申请日志"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        echo -e "${gl_huang}0.  ${gl_bai}返回Certbot菜单       ${gl_hong}00. ${gl_bai}退出脚本"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" sub_choice || return 130
+        case "$sub_choice" in
+        1)
+            mf_letsencrypt_cert_list
+            read -r -e -p "$(echo -e "${gl_bai}请输入要删除的证书名 (${gl_huang}0${gl_bai}返回): ")" cert_name || return 130
+            [[ "$cert_name" == "00" || "$cert_name" == "000" || "$cert_name" == "0000" ]] && exit_script
+            [[ -z "$cert_name" || "$cert_name" == "0" ]] && continue
+            certbot delete --cert-name "$cert_name" --non-interactive || { log_error "删除证书失败"; mf_ssl_menu_finish; continue; }
+            log_ok "已删除证书：$cert_name"
+            mf_ssl_menu_finish
+            ;;
+        2)
+            if [[ -f /var/log/letsencrypt/letsencrypt.log ]]; then
+                timeout 300 tail -f /var/log/letsencrypt/letsencrypt.log
+            else
+                log_warn "未找到 /var/log/letsencrypt/letsencrypt.log"
+            fi
+            mf_ssl_menu_finish
+            ;;
+        0|"") return 3 ;;
+        00|000|0000) exit_script ;;
+        *) handle_invalid_input ;;
+        esac
+    done
+}
+
+mf_certbot_menu() {
+    local choice
+    while true; do
+        clear
+        echo -e ""
+        echo -e "${gl_zi}>>> Certbot 证书申请${gl_bai}"
+        mf_certbot_status
+        echo -e "${gl_huang}【安装与凭据】${gl_bai}"
+        echo -e "${gl_bufan}1.  ${gl_bai}安装Certbot及DNS插件   ${gl_bufan}2.  ${gl_bai}配置Cloudflare API凭据"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        echo -e "${gl_huang}【申请与续签】${gl_bai}"
+        echo -e "${gl_bufan}3.  ${gl_bai}API自动申请证书        ${gl_bufan}4.  ${gl_bai}手动DNS验证申请"
+        echo -e "${gl_bufan}5.  ${gl_bai}查看证书与到期时间     ${gl_bufan}6.  ${gl_bai}测试/强制续签"
+        echo -e "${gl_bufan}7.  ${gl_bai}配置自动续签与重载     ${gl_bufan}8.  ${gl_bai}删除证书 / 查看日志"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        echo -e "${gl_huang}0.  ${gl_bai}返回Web管理           ${gl_hong}00. ${gl_bai}退出脚本"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" choice || return 130
+        case "$choice" in
+        1) mf_certbot_install; mf_ssl_menu_finish ;;
+        2) mf_certbot_cf_credentials; mf_ssl_menu_finish ;;
+        3) mf_certbot_issue_api; mf_ssl_menu_finish ;;
+        4) mf_certbot_issue_manual; mf_ssl_menu_finish ;;
+        5) mf_certbot_view_certs; mf_ssl_menu_finish ;;
+        6) mf_certbot_renew ;;
+        7) mf_certbot_auto_renew; mf_ssl_menu_finish ;;
+        8) mf_certbot_manage ;;
+        0|"") cancel_return "Web 管理"; return 3 ;;
+        00|000|0000) exit_script ;;
+        *) handle_invalid_input ;;
+        esac
+    done
+}
+
+# ===== acme.sh 子面板 =====
+
+mf_acme_status() {
+    local acme_bin
+    echo -e "${gl_huang}>>> 当前状态${gl_bai}"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    if acme_bin=$(mf_acme_bin); then
+        echo -e "${gl_bai}acme.sh：${gl_lv}已安装${gl_bai}  $("$acme_bin" --version 2>/dev/null | head -n1)"
+        echo -e "${gl_bai}安装路径：${gl_huang}${acme_bin}${gl_bai}"
+        if [[ -f "$HOME/.acme.sh/account.conf" ]]; then
+            if grep -q '^CF_Key=' "$HOME/.acme.sh/account.conf" 2>/dev/null; then
+                echo -e "${gl_bai}CF API凭据：${gl_lv}已配置${gl_bai} (权限 $(stat -c %a "$HOME/.acme.sh/account.conf" 2>/dev/null || echo '?'))"
+            else
+                echo -e "${gl_bai}CF API凭据：${gl_huang}未配置${gl_bai} (按 2 写入 CF_Key / CF_Email)"
+            fi
+            local ca
+            ca=$(grep '^DEFAULT_ACME_SERVER=' "$HOME/.acme.sh/account.conf" 2>/dev/null | tail -n1 | cut -d= -f2- | tr -d '\047')
+            echo -e "${gl_bai}默认CA：${gl_huang}${ca:-默认(Let us Encrypt)}${gl_bai}"
+        else
+            echo -e "${gl_bai}CF API凭据：${gl_huang}未配置${gl_bai}"
+        fi
+        echo -e "${gl_bai}已管理证书：${gl_huang}$("$acme_bin" --list 2>/dev/null | tail -n +2 | grep -c '^[^[:space:]]' || echo 0)${gl_bai}"
+    else
+        echo -e "${gl_bai}acme.sh：${gl_hong}未安装${gl_bai}  ${gl_huang}按 1 安装${gl_bai}"
+    fi
+    if crontab -l 2>/dev/null | grep -qF 'acme.sh --cron'; then
+        echo -e "${gl_bai}自动续签：${gl_lv}已配置${gl_bai}"
+    else
+        echo -e "${gl_bai}自动续签：${gl_huang}未配置${gl_bai} (安装时自动写入，可用 acme.sh --upgrade --auto-upgrade 恢复)"
+    fi
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+}
+
+mf_acme_install() {
+    mf_is_root || { log_error "该操作需要 root 权限"; return 1; }
+    local acme_bin
+    if acme_bin=$(mf_acme_bin); then
+        log_ok "acme.sh 已安装：$("$acme_bin" --version 2>/dev/null | head -n1)"
+        return 0
+    fi
+    local email tmp
+    read -r -e -p "$(echo -e "${gl_bai}请输入 ACME 账户邮箱 (${gl_huang}0${gl_bai}返回): ")" email || return 130
+    [[ "$email" == "00" || "$email" == "000" || "$email" == "0000" ]] && exit_script
+    [[ -z "$email" || "$email" == "0" ]] && return 3
+    command -v curl &>/dev/null || { log_error "未找到 curl，无法下载安装脚本"; return 1; }
+    tmp=$(mktemp) || { log_error "创建临时文件失败"; return 1; }
+    if ! mf_curl_download "$tmp" "https://get.acme.sh"; then
+        rm -f "$tmp"
+        log_error "下载 acme.sh 安装脚本失败"
+        return 1
+    fi
+    sh "$tmp" -s "email=$email" || { rm -f "$tmp"; log_error "acme.sh 安装失败"; return 1; }
+    rm -f "$tmp"
+    if acme_bin=$(mf_acme_bin); then
+        log_ok "acme.sh 安装完成：$("$acme_bin" --version 2>/dev/null | head -n1)"
+    else
+        log_error "安装后未找到 ~/.acme.sh/acme.sh"
+        return 1
+    fi
+}
+
+mf_acme_cf_credentials() {
+    mf_is_root || { log_error "该操作需要 root 权限"; return 1; }
+    mf_acme_bin >/dev/null || { log_error "未安装 acme.sh，请先按 1 安装"; return 1; }
+    local cf_key cf_email tmp account_conf="$HOME/.acme.sh/account.conf"
+    log_info "请准备 Cloudflare API Token（权限 Zone - DNS - Edit）与账户邮箱"
+    read -r -e -p "$(echo -e "${gl_bai}请输入 Cloudflare API Token (${gl_huang}0${gl_bai}返回): ")" cf_key || return 130
+    [[ "$cf_key" == "00" || "$cf_key" == "000" || "$cf_key" == "0000" ]] && exit_script
+    [[ -z "$cf_key" || "$cf_key" == "0" ]] && return 3
+    read -r -e -p "$(echo -e "${gl_bai}请输入 Cloudflare 账户邮箱 (${gl_huang}0${gl_bai}返回): ")" cf_email || return 130
+    [[ -z "$cf_email" || "$cf_email" == "0" ]] && return 3
+    mkdir -p "$HOME/.acme.sh" && chmod 700 "$HOME/.acme.sh" || { log_error "创建目录失败"; return 1; }
+    tmp=$(mktemp) || { log_error "创建临时文件失败"; return 1; }
+    chmod 600 "$tmp" || { rm -f "$tmp"; log_error "设置权限失败"; return 1; }
+    [[ -f "$account_conf" ]] && grep -vE '^(CF_Key|CF_Email)=' "$account_conf" > "$tmp"
+    printf "CF_Key='%s'\nCF_Email='%s'\n" "$cf_key" "$cf_email" >> "$tmp" || { rm -f "$tmp"; log_error "写入凭据失败"; return 1; }
+    mv -f "$tmp" "$account_conf" || { rm -f "$tmp"; log_error "保存凭据失败"; return 1; }
+    chmod 600 "$account_conf"
+    export CF_Key="$cf_key" CF_Email="$cf_email"
+    log_ok "已写入 Cloudflare API 凭据至 $account_conf (权限 600)"
+}
+
+mf_acme_issue_webroot() {
+    mf_is_root || { log_error "该操作需要 root 权限"; return 1; }
+    local acme_bin
+    acme_bin=$(mf_acme_bin) || { log_error "未安装 acme.sh，请先按 1 安装"; return 1; }
+    local webroot domains
+    read -r -e -p "$(echo -e "${gl_bai}请输入网站根目录 (${gl_huang}0${gl_bai}返回): ")" webroot || return 130
+    [[ "$webroot" == "00" || "$webroot" == "000" || "$webroot" == "0000" ]] && exit_script
+    [[ -z "$webroot" || "$webroot" == "0" ]] && return 3
+    [[ -d "$webroot" ]] || { log_error "目录不存在：$webroot"; return 1; }
+    read -r -e -p "$(echo -e "${gl_bai}请输入域名，多个用空格分隔 (${gl_huang}0${gl_bai}返回): ")" domains || return 130
+    [[ "$domains" == "00" || "$domains" == "000" || "$domains" == "0000" ]] && exit_script
+    [[ -z "$domains" || "$domains" == "0" ]] && return 3
+    local -a domain_arr=() args=("$acme_bin" --issue -w "$webroot")
+    read -r -a domain_arr <<< "$domains"
+    [[ "${#domain_arr[@]}" -gt 0 ]] || { log_error "未解析到有效域名"; return 1; }
+    local d
+    for d in "${domain_arr[@]}"; do args+=(-d "$d"); done
+    "${args[@]}" || { log_error "Webroot 模式签发失败，请确认 80 端口可访问且域名已解析"; return 1; }
+    log_ok "证书签发完成，可用 5 安装到 Nginx 路径"
+}
+
+mf_acme_issue_dns() {
+    mf_is_root || { log_error "该操作需要 root 权限"; return 1; }
+    local acme_bin
+    acme_bin=$(mf_acme_bin) || { log_error "未安装 acme.sh，请先按 1 安装"; return 1; }
+    local account_conf="$HOME/.acme.sh/account.conf"
+    [[ -f "$account_conf" ]] && grep -q '^CF_Key=' "$account_conf" 2>/dev/null || { log_error "未配置 Cloudflare API 凭据，请先按 2 配置"; return 1; }
+    local domains
+    read -r -e -p "$(echo -e "${gl_bai}请输入域名，支持通配符 (如 ${gl_huang}example.com *.example.com${gl_bai}) (${gl_huang}0${gl_bai}返回): ")" domains || return 130
+    [[ "$domains" == "00" || "$domains" == "000" || "$domains" == "0000" ]] && exit_script
+    [[ -z "$domains" || "$domains" == "0" ]] && return 3
+    local -a domain_arr=() args=("$acme_bin" --issue --dns dns_cf)
+    read -r -a domain_arr <<< "$domains"
+    [[ "${#domain_arr[@]}" -gt 0 ]] || { log_error "未解析到有效域名"; return 1; }
+    local d
+    for d in "${domain_arr[@]}"; do args+=(-d "$d"); done
+    log_info "正在通过 Cloudflare DNS API 签发证书..."
+    "${args[@]}" || { log_error "DNS API 签发失败，请检查 Token 权限与 DNS 生效情况"; return 1; }
+    log_ok "证书签发完成，可用 5 安装到 Nginx 路径"
+}
+
+mf_acme_install_cert() {
+    mf_is_root || { log_error "该操作需要 root 权限"; return 1; }
+    local acme_bin
+    acme_bin=$(mf_acme_bin) || { log_error "未安装 acme.sh，请先按 1 安装"; return 1; }
+    local domain key_file crt_file
+    read -r -e -p "$(echo -e "${gl_bai}请输入已签发证书的主域名 (${gl_huang}0${gl_bai}返回): ")" domain || return 130
+    [[ "$domain" == "00" || "$domain" == "000" || "$domain" == "0000" ]] && exit_script
+    [[ -z "$domain" || "$domain" == "0" ]] && return 3
+    mkdir -p /etc/nginx/keyfile || { log_error "创建证书目录失败"; return 1; }
+    key_file="/etc/nginx/keyfile/${domain}.key"
+    crt_file="/etc/nginx/keyfile/${domain}.crt"
+    "$acme_bin" --install-cert -d "$domain" \
+        --key-file "$key_file" \
+        --fullchain-file "$crt_file" \
+        --reloadcmd "nginx -s reload" || { log_error "安装证书失败，请确认该域名已签发"; return 1; }
+    log_ok "证书已安装：${gl_huang}$crt_file${gl_bai} / ${gl_huang}$key_file${gl_bai}"
+}
+
+mf_acme_list_certs() {
+    local acme_bin
+    acme_bin=$(mf_acme_bin) || { log_error "未安装 acme.sh，请先按 1 安装"; return 1; }
+    "$acme_bin" --list
+}
+
+mf_acme_renew() {
+    mf_is_root || { log_error "该操作需要 root 权限"; return 1; }
+    local acme_bin
+    acme_bin=$(mf_acme_bin) || { log_error "未安装 acme.sh，请先按 1 安装"; return 1; }
+    local domain
+    read -r -e -p "$(echo -e "${gl_bai}输入要续期的域名，留空则续期全部 (${gl_huang}0${gl_bai}返回): ")" domain || return 130
+    [[ "$domain" == "00" || "$domain" == "000" || "$domain" == "0000" ]] && exit_script
+    [[ "$domain" == "0" ]] && return 3
+    if [[ -z "$domain" ]]; then
+        log_info "正在续期所有证书..."
+        "$acme_bin" --renew-all || { log_error "续期失败"; return 1; }
+    else
+        log_info "正在强制续期：$domain"
+        "$acme_bin" --renew -d "$domain" --force || { log_error "续期失败"; return 1; }
+    fi
+    log_ok "续期完成"
+}
+
+mf_acme_manage() {
+    mf_is_root || { log_error "该操作需要 root 权限"; return 1; }
+    local acme_bin
+    acme_bin=$(mf_acme_bin) || { log_error "未安装 acme.sh，请先按 1 安装"; return 1; }
+    local sub_choice domain server
+    while true; do
+        echo -e ""
+        echo -e "${gl_huang}>>> acme.sh 证书管理${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        echo -e "${gl_bufan}1.  ${gl_bai}设置默认CA服务商       ${gl_bufan}2.  ${gl_bai}删除已管理证书"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        echo -e "${gl_huang}0.  ${gl_bai}返回ACME菜单          ${gl_hong}00. ${gl_bai}退出脚本"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" sub_choice || return 130
+        case "$sub_choice" in
+        1)
+            log_info "可选：letsencrypt / zerossl / buypass"
+            read -r -e -p "$(echo -e "${gl_bai}请输入CA名称 (${gl_huang}0${gl_bai}返回): ")" server || return 130
+            [[ "$server" == "00" || "$server" == "000" || "$server" == "0000" ]] && exit_script
+            [[ -z "$server" || "$server" == "0" ]] && continue
+            "$acme_bin" --set-default-ca --server "$server" || { log_error "设置默认 CA 失败"; mf_ssl_menu_finish; continue; }
+            log_ok "默认 CA 已设为：$server"
+            mf_ssl_menu_finish
+            ;;
+        2)
+            "$acme_bin" --list
+            read -r -e -p "$(echo -e "${gl_bai}请输入要删除的域名 (${gl_huang}0${gl_bai}返回): ")" domain || return 130
+            [[ "$domain" == "00" || "$domain" == "000" || "$domain" == "0000" ]] && exit_script
+            [[ -z "$domain" || "$domain" == "0" ]] && continue
+            "$acme_bin" --remove -d "$domain" || { log_error "删除证书失败"; mf_ssl_menu_finish; continue; }
+            log_ok "已删除证书：$domain"
+            mf_ssl_menu_finish
+            ;;
+        0|"") return 3 ;;
+        00|000|0000) exit_script ;;
+        *) handle_invalid_input ;;
+        esac
+    done
+}
+
+mf_acme_menu() {
+    local choice
+    while true; do
+        clear
+        echo -e ""
+        echo -e "${gl_zi}>>> ACME 证书申请 (acme.sh)${gl_bai}"
+        mf_acme_status
+        echo -e "${gl_huang}【安装与凭据】${gl_bai}"
+        echo -e "${gl_bufan}1.  ${gl_bai}安装acme.sh            ${gl_bufan}2.  ${gl_bai}配置Cloudflare DNS API"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        echo -e "${gl_huang}【签发与部署】${gl_bai}"
+        echo -e "${gl_bufan}3.  ${gl_bai}Webroot模式签发        ${gl_bufan}4.  ${gl_bai}DNS API签发(泛域名)"
+        echo -e "${gl_bufan}5.  ${gl_bai}安装证书到Nginx路径     ${gl_bufan}6.  ${gl_bai}查看已管理证书"
+        echo -e "${gl_bufan}7.  ${gl_bai}续期证书               ${gl_bufan}8.  ${gl_bai}设置CA / 删除证书"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        echo -e "${gl_huang}0.  ${gl_bai}返回Web管理           ${gl_hong}00. ${gl_bai}退出脚本"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" choice || return 130
+        case "$choice" in
+        1) mf_acme_install; mf_ssl_menu_finish ;;
+        2) mf_acme_cf_credentials; mf_ssl_menu_finish ;;
+        3) mf_acme_issue_webroot; mf_ssl_menu_finish ;;
+        4) mf_acme_issue_dns; mf_ssl_menu_finish ;;
+        5) mf_acme_install_cert; mf_ssl_menu_finish ;;
+        6) mf_acme_list_certs; mf_ssl_menu_finish ;;
+        7) mf_acme_renew; mf_ssl_menu_finish ;;
+        8) mf_acme_manage ;;
+        0|"") cancel_return "Web 管理"; return 3 ;;
+        00|000|0000) exit_script ;;
         *) handle_invalid_input ;;
         esac
     done
