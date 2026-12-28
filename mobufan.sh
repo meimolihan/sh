@@ -1,5 +1,5 @@
 #!/bin/bash
-sh_v="2.4.0"
+sh_v="2.4.2"
 
 # ===== 统一退出码常量（E01）=====
 readonly MF_EXIT_OK=0
@@ -41081,7 +41081,7 @@ mf_gh_proxy_menu() {
 }
 
 # ===== 数据持久化文件管理（系统工具 75）=====
-# 管理 $MF_STATE_DIR 下的 19 项状态文件，遵循 N06–N09 / N30 / N72
+# 管理 $MF_STATE_DIR 下的 20 项状态文件，遵循 N06–N09 / N30 / N72
 # MF_STATE_FILES_META 五段格式: 名称|期望权限|字段格式|用途|脱敏规则
 # 脱敏规则: none 明文 / field:N 按 | 分段掩码第 N 段 / password= 掩码该前缀行
 #           dir:deny 目录禁止明文查看 / head:N 仅显示前 N 行 / key:K 掩码指定键值
@@ -41105,6 +41105,7 @@ MF_STATE_FILES_META=(
     "known_hosts|600|known_hosts 格式|独立主机密钥库|head:30"
     "smbcredentials/|700|凭据目录|SMB 持久凭据目录|dir:deny"
     "smb_cred_<IP>|600|username=/password=|单台 SMB 临时凭据|password="
+    "nginx-ssl.conf|600|KEY=VALUE（MF_SSL_* / MF_PROXY_LISTEN_PORT）|Nginx 反代上次证书与外网端口|none"
 )
 
 mf_state_files_stat() {
@@ -41165,7 +41166,7 @@ mf_state_files_describe() {
     return 0
 }
 
-# 返回选中项编号（1..19），由调用方按 MF_STATE_FILES_META 解析全部字段
+# 返回选中项编号（1..20），由调用方按 MF_STATE_FILES_META 解析全部字段
 mf_state_files_pick() {
     mf_state_init || return 1
     local entry name want fmt desc mask i=0 choice
@@ -41390,7 +41391,7 @@ mf_state_files_clean_tmp() {
     while IFS= read -r -d '' f; do
         tmp_files+=("$f")
     done < <(find "$MF_STATE_DIR" -maxdepth 1 -type f \
-        \( -name '.paths.*' -o -name '.gh_candidates.*' -o -name '.gh_proxy.*' \) -print0 2>/dev/null)
+        \( -name '.paths.*' -o -name '.gh_candidates.*' -o -name '.gh_proxy.*' -o -name 'nginx-ssl.conf.*' \) -print0 2>/dev/null)
     if (( ${#tmp_files[@]} == 0 )); then
         log_ok "未发现临时残留文件"
         return 0
@@ -41430,7 +41431,7 @@ mf_state_files_menu() {
             [[ -e "$MF_STATE_DIR/$name" ]] && (( present += 1 ))
         done
         tmp_count=$(find "$MF_STATE_DIR" -maxdepth 1 -type f \
-            \( -name '.paths.*' -o -name '.gh_candidates.*' -o -name '.gh_proxy.*' \) 2>/dev/null | wc -l)
+            \( -name '.paths.*' -o -name '.gh_candidates.*' -o -name '.gh_proxy.*' -o -name 'nginx-ssl.conf.*' \) 2>/dev/null | wc -l)
         echo -e "${gl_bai}状态目录: ${gl_lv}${MF_STATE_DIR}${gl_bai}"
         echo -e "${gl_bai}已登记文件: ${gl_lv}${present}${gl_bai}/${gl_lv}$(( ${#MF_STATE_FILES_META[@]} - 1 ))${gl_bai}    ${gl_bai}临时残留: ${gl_hui}${tmp_count}${gl_bai}"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -41441,7 +41442,7 @@ mf_state_files_menu() {
         echo -e "${gl_bufan}5.${gl_bai} 清理临时残留文件"
         echo -e "${gl_bufan}6.${gl_bai} 打包备份状态目录"
         echo -e "${gl_bufan}7.${gl_bai} 从备份包恢复（覆盖现有配置，高危）"
-        echo -e "${gl_bufan}8.${gl_bai} 查看 19 项状态文件说明与格式"
+        echo -e "${gl_bufan}8.${gl_bai} 查看 20 项状态文件说明与格式"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.${gl_bai} 返回系统工具    ${gl_hong}00.${gl_bai} 退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -41516,7 +41517,7 @@ mf_state_files_menu() {
             ;;
         8)
             echo -e ""
-            echo -e "${gl_huang}>>> 19 项状态文件说明与格式${gl_bai}"
+            echo -e "${gl_huang}>>> 20 项状态文件说明与格式${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             mf_state_files_describe
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -59686,11 +59687,64 @@ mf_ssl_scan_cert_pairs() {
     done
 }
 
+# 21/22 上次选择持久化：root 下默认 /root/.mobufan/nginx-ssl.conf（统一状态层 mf_state）
+mf_nginx_ssl_conf_path() {
+    printf '%s' "${MF_NGINX_SSL_CONF:-$(mf_state_dir)/nginx-ssl.conf}"
+}
+
+mf_nginx_ssl_conf_get() {
+    local key="$1" conf
+    conf=$(mf_nginx_ssl_conf_path)
+    [[ -f "$conf" ]] || return 1
+    sed -n "s/^${key}=//p" "$conf" | tail -n1
+}
+
+mf_nginx_ssl_conf_set() {
+    local update_key="$1" update_val="$2" conf tmp dir line k v
+    local -A data=()
+    case "$update_key" in
+        MF_SSL_CERT|MF_SSL_KEY|MF_SSL_BASE_DOMAIN|MF_PROXY_LISTEN_PORT) ;;
+        *) log_error "无效的状态键：$update_key"; return 1 ;;
+    esac
+    conf=$(mf_nginx_ssl_conf_path)
+    dir=$(dirname "$conf")
+    mkdir -p "$dir" || { log_error "创建状态目录失败：$dir"; return 1; }
+    chmod 700 "$dir" 2>/dev/null || true
+    if [[ -f "$conf" ]]; then
+        while IFS= read -r line || [[ -n "$line" ]]; do
+            line="${line//$'\r'/}"
+            [[ "$line" =~ ^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]] || continue
+            k="${BASH_REMATCH[1]}"; v="${BASH_REMATCH[2]}"
+            case "$k" in
+                MF_SSL_CERT|MF_SSL_KEY|MF_SSL_BASE_DOMAIN|MF_PROXY_LISTEN_PORT) data["$k"]="$v" ;;
+            esac
+        done < "$conf"
+    fi
+    data["$update_key"]="$update_val"
+    tmp=$(mktemp "${conf}.XXXXXX") || { log_error "创建临时状态文件失败"; return 1; }
+    {
+        for k in MF_SSL_CERT MF_SSL_KEY MF_SSL_BASE_DOMAIN MF_PROXY_LISTEN_PORT; do
+            [[ -n "${data[$k]:-}" ]] && printf '%s=%s\n' "$k" "${data[$k]}"
+        done
+        :
+    } > "$tmp" || { rm -f "$tmp"; log_error "写入状态文件失败"; return 1; }
+    chmod 600 "$tmp"
+    mv -f "$tmp" "$conf" || { rm -f "$tmp"; log_error "保存状态文件失败"; return 1; }
+    return 0
+}
+
 # 编号列出所有可用证书并让用户选择；结果写入全局 MF_PROXY_CERT / MF_PROXY_KEY / MF_PROXY_BASE_DOMAIN
-# 返回码：0 成功、3 主动取消、130 EOF、1 失败
+# 有上次记录时回车沿用，q/00 取消；返回码：0 成功、3 主动取消、130 EOF、1 失败
 mf_ssl_pick_cert_for_proxy() {
     local -a pairs=()
-    local line cert key base days idx=0 choice
+    local line cert key base days idx=0 choice has_saved=0
+    local saved_cert saved_key saved_base
+    saved_cert=$(mf_nginx_ssl_conf_get MF_SSL_CERT)
+    saved_key=$(mf_nginx_ssl_conf_get MF_SSL_KEY)
+    if [[ -s "$saved_cert" && -s "$saved_key" ]]; then
+        saved_base=$(mf_ssl_base_domain_from_cert "$saved_cert") || saved_base=""
+        [[ -n "$saved_base" ]] && has_saved=1
+    fi
     MF_PROXY_CERT=""; MF_PROXY_KEY=""; MF_PROXY_BASE_DOMAIN=""
     while IFS= read -r line; do
         [[ -n "$line" ]] && pairs+=("$line")
@@ -59718,8 +59772,23 @@ mf_ssl_pick_cert_for_proxy() {
         done
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     fi
-    read -r -e -p "$(echo -e "${gl_bai}请选择证书序号（${gl_lv}0${gl_bai}=手动输入路径，${gl_huang}回车${gl_bai}=取消）: ")" choice || return 130
-    [[ -z "$choice" ]] && return 3
+    if [[ "$has_saved" -eq 1 ]]; then
+        echo -e "${gl_hui}上次选择：${gl_lv}${saved_base}${gl_hui}（${saved_cert}），回车直接沿用${gl_bai}"
+        read -r -e -p "$(echo -e "${gl_bai}请选择证书序号（${gl_lv}0${gl_bai}=手动输入路径，${gl_huang}回车${gl_bai}=沿用上次，${gl_hong}q${gl_bai}=取消）: ")" choice || return 130
+        if [[ -z "$choice" ]]; then
+            MF_PROXY_CERT="$saved_cert"
+            MF_PROXY_KEY="$saved_key"
+            MF_PROXY_BASE_DOMAIN="$saved_base"
+            log_ok "沿用上次证书域名：$saved_base"
+            log_info "证书：$saved_cert"
+            log_info "私钥：$saved_key"
+            return 0
+        fi
+    else
+        read -r -e -p "$(echo -e "${gl_bai}请选择证书序号（${gl_lv}0${gl_bai}=手动输入路径，${gl_huang}回车${gl_bai}=取消）: ")" choice || return 130
+        [[ -z "$choice" ]] && return 3
+    fi
+    [[ "$choice" == "q" || "$choice" == "Q" || "$choice" == "00" ]] && return 3
     if [[ "$choice" == "0" ]]; then
         read -r -e -p "$(echo -e "${gl_bai}请输入证书文件完整路径: ")" cert || return 130
         [[ -s "$cert" ]] || { log_error "证书文件不存在：$cert"; return 1; }
@@ -59739,6 +59808,9 @@ mf_ssl_pick_cert_for_proxy() {
     MF_PROXY_CERT="$cert"
     MF_PROXY_KEY="$key"
     MF_PROXY_BASE_DOMAIN="$base"
+    mf_nginx_ssl_conf_set MF_SSL_CERT "$cert" || log_warn "未能记住证书选择（不影响本次配置）"
+    mf_nginx_ssl_conf_set MF_SSL_KEY "$key" || log_warn "未能记住私钥路径（不影响本次配置）"
+    mf_nginx_ssl_conf_set MF_SSL_BASE_DOMAIN "$base" || log_warn "未能记住证书域名（不影响本次配置）"
     log_ok "已选证书域名：$base"
     log_info "证书：$cert"
     log_info "私钥：$key"
@@ -59930,7 +60002,9 @@ EOF
 # 主动取消返回 3 / EOF 返回 130，菜单分支据此不触发 break_end
 mf_nginx_proxy_wizard() {
     local mode="$1" prefix="" domain="" listen_port="" backend_proto="" backend_ip="" backend_port="" svc_name=""
-    local base_domain="" default_port="" sub_dom="" pub_url=""
+    local base_domain="" default_port="" sub_dom="" pub_url="" saved_port=""
+    saved_port=$(mf_nginx_ssl_conf_get MF_PROXY_LISTEN_PORT)
+    [[ "$saved_port" =~ ^[0-9]+$ ]] && (( saved_port >= 1 && saved_port <= 65535 )) || saved_port="443"
     root_use || return 1
     command -v nginx &>/dev/null || { log_error "未检测到 Nginx，请先在主菜单选择安装 Nginx（菜单 66）"; return 1; }
     mf_ssl_pick_cert_for_proxy || return $?
@@ -59959,9 +60033,10 @@ mf_nginx_proxy_wizard() {
     echo -e ""
     echo -e "${gl_huang}>>> 外网访问端口与后端服务${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-    read -r -e -p "$(echo -e "${gl_bai}请输入外网访问端口（即 Nginx HTTPS 监听端口，默认 ${gl_huang}443${gl_bai}）: ")" listen_port || return 130
-    listen_port="${listen_port:-443}"
+    read -r -e -p "$(echo -e "${gl_bai}请输入外网访问端口（即 Nginx HTTPS 监听端口，默认 ${gl_huang}${saved_port}${gl_bai}，回车沿用）: ")" listen_port || return 130
+    listen_port="${listen_port:-$saved_port}"
     [[ "$listen_port" =~ ^[0-9]+$ ]] && (( listen_port >= 1 && listen_port <= 65535 )) || { log_error "外网访问端口不合法：$listen_port"; return 1; }
+    mf_nginx_ssl_conf_set MF_PROXY_LISTEN_PORT "$listen_port" || log_warn "未能记住外网访问端口（不影响本次配置）"
     read -r -e -p "$(echo -e "${gl_bai}请选择后端协议（${gl_huang}1${gl_bai}=http / ${gl_huang}2${gl_bai}=https，默认 ${gl_huang}http${gl_bai}）: ")" backend_proto || return 130
     case "$backend_proto" in
         1|http|HTTP) backend_proto="http" ;;
