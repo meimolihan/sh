@@ -1,5 +1,5 @@
 #!/bin/bash
-sh_v="2.3.0"
+sh_v="2.3.2"
 
 # ===== 统一退出码常量（E01）=====
 readonly MF_EXIT_OK=0
@@ -41071,13 +41071,18 @@ mf_gh_proxy_menu() {
 }
 
 # ===== 数据持久化文件管理（系统工具 75）=====
-# 管理 $MF_STATE_DIR 下的 14 项状态文件，遵循 N06–N09 / N30 / N72
+# 管理 $MF_STATE_DIR 下的 19 项状态文件，遵循 N06–N09 / N30 / N72
 # MF_STATE_FILES_META 五段格式: 名称|期望权限|字段格式|用途|脱敏规则
 # 脱敏规则: none 明文 / field:N 按 | 分段掩码第 N 段 / password= 掩码该前缀行
 #           dir:deny 目录禁止明文查看 / head:N 仅显示前 N 行 / key:K 掩码指定键值
 MF_STATE_FILES_META=(
     "paths.conf|600|KEY=VALUE|全局路径配置（BACKUP_ROOT / COMPOSE_ROOT）|none"
-    "bark.env|600|KEY=VALUE（BARK_* / COMPOSE_DIR）|Bark 通知共享配置（Docker/Compose/PVE）|key:BARK_KEY"
+    "bark/|700|配置子目录|Bark 通知配置专用子目录|dir:deny"
+    "bark/docker_bark.env|600|KEY=VALUE（BARK_*）|Docker Bark 通知专用配置|key:BARK_KEY"
+    "bark/compose_bark.env|600|KEY=VALUE（BARK_* / COMPOSE_DIR）|Compose Bark 通知专用配置|key:BARK_KEY"
+    "bark/pve_bark.env|600|KEY=VALUE（BARK_*）|PVE Bark 通知专用配置|key:BARK_KEY"
+    "bark/linux_bark.env|600|KEY=VALUE（BARK_*）|Linux Bark 通知专用配置|key:BARK_KEY"
+    "linux_bark.conf|600|KEY=VALUE（CPU_WARN 等阈值）|Linux 巡检 Bark 告警阈值配置|none"
     "gh_proxy.conf|600|前缀,时间戳|GitHub 加速地址缓存（TTL 1800s）|none"
     "gh_proxy_candidates.conf|600|每行一个前缀|GitHub 加速候选清单|none"
     "ssh_connections|600|名称,IP,用户,端口,凭据|SSH 连接表|field:5"
@@ -41150,7 +41155,7 @@ mf_state_files_describe() {
     return 0
 }
 
-# 返回选中项编号（1..14），由调用方按 MF_STATE_FILES_META 解析全部字段
+# 返回选中项编号（1..19），由调用方按 MF_STATE_FILES_META 解析全部字段
 mf_state_files_pick() {
     mf_state_init || return 1
     local entry name want fmt desc mask i=0 choice
@@ -41426,7 +41431,7 @@ mf_state_files_menu() {
         echo -e "${gl_bufan}5.${gl_bai} 清理临时残留文件"
         echo -e "${gl_bufan}6.${gl_bai} 打包备份状态目录"
         echo -e "${gl_bufan}7.${gl_bai} 从备份包恢复（覆盖现有配置，高危）"
-        echo -e "${gl_bufan}8.${gl_bai} 查看 14 项状态文件说明与格式"
+        echo -e "${gl_bufan}8.${gl_bai} 查看 19 项状态文件说明与格式"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.${gl_bai} 返回系统工具    ${gl_hong}00.${gl_bai} 退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -41501,7 +41506,7 @@ mf_state_files_menu() {
             ;;
         8)
             echo -e ""
-            echo -e "${gl_huang}>>> 14 项状态文件说明与格式${gl_bai}"
+            echo -e "${gl_huang}>>> 19 项状态文件说明与格式${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             mf_state_files_describe
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -41563,7 +41568,7 @@ linux_Settings() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_bufan}71. ${gl_bai}展示所有系统信息    ${gl_bufan}72. ${gl_bai}磁盘测试工具"
         echo -e "${gl_bufan}73. ${gl_bai}设置默认备份根目录  ${gl_bufan}74. ${gl_bai}管理GitHub加速链接"
-        echo -e "${gl_bufan}75. ${gl_bai}数据持久化文件管理"
+        echo -e "${gl_bufan}75. ${gl_bai}数据持久化文件管理  ${gl_bufan}76. ${gl_bai}Linux状态通知"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回主菜单          ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -41645,6 +41650,7 @@ linux_Settings() {
         73) mf_backup_root_set ;;               # 设置默认备份根目录
         74) mf_gh_proxy_menu ;;                 # 管理GitHub加速链接
         75) mf_state_files_menu ;;              # 数据持久化文件管理
+        76) mf_linux_bark_menu ;;               # Linux状态通知
         0) cancel_return "主菜单"; mobufan ;;
         00 | 000 | 0000) exit_script ;;
         *) handle_invalid_input ;;
@@ -66531,7 +66537,7 @@ mf_bark_mask_secret() {
 }
 
 mf_bark_env_read() {
-    local env_file="${1:-/root/.mobufan/bark.env}"
+    local env_file="${1:-${BARK_ENV_FILE:-${MF_BARK_ENV_FILE:-}}}"
     MF_BARK_SERVER=""
     MF_BARK_KEY=""
     MF_BARK_ICON=""
@@ -66554,19 +66560,29 @@ mf_bark_env_read() {
 mf_bark_kind_config() {
     MF_BARK_KIND="$1"
     case "$1" in
+        linux)
+            MF_BARK_ENV_FILE="/root/.mobufan/bark/linux_bark.env"
+            MF_BARK_SCRIPT="/usr/local/bin/linux_bark_inst.sh"
+            MF_BARK_INST_NAME="linux_bark_inst.sh"
+            MF_BARK_CRON_MARK="# cmdbox-linux-bark-status"
+            MF_BARK_CRON_LOG="/var/log/linux_bark_cron.log"
+            ;;
         pve)
+            MF_BARK_ENV_FILE="/root/.mobufan/bark/pve_bark.env"
             MF_BARK_SCRIPT="/usr/local/bin/pve_bark_inst.sh"
             MF_BARK_INST_NAME="pve_bark_inst.sh"
             MF_BARK_CRON_MARK="# cmdbox-pve-bark-status"
             MF_BARK_CRON_LOG="/var/log/pve_bark_inst.log"
             ;;
         docker)
+            MF_BARK_ENV_FILE="/root/.mobufan/bark/docker_bark.env"
             MF_BARK_SCRIPT="/usr/local/bin/docker_bark_inst.sh"
             MF_BARK_INST_NAME="docker_bark_inst.sh"
             MF_BARK_CRON_MARK="# cmdbox-docker-bark-status"
             MF_BARK_CRON_LOG="/var/log/docker_bark_inst.log"
             ;;
         compose)
+            MF_BARK_ENV_FILE="/root/.mobufan/bark/compose_bark.env"
             MF_BARK_SCRIPT="/usr/local/bin/compose_bark_inst.sh"
             MF_BARK_INST_NAME="compose_bark_inst.sh"
             MF_BARK_CRON_MARK="# cmdbox-compose-bark-status"
@@ -66592,7 +66608,7 @@ mf_bark_cron_line() {
 }
 
 mf_bark_show_status() {
-    local env_file="${1:-/root/.mobufan/bark.env}"
+    local env_file="${1:-${BARK_ENV_FILE:-$MF_BARK_ENV_FILE}}"
     local cfg_state script_show running_count cron_line
     mf_bark_env_read "$env_file"
     if [[ -f "$env_file" ]]; then
@@ -66639,13 +66655,13 @@ mf_docker_bark_inst_source() {
 # 用法: ./docker_bark_inst.sh [容器名或ID ...]
 #       无传参：检查当前所有运行中的容器（状态 + 资源占用）
 #       传  参：仅检查指定的一个或多个容器
-# 优先级: 位置参数(容器) > 环境变量 > bark.env > 交互输入
+# 优先级: 位置参数(容器) > 环境变量 > docker_bark.env > 交互输入
 # 环境变量:
 #   BARK_SERVER           Bark 服务器地址
 #   BARK_KEY              Bark 设备 Key
 #   BARK_ICON             通知图标 URL
-#   BARK_ENV_FILE         配置文件路径 (默认 /root/.mobufan/bark.env)
-# 配置文件: /root/.mobufan/bark.env  (BARK_SERVER / BARK_KEY / BARK_ICON)
+#   BARK_ENV_FILE         配置文件路径 (默认 /root/.mobufan/bark/docker_bark.env)
+# 配置文件: /root/.mobufan/bark/docker_bark.env  (BARK_SERVER / BARK_KEY / BARK_ICON)
 #           只有交互输入的值才会写入文件；环境变量为临时覆盖
 # 可 source 后调用: check_docker_container_status [容器名或ID ...]
 # =============================================================================
@@ -66654,23 +66670,13 @@ set -uo pipefail
 
 # ---------- 全局默认值（幂等赋值） ----------
 BARK_SERVER_DEFAULT="${BARK_SERVER_DEFAULT:-https://api.day.app}"
-BARK_ENV_FILE_DEFAULT="${BARK_ENV_FILE_DEFAULT:-/root/.mobufan/bark.env}"
+BARK_ENV_FILE_DEFAULT="${BARK_ENV_FILE_DEFAULT:-/root/.mobufan/bark/docker_bark.env}"
 GROUP_NAME_DEFAULT="${GROUP_NAME_DEFAULT:-docker-status}"
 
 # ---------- 配置文件保存 ----------
 
 save_bark_env() {
-    local dir old_umask existing_compose_dir=""
-
-    if [[ -f "$BARK_ENV_FILE" ]]; then
-        existing_compose_dir=$(
-            set +u
-            # shellcheck disable=SC1090
-            source "$BARK_ENV_FILE" 2>/dev/null
-            printf '%s' "${COMPOSE_DIR:-}"
-        )
-    fi
-
+    local dir old_umask
     dir="$(dirname "$BARK_ENV_FILE")"
     mkdir -p "$dir"
     chmod 700 "$dir"
@@ -66680,7 +66686,6 @@ save_bark_env() {
         [[ -n "${BARK_SERVER:-}" ]] && printf 'BARK_SERVER=%q\n' "$BARK_SERVER"
         [[ -n "${BARK_KEY:-}" ]]    && printf 'BARK_KEY=%q\n'    "$BARK_KEY"
         printf 'BARK_ICON=%q\n' "${BARK_ICON:-}"
-        [[ -n "$existing_compose_dir" ]] && printf 'COMPOSE_DIR=%q\n' "$existing_compose_dir"
     } > "$BARK_ENV_FILE"
     umask "$old_umask"
     chmod 600 "$BARK_ENV_FILE"
@@ -67047,14 +67052,14 @@ mf_compose_bark_inst_source() {
 # check-docker-status.sh
 # 递归检查 Compose 目录下所有服务的容器状态，生成报告并通过 Bark 推送
 # 用法: ./check-docker-status.sh [目录]
-# 优先级: 位置参数 > 环境变量 > bark.env > 交互输入
+# 优先级: 位置参数 > 环境变量 > compose_bark.env > 交互输入
 # 环境变量:
 #   COMPOSE_DIR           扫描目录 (位置参数优先)
 #   BARK_SERVER           Bark 服务器地址
 #   BARK_KEY              Bark 设备 Key
 #   BARK_ICON             通知图标 URL
-#   BARK_ENV_FILE         配置文件路径 (默认 /root/.mobufan/bark.env)
-# 配置文件: /root/.mobufan/bark.env  (BARK_SERVER / BARK_KEY / BARK_ICON / COMPOSE_DIR)
+#   BARK_ENV_FILE         配置文件路径 (默认 /root/.mobufan/bark/compose_bark.env)
+# 配置文件: /root/.mobufan/bark/compose_bark.env  (BARK_SERVER / BARK_KEY / BARK_ICON / COMPOSE_DIR)
 #           只有交互输入的值才会写入文件；环境变量/传参为临时覆盖
 # 扫描范围: 指定目录的深度 1 和 2 (根目录直接文件 + 一级子目录)
 # =============================================================================
@@ -67063,7 +67068,7 @@ set -uo pipefail
 
 # ---------- 全局默认值（幂等赋值） ----------
 BARK_SERVER_DEFAULT="${BARK_SERVER_DEFAULT:-https://api.day.app}"
-BARK_ENV_FILE_DEFAULT="${BARK_ENV_FILE_DEFAULT:-/root/.mobufan/bark.env}"
+BARK_ENV_FILE_DEFAULT="${BARK_ENV_FILE_DEFAULT:-/root/.mobufan/bark/compose_bark.env}"
 GROUP_NAME_DEFAULT="${GROUP_NAME_DEFAULT:-docker-status}"
 
 # 结果回传变量（避免子 shell 丢失 local）
@@ -67540,8 +67545,9 @@ __CMDBOX_COMPOSE_BARK_INST__
 
 mf_bark_install() {
     root_use || return 1
-    local kind="$1" env_file="${BARK_ENV_FILE:-/root/.mobufan/bark.env}"
+    local kind="$1" env_file
     mf_bark_kind_config "$kind"
+    env_file="${BARK_ENV_FILE:-$MF_BARK_ENV_FILE}"
     clear
     echo -e "${gl_zi}>>> 安装 ${MF_BARK_INST_NAME}${gl_bai}"
     mf_bark_sep
@@ -67562,6 +67568,7 @@ mf_bark_install() {
         docker) mf_docker_bark_inst_source > "$MF_BARK_SCRIPT" ;;
         compose) mf_compose_bark_inst_source > "$MF_BARK_SCRIPT" ;;
         pve) mf_pve_bark_inst_source > "$MF_BARK_SCRIPT" ;;
+        linux) mf_linux_bark_inst_source > "$MF_BARK_SCRIPT" ;;
     esac
     if ! bash -n "$MF_BARK_SCRIPT" 2>/dev/null; then
         log_error "生成的脚本语法检查失败，请检查"
@@ -67610,24 +67617,26 @@ mf_bark_uninstall() {
 }
 
 mf_bark_edit_config() {
-    local env_file="${BARK_ENV_FILE:-/root/.mobufan/bark.env}"
+    local kind="${1:-${MF_BARK_KIND:-docker}}" env_file editor=""
+    mf_bark_kind_config "$kind"
+    env_file="${BARK_ENV_FILE:-$MF_BARK_ENV_FILE}"
     clear
     echo -e "${gl_zi}>>> 编辑配置文件${gl_bai}"
     mf_bark_sep
     mkdir -p "$(dirname "$env_file")"
+    chmod 700 "$(dirname "$env_file")" 2>/dev/null || true
     if [[ ! -f "$env_file" ]]; then
         log_warn "配置文件不存在，将创建新文件: ${gl_huang}${env_file}${gl_bai}"
-        cat > "$env_file" <<'EOF'
-# Bark 通知配置（由 Docker / Compose 通知管理共用）
-# BARK_SERVER=https://api.day.app
-# BARK_KEY=
-# BARK_ICON=
-# COMPOSE_DIR=/vol1/1000/compose
-EOF
+        {
+            printf '# Bark 通知配置（%s_bark 专用）\n' "$kind"
+            printf '# BARK_SERVER=https://api.day.app\n'
+            printf '# BARK_KEY=\n'
+            printf '# BARK_ICON=\n'
+            [[ "$kind" == "compose" ]] && printf '# COMPOSE_DIR=/vol1/1000/compose\n'
+        } > "$env_file"
         chmod 600 "$env_file"
         log_ok "已创建配置模板: ${gl_huang}${env_file}${gl_bai}"
     fi
-    local editor=""
     if command -v nano &>/dev/null; then
         editor="nano"
     elif command -v vim &>/dev/null; then
@@ -67643,6 +67652,7 @@ EOF
     fi
     log_info "使用编辑器打开: ${gl_huang}${env_file}${gl_bai}"
     "$editor" "$env_file"
+    chmod 600 "$env_file" 2>/dev/null || true
     if bash -n "$env_file" 2>/dev/null; then
         log_ok "配置文件语法检查通过"
     else
@@ -67653,7 +67663,9 @@ EOF
 }
 
 mf_bark_delete_config() {
-    local env_file="${BARK_ENV_FILE:-/root/.mobufan/bark.env}"
+    local kind="${1:-${MF_BARK_KIND:-docker}}" env_file
+    mf_bark_kind_config "$kind"
+    env_file="${BARK_ENV_FILE:-$MF_BARK_ENV_FILE}"
     clear
     echo -e "${gl_zi}>>> 删除配置文件${gl_bai}"
     mf_bark_sep
@@ -67664,7 +67676,10 @@ mf_bark_delete_config() {
         return 0
     fi
     log_warn "将删除配置文件: ${gl_huang}${env_file}${gl_bai}"
-    log_info "该配置由 Docker 与 Compose 通知管理共用，删除后两者均受影响"
+    log_info "该配置仅由 ${kind}_bark 使用，删除不影响其他 Bark 通知"
+    if [[ "$kind" == "linux" ]]; then
+        log_info "阈值文件 linux_bark.conf 不会被删除"
+    fi
     if ! mf_bark_confirm "确认删除？(${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): "; then
         log_info "已取消删除"
         mf_bark_sep
@@ -67784,7 +67799,7 @@ mf_bark_test() {
             break_end
             return 1
         fi
-    elif ! mf_docker_ready; then
+    elif [[ "$kind" != "linux" ]] && ! mf_docker_ready; then
         log_error "Docker 服务未就绪，请先启动 Docker"
         mf_bark_sep
         break_end
@@ -67798,8 +67813,9 @@ mf_bark_test() {
 }
 
 mf_bark_menu() {
-    local kind="$1" title="$2" env_file="${BARK_ENV_FILE:-/root/.mobufan/bark.env}" choice back_label="Docker管理"
+    local kind="$1" title="$2" env_file choice back_label="Docker管理"
     mf_bark_kind_config "$kind"
+    env_file="${BARK_ENV_FILE:-$MF_BARK_ENV_FILE}"
     [[ "$kind" == "pve" ]] && back_label="PVE 管理"
     while true; do
         clear
@@ -67817,8 +67833,8 @@ mf_bark_menu() {
         case "$choice" in
             1) mf_bark_install "$kind" ;;
             2) mf_bark_uninstall "$kind" ;;
-            3) mf_bark_edit_config ;;
-            4) mf_bark_delete_config ;;
+            3) mf_bark_edit_config "$kind" ;;
+            4) mf_bark_delete_config "$kind" ;;
             5) mf_bark_cron_add "$kind" ;;
             6) mf_bark_cron_delete "$kind" ;;
             7) mf_bark_test "$kind" ;;
@@ -67844,21 +67860,12 @@ mf_pve_bark_inst_source() {
 set -uo pipefail
 
 BARK_SERVER_DEFAULT="${BARK_SERVER_DEFAULT:-https://api.day.app}"
-BARK_ENV_FILE_DEFAULT="${BARK_ENV_FILE_DEFAULT:-/root/.mobufan/bark.env}"
+BARK_ENV_FILE_DEFAULT="${BARK_ENV_FILE_DEFAULT:-/root/.mobufan/bark/pve_bark.env}"
 GROUP_NAME_DEFAULT="${GROUP_NAME_DEFAULT:-pve-status}"
 PVE_NODE="${PVE_NODE:-$(hostname -s 2>/dev/null || hostname)}"
 
 save_bark_env() {
-    local dir old_umask existing_compose_dir=""
-
-    if [[ -f "$BARK_ENV_FILE" ]]; then
-        existing_compose_dir=$(
-            set +u
-            source "$BARK_ENV_FILE" 2>/dev/null
-            printf '%s' "${COMPOSE_DIR:-}"
-        )
-    fi
-
+    local dir old_umask
     dir="$(dirname "$BARK_ENV_FILE")"
     mkdir -p "$dir"
     chmod 700 "$dir"
@@ -67868,7 +67875,6 @@ save_bark_env() {
         [[ -n "${BARK_SERVER:-}" ]] && printf 'BARK_SERVER=%q\n' "$BARK_SERVER"
         [[ -n "${BARK_KEY:-}" ]]    && printf 'BARK_KEY=%q\n'    "$BARK_KEY"
         printf 'BARK_ICON=%q\n' "${BARK_ICON:-}"
-        [[ -n "$existing_compose_dir" ]] && printf 'COMPOSE_DIR=%q\n' "$existing_compose_dir"
     } > "$BARK_ENV_FILE"
     umask "$old_umask"
     chmod 600 "$BARK_ENV_FILE"
@@ -68286,6 +68292,896 @@ __CMDBOX_PVE_BARK_INST__
 
 mf_pve_bark_menu() {
     mf_bark_menu "pve" "PVE通知管理"
+}
+
+
+MF_LINUX_CONF_DEFAULT="${LINUX_CONF_DEFAULT:-/root/.mobufan/linux_bark.conf}"
+MF_LINUX_STATUS_LOG_DEFAULT="${BARK_STATUS_LOG:-/var/log/linux_bark_status.log}"
+
+mf_linux_bark_inst_source() {
+    cat <<'__CMDBOX_LINUX_BARK_INST__'
+#!/bin/bash
+set -uo pipefail
+
+BARK_SERVER_DEFAULT="${BARK_SERVER_DEFAULT:-https://api.day.app}"
+BARK_ENV_FILE_DEFAULT="${BARK_ENV_FILE_DEFAULT:-/root/.mobufan/bark/linux_bark.env}"
+LINUX_CONF_DEFAULT="${LINUX_CONF_DEFAULT:-/root/.mobufan/linux_bark.conf}"
+BARK_REPORT_LOG_DEFAULT="${BARK_REPORT_LOG_DEFAULT:-/var/log/linux_bark_status.log}"
+GROUP_NAME_DEFAULT="${GROUP_NAME_DEFAULT:-linux-status}"
+HOST_NAME="${HOST_NAME:-$(hostname -s 2>/dev/null || hostname 2>/dev/null || echo unknown)}"
+
+# ============ 阈值默认值（可被 linux_bark.conf 覆盖） ============
+CPU_WARN=85        # CPU 使用率 % 警告线
+MEM_WARN=85        # 内存使用率 % 警告线
+SWAP_WARN=80       # Swap 使用率 % 警告线
+DISK_WARN=85       # 磁盘使用率 % 警告线
+INODE_WARN=80      # inode 使用率 % 警告线
+TEMP_WARN=80       # 温度 °C 警告线
+LOAD_FACTOR=2      # 负载警告线 = CPU 核数 × LOAD_FACTOR
+ZOMBIE_WARN=0      # 僵尸进程数量警告线（0 = 出现即警告）
+NET_WARN=0         # 网卡累计流量 GiB 警告线（0 = 不检查）
+CONN_WARN=0        # ESTABLISHED 连接数警告线（0 = 不检查）
+HARD_OFFSET=10     # 超过「警告线 + HARD_OFFSET」判定为异常
+
+ESC=$(printf '\033')
+LOG_FILE=""
+
+# ====================== Bark 配置 ======================
+save_bark_env() {
+    local dir old_umask
+    dir="$(dirname "$BARK_ENV_FILE")"
+    mkdir -p "$dir"
+    chmod 700 "$dir" 2>/dev/null || true
+    old_umask=$(umask)
+    umask 077
+    {
+        [[ -n "${BARK_SERVER:-}" ]] && printf 'BARK_SERVER=%q\n' "$BARK_SERVER"
+        [[ -n "${BARK_KEY:-}" ]]    && printf 'BARK_KEY=%q\n'    "$BARK_KEY"
+        printf 'BARK_ICON=%q\n' "${BARK_ICON:-}"
+    } > "$BARK_ENV_FILE"
+    umask "$old_umask"
+    chmod 600 "$BARK_ENV_FILE" 2>/dev/null || true
+}
+
+validate_bark_config() {
+    if [[ -z "${BARK_KEY:-}" ]]; then
+        echo "配置无效: BARK_KEY 为空"
+        return 1
+    fi
+    if [[ "$BARK_KEY" =~ [[:space:]] ]]; then
+        echo "配置无效: BARK_KEY 包含空白字符"
+        return 1
+    fi
+    if [[ ! "${BARK_SERVER:-}" =~ ^https?:// ]]; then
+        echo "配置无效: BARK_SERVER 必须以 http:// 或 https:// 开头 (当前: ${BARK_SERVER:-空})"
+        return 1
+    fi
+    return 0
+}
+
+validate_bark_icon() {
+    if [[ -z "${BARK_ICON:-}" ]]; then
+        return 0
+    fi
+    if [[ ! "$BARK_ICON" =~ ^https?:// ]]; then
+        echo "配置无效: BARK_ICON 必须以 http:// 或 https:// 开头 (当前: $BARK_ICON)"
+        return 1
+    fi
+    return 0
+}
+
+interactive_bark_config() {
+    local need_core="${1:-1}"
+    echo
+    echo "=================================================="
+    echo "Bark 配置 ($BARK_ENV_FILE)"
+    echo "=================================================="
+    while true; do
+        if [[ "$need_core" == 1 ]]; then
+            read -rp "Bark 服务器地址 [${BARK_SERVER:-$BARK_SERVER_DEFAULT}]: " input_server
+            BARK_SERVER="${input_server:-${BARK_SERVER:-$BARK_SERVER_DEFAULT}}"
+
+            read -rsp "Bark 设备 Key (直接回车跳过推送): " input_key
+            echo
+            BARK_KEY="${input_key:-${BARK_KEY:-}}"
+
+            if [[ -z "$BARK_KEY" ]]; then
+                echo "未输入 Key，跳过 Bark 推送。"
+                return 1
+            fi
+        fi
+
+        read -rp "通知图标 URL [${BARK_ICON:-无}] (直接回车忽略): " input_icon
+        BARK_ICON="$input_icon"
+
+        local ok=1
+        if [[ "$need_core" == 1 ]] && ! validate_bark_config; then
+            ok=0
+        fi
+        if ! validate_bark_icon; then
+            ok=0
+        fi
+
+        if [[ $ok -eq 1 ]]; then
+            save_bark_env
+            echo "配置已保存到 $BARK_ENV_FILE (权限 600)"
+            return 0
+        fi
+        echo "配置无效，请重新输入。"
+        echo
+    done
+}
+
+# ====================== 阈值配置 ======================
+is_num() {
+    [[ "${1:-}" =~ ^[0-9]+([.][0-9]+)?$ ]]
+}
+
+load_linux_conf() {
+    local conf="${LINUX_CONF:-$LINUX_CONF_DEFAULT}"
+    local _cpu=$CPU_WARN _mem=$MEM_WARN _swap=$SWAP_WARN _disk=$DISK_WARN
+    local _inode=$INODE_WARN _temp=$TEMP_WARN _load=$LOAD_FACTOR
+    local _zombie=$ZOMBIE_WARN _net=$NET_WARN _conn=$CONN_WARN
+
+    [[ -f "$conf" ]] || return 0
+    if ! bash -n "$conf" 2>/dev/null; then
+        echo "警告: $conf 语法错误，已使用默认阈值" >&2
+        return 0
+    fi
+
+    set +u
+    # shellcheck disable=SC1090
+    source "$conf" 2>/dev/null
+    set -u
+
+    is_num "$CPU_WARN"    || CPU_WARN=$_cpu
+    is_num "$MEM_WARN"    || MEM_WARN=$_mem
+    is_num "$SWAP_WARN"   || SWAP_WARN=$_swap
+    is_num "$DISK_WARN"   || DISK_WARN=$_disk
+    is_num "$INODE_WARN"  || INODE_WARN=$_inode
+    is_num "$TEMP_WARN"   || TEMP_WARN=$_temp
+    is_num "$LOAD_FACTOR" || LOAD_FACTOR=$_load
+    is_num "$ZOMBIE_WARN" || ZOMBIE_WARN=$_zombie
+    is_num "$NET_WARN"    || NET_WARN=$_net
+    is_num "$CONN_WARN"   || CONN_WARN=$_conn
+    return 0
+}
+
+# ====================== 输出与配色 ======================
+init_colors() {
+    if [[ -t 1 ]]; then
+        C_R=$'\033[38;5;9m'
+        C_G=$'\033[38;5;10m'
+        C_Y=$'\033[38;5;11m'
+        C_B=$'\033[38;5;32m'
+        C_C=$'\033[38;5;14m'
+        C_D=$'\033[38;5;59m'
+        C_W=$'\033[38;5;15m'
+        C_0=$'\033[0m'
+    else
+        C_R="" C_G="" C_Y="" C_B="" C_C="" C_D="" C_W="" C_0=""
+    fi
+}
+
+init_log() {
+    local dir
+    LOG_FILE="${BARK_REPORT_LOG:-$BARK_REPORT_LOG_DEFAULT}"
+    dir="$(dirname "$LOG_FILE")"
+    mkdir -p "$dir" 2>/dev/null || true
+    if [[ ! -w "$dir" ]]; then
+        LOG_FILE="/tmp/linux_bark_status.log"
+    fi
+    {
+        echo ""
+        echo "==================== $(date '+%Y-%m-%d %H:%M:%S') ===================="
+    } >> "$LOG_FILE" 2>/dev/null || LOG_FILE="/tmp/linux_bark_status.log"
+}
+
+# 屏幕带颜色输出，同时把去色后的内容追加到报告日志
+say() {
+    printf '%b\n' "$*"
+    printf '%b\n' "$*" | sed "s/${ESC}\[[0-9;]*m//g" >> "$LOG_FILE" 2>/dev/null || true
+}
+
+say_raw() {
+    printf '%s\n' "$*"
+    printf '%s\n' "$*" >> "$LOG_FILE" 2>/dev/null || true
+}
+
+section() {
+    say ""
+    say "${C_C}── $1 ${C_D}──────────────────────────────${C_0}"
+}
+
+dot() {
+    case "$1" in
+        ok)   printf '%s●%s' "$C_G" "$C_0" ;;
+        warn) printf '%s●%s' "$C_Y" "$C_0" ;;
+        bad)  printf '%s●%s' "$C_R" "$C_0" ;;
+        *)    printf '%s○%s' "$C_D" "$C_0" ;;
+    esac
+}
+
+# 数值判定：v>=hard → bad，v>=warn → warn，否则 ok
+judge_num() {
+    awk -v v="${1:-0}" -v w="${2:-0}" -v h="${3:-0}" 'BEGIN{
+        if (h > 0 && v + 0 >= h + 0) print "bad";
+        else if (v + 0 >= w + 0) print "warn";
+        else print "ok";
+    }'
+}
+
+# 字节/KB 转可读单位（入参为 KB）
+fmt_kb() {
+    awk -v k="${1:-0}" 'BEGIN{
+        v = k * 1024;
+        if (v <= 0) { print "0 B"; exit }
+        split("B KiB MiB GiB TiB PiB", u, " ");
+        i = 1;
+        while (v >= 1024 && i < 6) { v = v / 1024; i++ }
+        if (i == 1) printf "%d %s", v, u[1];
+        else printf "%.1f %s", v, u[i];
+    }'
+}
+
+pct() {
+    awk -v a="${1:-0}" -v b="${2:-0}" 'BEGIN{
+        if (b + 0 <= 0) { print "0.0"; exit }
+        printf "%.1f", (a + 0) * 100 / (b + 0);
+    }'
+}
+
+# ====================== 巡检主体 ======================
+CHECK_TOTAL=0
+CHECK_OK=0
+CHECK_WARN=0
+CHECK_BAD=0
+CHECK_SKIP=0
+PROBLEMS=""
+
+record() {
+    local lv="$1" msg="$2"
+    say "  $(dot "$lv") $msg"
+    case "$lv" in
+        ok)   CHECK_OK=$((CHECK_OK + 1)) ;;
+        warn) CHECK_WARN=$((CHECK_WARN + 1)); PROBLEMS+="警告|${msg}"$'\n' ;;
+        bad)  CHECK_BAD=$((CHECK_BAD + 1));  PROBLEMS+="异常|${msg}"$'\n' ;;
+        *)    CHECK_SKIP=$((CHECK_SKIP + 1)) ;;
+    esac
+}
+
+check_linux_health() {
+    local BARK_ENV_FILE="${BARK_ENV_FILE:-$BARK_ENV_FILE_DEFAULT}"
+    local group_name="$GROUP_NAME_DEFAULT"
+
+    local _env_bark_server="${BARK_SERVER:-}"
+    local _env_bark_key="${BARK_KEY:-}"
+    local _env_bark_icon="${BARK_ICON:-}"
+
+    local BARK_KEY="" BARK_SERVER="$BARK_SERVER_DEFAULT" BARK_ICON=""
+    local CONFIG_VALID=0 ICON_KEY_PRESENT=0 PUSH_ENABLED=0
+
+    if [[ -f "$BARK_ENV_FILE" ]]; then
+        grep -q '^BARK_ICON=' "$BARK_ENV_FILE" && ICON_KEY_PRESENT=1
+        if bash -n "$BARK_ENV_FILE" 2>/dev/null; then
+            set -a
+            # shellcheck disable=SC1090
+            source "$BARK_ENV_FILE"
+            set +a
+        else
+            echo "警告: $BARK_ENV_FILE 语法错误，已忽略" >&2
+        fi
+    else
+        echo "提示: 配置文件不存在: $BARK_ENV_FILE"
+    fi
+
+    [[ -n "$_env_bark_server" ]] && BARK_SERVER="$_env_bark_server"
+    [[ -n "$_env_bark_key" ]] && BARK_KEY="$_env_bark_key"
+    [[ -n "$_env_bark_icon" ]] && BARK_ICON="$_env_bark_icon"
+
+    local _src=""
+    if [[ -n "$_env_bark_key" ]]; then
+        _src="环境变量"
+    elif [[ -f "$BARK_ENV_FILE" && -n "$BARK_KEY" ]]; then
+        _src="$BARK_ENV_FILE"
+    fi
+    [[ -n "$_src" ]] && echo "Bark 配置来源: $_src"
+
+    load_linux_conf
+    init_colors
+    init_log
+
+    if validate_bark_config; then
+        CONFIG_VALID=1
+        echo "Bark 配置有效"
+    else
+        echo "Bark 配置无效，需要配置"
+    fi
+
+    if [[ $CONFIG_VALID -eq 1 ]]; then
+        if ! validate_bark_icon; then
+            if [[ -t 0 ]]; then
+                interactive_bark_config 0
+            else
+                BARK_ICON=""
+            fi
+        elif [[ $ICON_KEY_PRESENT -eq 0 && -z "$_env_bark_icon" && -t 0 ]]; then
+            echo "检测到配置文件缺少通知图标设置，进入补充配置 (可直接回车忽略)。"
+            interactive_bark_config 0
+        fi
+        PUSH_ENABLED=1
+    else
+        if [[ -t 0 ]]; then
+            if interactive_bark_config 1; then
+                PUSH_ENABLED=1
+            fi
+        else
+            echo "非交互环境且 Bark 配置无效，将跳过推送。" >&2
+        fi
+    fi
+    echo
+
+    local kernel_str cores up_s up_d up_h uptime_str
+    kernel_str="$(uname -r 2>/dev/null || echo -)"
+    cores="$(nproc 2>/dev/null || grep -c '^processor' /proc/cpuinfo 2>/dev/null || echo 1)"
+    up_s="$(awk '{print int($1)}' /proc/uptime 2>/dev/null || echo 0)"
+    up_d=$((up_s / 86400))
+    up_h=$(((up_s % 86400) / 3600))
+    uptime_str="${up_d} 天 ${up_h} 小时"
+
+    say "${C_C}Linux 系统健康巡检 · 13 项${C_0}"
+    say "${C_D}阈值: CPU ${CPU_WARN}% / 内存 ${MEM_WARN}% / Swap ${SWAP_WARN}% / 磁盘 ${DISK_WARN}% / inode ${INODE_WARN}% / 温度 ${TEMP_WARN}°C${C_0}"
+    say "${C_D}主机: ${HOST_NAME}　内核: ${kernel_str}　运行: ${uptime_str}　${cores} 核${C_0}"
+    say "${C_D}时间: $(date '+%Y-%m-%d %H:%M:%S')　报告: ${LOG_FILE}${C_0}"
+
+    # ---------------- 资源占用 ----------------
+    section "资源占用"
+
+    # CPU
+    local t1 i1 w1 t2 i2 w2 dt di dw cpu_pct io_pct cpu_lv
+    read -r t1 i1 w1 < <(awk '/^cpu /{s=0; for(i=2;i<=NF;i++) s+=$i; printf "%d %d %d\n", s, $5, $6}' /proc/stat)
+    sleep 1
+    read -r t2 i2 w2 < <(awk '/^cpu /{s=0; for(i=2;i<=NF;i++) s+=$i; printf "%d %d %d\n", s, $5, $6}' /proc/stat)
+    dt=$((t2 - t1)); di=$((i2 - i1)); dw=$((w2 - w1))
+    if (( dt > 0 )); then
+        cpu_pct=$(awk -v d="$dt" -v i="$di" 'BEGIN{printf "%.1f", (d - i) * 100 / d}')
+        io_pct=$(awk -v d="$dt" -v i="$dw" 'BEGIN{printf "%.1f", i * 100 / d}')
+        cpu_lv=$(judge_num "$cpu_pct" "$CPU_WARN" "$(awk -v w="$CPU_WARN" -v o="$HARD_OFFSET" 'BEGIN{printf "%d", w+o}')")
+        record "$cpu_lv" "CPU 使用率：${cpu_pct}%（iowait ${io_pct}%　${cores} 核）"
+    else
+        record skip "CPU 使用率：采样失败（/proc/stat 不可读）"
+    fi
+
+    # 负载
+    local l1 l5 l15 _rest load_warn load_hard load_lv
+    if read -r l1 l5 l15 _rest < /proc/loadavg 2>/dev/null; then
+        load_warn=$(awk -v c="$cores" -v f="$LOAD_FACTOR" 'BEGIN{printf "%.2f", c * f}')
+        load_hard=$(awk -v w="$load_warn" 'BEGIN{printf "%.2f", w * 1.5}')
+        load_lv=$(judge_num "$l1" "$load_warn" "$load_hard")
+        record "$load_lv" "系统负载：${l1} / ${l5} / ${l15}（1/5/15 分钟，警告线 ${load_warn}）"
+    else
+        record skip "系统负载：/proc/loadavg 不可读"
+    fi
+
+    # 内存
+    local mem_total mem_avail mem_pct mem_lv
+    mem_total=$(awk '/^MemTotal:/{print $2}' /proc/meminfo 2>/dev/null)
+    mem_avail=$(awk '/^MemAvailable:/{print $2}' /proc/meminfo 2>/dev/null)
+    if [[ -z "$mem_avail" ]]; then
+        mem_avail=$(awk '/^MemFree:/{f=$2} /^Buffers:/{b=$2} /^Cached:/{c=$2} END{print f+b+c}' /proc/meminfo 2>/dev/null)
+    fi
+    if [[ -n "$mem_total" && -n "$mem_avail" ]]; then
+        mem_pct=$(pct "$((mem_total - mem_avail))" "$mem_total")
+        mem_lv=$(judge_num "$mem_pct" "$MEM_WARN" "$(awk -v w="$MEM_WARN" -v o="$HARD_OFFSET" 'BEGIN{printf "%d", w+o}')")
+        record "$mem_lv" "内存：$(fmt_kb $((mem_total - mem_avail))) / $(fmt_kb "$mem_total")（${mem_pct}%）"
+    else
+        record skip "内存：/proc/meminfo 不可读"
+    fi
+
+    # Swap
+    local swap_total swap_free swap_pct swap_lv
+    swap_total=$(awk '/^SwapTotal:/{print $2}' /proc/meminfo 2>/dev/null)
+    swap_free=$(awk '/^SwapFree:/{print $2}' /proc/meminfo 2>/dev/null)
+    if [[ "${swap_total:-0}" -eq 0 ]]; then
+        record ok "Swap：未启用"
+    elif [[ -n "$swap_total" && -n "$swap_free" ]]; then
+        swap_pct=$(pct "$((swap_total - swap_free))" "$swap_total")
+        swap_lv=$(judge_num "$swap_pct" "$SWAP_WARN" "$(awk -v w="$SWAP_WARN" -v o="$HARD_OFFSET" 'BEGIN{printf "%d", w+o}')")
+        record "$swap_lv" "Swap：$(fmt_kb $((swap_total - swap_free))) / $(fmt_kb "$swap_total")（${swap_pct}%）"
+    else
+        record skip "Swap：/proc/meminfo 不可读"
+    fi
+
+    # ---------------- 磁盘与温度 ----------------
+    section "磁盘与温度"
+
+    local df_rows root_line root_pct root_lv root_fs root_sz root_used
+    df_rows="$(df -P -l -x tmpfs -x devtmpfs -x squashfs -x overlay -x iso9660 2>/dev/null)"
+    root_line="$(printf '%s\n' "$df_rows" | awk 'NR>1 && $6=="/" && $1 ~ /^\/dev\// {print $1"|"$2"|"$3"|"$5; exit}')"
+    if [[ -z "$root_line" ]]; then
+        root_line="$(printf '%s\n' "$df_rows" | awk 'NR>1 && $6=="/" {print $1"|"$2"|"$3"|"$5; exit}')"
+    fi
+    if [[ -n "$root_line" ]]; then
+        IFS='|' read -r root_fs root_sz root_used root_pct <<< "$root_line"
+        root_lv=$(judge_num "${root_pct%\%}" "$DISK_WARN" "$(awk -v w="$DISK_WARN" -v o="$HARD_OFFSET" 'BEGIN{printf "%d", w+o}')")
+        record "$root_lv" "根分区 /（${root_fs}）：$(fmt_kb "$root_used") / $(fmt_kb "$root_sz")（${root_pct}）"
+    else
+        record skip "根分区：df 无输出"
+    fi
+
+    local worst_disk
+    worst_disk="$(printf '%s\n' "$df_rows" | awk 'NR>1 && $6!="/" && $1 ~ /^\/dev\// {
+            p = $5; gsub("%", "", p);
+            if (p + 0 >= max + 0) { max = p; mp = $6; sz = $2; us = $3 }
+        } END{ if (mp != "") print mp"|"sz"|"us"|"max}')"
+    if [[ -n "$worst_disk" ]]; then
+        local d_mp d_sz d_used d_pct d_lv
+        IFS='|' read -r d_mp d_sz d_used d_pct <<< "$worst_disk"
+        d_lv=$(judge_num "$d_pct" "$DISK_WARN" "$(awk -v w="$DISK_WARN" -v o="$HARD_OFFSET" 'BEGIN{printf "%d", w+o}')")
+        record "$d_lv" "数据盘 ${d_mp}：$(fmt_kb "$d_used") / $(fmt_kb "$d_sz")（${d_pct}%，取最差挂载点）"
+    else
+        record ok "数据盘：无额外挂载点"
+    fi
+
+    local worst_inode
+    worst_inode="$(df -P -i -l -x tmpfs -x devtmpfs -x squashfs -x overlay 2>/dev/null | awk '
+        NR>1 {
+            p = $5; gsub("%", "", p);
+            if ($1 ~ /^\/dev\//) {
+                if (p + 0 >= dmax + 0) { dmax = p; dmp = $6 }
+            } else if (p + 0 >= omax + 0) { omax = p; omp = $6 }
+        }
+        END {
+            if (dmp != "") print dmp"|"dmax;
+            else if (omp != "") print omp"|"omax;
+        }')"
+    if [[ -n "$worst_inode" ]]; then
+        local i_mp i_pct i_lv
+        IFS='|' read -r i_mp i_pct <<< "$worst_inode"
+        i_lv=$(judge_num "$i_pct" "$INODE_WARN" "$(awk -v w="$INODE_WARN" -v o="$HARD_OFFSET" 'BEGIN{printf "%d", w+o}')")
+        record "$i_lv" "inode：${i_pct}%（${i_mp} 最差，警告线 ${INODE_WARN}%）"
+    else
+        record skip "inode：df -i 无输出"
+    fi
+
+    # 温度
+    local tf tval tname cpu_t nv_t all_t="" temp_lv temp_desc=""
+    cpu_t=""; nv_t=""
+    for tf in /sys/class/hwmon/hwmon*/temp*_input; do
+        [[ -r "$tf" ]] || continue
+        tval="$(cat "$tf" 2>/dev/null || true)"
+        [[ "$tval" =~ ^[0-9]+$ ]] || continue
+        tval=$((tval / 1000))
+        tname="$(cat "${tf%/*}/name" 2>/dev/null || true)"
+        case "$tname" in
+            coretemp|k10temp|zenpower|cpu_thermal|soc_thermal)
+                if [[ -z "$cpu_t" ]] || (( tval > cpu_t )); then cpu_t=$tval; fi
+                if [[ -z "$all_t" ]] || (( tval > all_t )); then all_t=$tval; fi
+                ;;
+            nvme)
+                if [[ -z "$nv_t" ]] || (( tval > nv_t )); then nv_t=$tval; fi
+                if [[ -z "$all_t" ]] || (( tval > all_t )); then all_t=$tval; fi
+                ;;
+        esac
+    done
+    if [[ -n "$all_t" ]]; then
+        [[ -n "$cpu_t" ]] && temp_desc+="CPU ${cpu_t}°C　"
+        [[ -n "$nv_t" ]] && temp_desc+="NVMe ${nv_t}°C　"
+        temp_desc="${temp_desc%　}"
+        temp_lv=$(judge_num "$all_t" "$TEMP_WARN" "$(awk -v w="$TEMP_WARN" -v o="$HARD_OFFSET" 'BEGIN{printf "%d", w+o}')")
+        record "$temp_lv" "温度：${temp_desc}（最高 ${all_t}°C）"
+    else
+        record skip "温度：未检测到 hwmon 传感器"
+    fi
+
+    # ---------------- 系统事件 ----------------
+    section "系统事件（开机以来）"
+
+    local zombies procs z_lv
+    zombies="$(ps -eo stat= 2>/dev/null | grep -c '^Z' || true)"
+    zombies="${zombies:-0}"
+    procs="$(ls -d /proc/[0-9]* 2>/dev/null | wc -l | tr -d ' ')"
+    procs="${procs:-0}"
+    if (( zombies > 5 )); then
+        z_lv="bad"
+    elif (( zombies > ${ZOMBIE_WARN%.*} )); then
+        z_lv="warn"
+    else
+        z_lv="ok"
+    fi
+    record "$z_lv" "僵尸进程：${zombies} 个（进程总数 ${procs}）"
+
+    local dm oom ioerr mce kern_lv
+    kern_lv="ok"; oom=0; ioerr=0; mce=0
+    if command -v dmesg >/dev/null 2>&1; then
+        dm="$(dmesg 2>/dev/null || true)"
+    fi
+    if [[ -n "${dm:-}" ]]; then
+        oom="$(printf '%s\n' "$dm" | grep -ciE 'out of memory|oom-kill|killed process' 2>/dev/null || true)"
+        ioerr="$(printf '%s\n' "$dm" | grep -ciE 'i/o error|blk_update_request|ext4-fs error|buffer i/o error|xfs.*corrupt' 2>/dev/null || true)"
+        mce="$(printf '%s\n' "$dm" | grep -ciE 'machine check|mce:' 2>/dev/null || true)"
+        oom="${oom:-0}"; ioerr="${ioerr:-0}"; mce="${mce:-0}"
+        if (( oom + ioerr + mce > 0 )); then kern_lv="bad"; fi
+        record "$kern_lv" "内核告警：OOM ${oom}　I/O 错误 ${ioerr}　MCE ${mce}"
+    else
+        record skip "内核告警：dmesg 不可用（需 root 或 kernel.dmesg_restrict=0）"
+    fi
+
+    local failed_units fs_lv
+    if command -v systemctl >/dev/null 2>&1; then
+        failed_units="$(systemctl --failed --no-legend --no-pager 2>/dev/null | grep -c . || true)"
+        failed_units="${failed_units:-0}"
+        if (( failed_units > 0 )); then fs_lv="bad"; else fs_lv="ok"; fi
+        local failed_list=""
+        if (( failed_units > 0 )); then
+            failed_list="$(systemctl --failed --no-legend --no-pager 2>/dev/null | awk '{print $1}' | paste -sd ',' - 2>/dev/null || true)"
+        fi
+        record "$fs_lv" "失败服务：systemd failed ${failed_units} 个${failed_list:+（${failed_list}）}"
+    else
+        record skip "失败服务：未使用 systemd"
+    fi
+
+    # ---------------- 网络与其他 ----------------
+    section "网络与其他"
+
+    local iface rx tx rx_gib tx_gib net_lv net_desc
+    iface="$(ip -o route show default 2>/dev/null | awk '{print $5; exit}')"
+    if [[ -z "$iface" ]]; then
+        iface="$(awk '/^[[:space:]]*0\.0\.0\.0/{print $1; exit}' /proc/net/route 2>/dev/null)"
+    fi
+    if [[ -n "$iface" ]]; then
+        read -r rx tx < <(awk -v n="$iface" '{gsub(":", "", $1); if ($1 == n) printf "%s %s\n", $2, $10}' /proc/net/dev 2>/dev/null)
+        if [[ -n "${rx:-}" ]]; then
+            net_lv="ok"
+            if (( ${NET_WARN%.*} > 0 )); then
+                rx_gib=$(awk -v b="$rx" 'BEGIN{printf "%.2f", b/1024/1024/1024}')
+                tx_gib=$(awk -v b="$tx" 'BEGIN{printf "%.2f", b/1024/1024/1024}')
+                net_lv=$(judge_num "$(awk -v a="$rx_gib" -v b="$tx_gib" 'BEGIN{printf "%.2f", a+b}')" "$NET_WARN" "$(awk -v w="$NET_WARN" -v o="$HARD_OFFSET" 'BEGIN{printf "%d", w+o}')")
+            fi
+            record "$net_lv" "网卡 ${iface}：RX $(fmt_kb $((rx / 1024)))　TX $(fmt_kb $((tx / 1024)))（开机累计）"
+        else
+            record skip "网卡 ${iface}：/proc/net/dev 无该网卡数据"
+        fi
+    else
+        record skip "网卡：未找到默认路由网卡"
+    fi
+
+    local conn tw conn_lv
+    if command -v ss >/dev/null 2>&1; then
+        conn="$(ss -tan 2>/dev/null | awk 'NR>1 && $1=="ESTAB"{c++} END{print c+0}')"
+        tw="$(ss -tan 2>/dev/null | awk 'NR>1 && $1=="TIME-WAIT"{c++} END{print c+0}')"
+    else
+        read -r conn tw < <(awk 'NR>1{if ($4=="01") e++; else if ($4=="06") t++} END{printf "%d %d\n", e+0, t+0}' /proc/net/tcp 2>/dev/null)
+    fi
+    conn="${conn:-0}"; tw="${tw:-0}"
+    conn_lv="ok"
+    if (( ${CONN_WARN%.*} > 0 )); then
+        conn_lv=$(judge_num "$conn" "$CONN_WARN" "$(awk -v w="$CONN_WARN" -v o="$HARD_OFFSET" 'BEGIN{printf "%d", w+o}')")
+    fi
+    record "$conn_lv" "TCP 连接：ESTABLISHED ${conn} 个　TIME_WAIT ${tw} 个"
+
+    # ---------------- 汇总 ----------------
+    CHECK_TOTAL=$((CHECK_OK + CHECK_WARN + CHECK_BAD))
+    local skip_part=""
+    (( CHECK_SKIP > 0 )) && skip_part=" · 跳过 ${CHECK_SKIP}"
+
+    say ""
+    say "${C_C}汇总${C_0}"
+    say "  检查 ${CHECK_TOTAL} 项 · ${C_G}正常 ${CHECK_OK}${C_0} · ${C_Y}警告 ${CHECK_WARN}${C_0} · ${C_R}异常 ${CHECK_BAD}${C_0}${skip_part}"
+
+    if [[ -n "$PROBLEMS" ]]; then
+        say ""
+        say "${C_C}问题明细${C_0}"
+        printf '%s' "$PROBLEMS" | while IFS='|' read -r lv msg; do
+            [[ -z "$lv" ]] && continue
+            if [[ "$lv" == "异常" ]]; then
+                say "  ${C_R}✖ ${msg}${C_0}"
+            else
+                say "  ${C_Y}⚠ ${msg}${C_0}"
+            fi
+        done
+    fi
+
+    say ""
+    say "${C_D}报告已追加: ${LOG_FILE}${C_0}"
+
+    # ---------------- 推送 ----------------
+    if [[ $PUSH_ENABLED -ne 1 ]]; then
+        echo
+        echo "未启用推送 (Bark 配置无效或用户跳过)。"
+        return 0
+    fi
+
+    local push_title push_body ip_addr i
+    ip_addr=""
+    if [[ -n "${iface:-}" ]] && command -v ip >/dev/null 2>&1; then
+        ip_addr="$(ip -4 addr show "$iface" 2>/dev/null | awk '/inet /{print $2; exit}' | cut -d/ -f1)"
+    fi
+
+    if (( CHECK_BAD > 0 )); then
+        push_title="🔴 Linux 巡检 ${CHECK_BAD} 项异常"
+    elif (( CHECK_WARN > 0 )); then
+        push_title="🟡 Linux 巡检 ${CHECK_WARN} 项警告"
+    else
+        push_title="🟢 Linux 巡检全部正常"
+    fi
+
+    push_body="主机: ${HOST_NAME}${ip_addr:+ (${ip_addr})}
+检查: ${CHECK_TOTAL} 项 · 正常 ${CHECK_OK} · 警告 ${CHECK_WARN} · 异常 ${CHECK_BAD}"
+    if [[ -n "$PROBLEMS" ]]; then
+        local count=0
+        while IFS='|' read -r lv msg; do
+            [[ -z "$lv" ]] && continue
+            (( count++ ))
+            (( count > 5 )) && break
+            push_body+=$'\n'"${lv}: ${msg}"
+        done <<< "$PROBLEMS"
+    fi
+    push_body+=$'\n'"报告: ${LOG_FILE}"
+
+    local json_payload
+    if command -v python3 >/dev/null 2>&1; then
+        json_payload=$(printf '%s' "$push_body" | python3 -c '
+import sys, json
+d = {"title": sys.argv[1], "body": sys.stdin.read(), "group": sys.argv[2], "sound": sys.argv[3]}
+if len(sys.argv) > 4 and sys.argv[4]:
+    d["icon"] = sys.argv[4]
+print(json.dumps(d, ensure_ascii=False))
+' "$push_title" "$group_name" "$([[ $CHECK_BAD -gt 0 || $CHECK_WARN -gt 0 ]] && echo alarm || echo bell)" "${BARK_ICON:-}")
+    else
+        local escaped_body escaped_icon icon_part sound
+        escaped_body=$(printf '%s' "$push_body" | sed ':a;N;$!ba;s/\\/\\\\/g; s/"/\\"/g; s/\n/\\n/g')
+        if [[ -n "${BARK_ICON:-}" ]]; then
+            escaped_icon=$(printf '%s' "$BARK_ICON" | sed 's/\\/\\\\/g; s/"/\\"/g')
+            icon_part=",\"icon\":\"$escaped_icon\""
+        else
+            icon_part=""
+        fi
+        if (( CHECK_BAD > 0 || CHECK_WARN > 0 )); then sound="alarm"; else sound="bell"; fi
+        local escaped_title
+        escaped_title=$(printf '%s' "$push_title" | sed 's/\\/\\\\/g; s/"/\\"/g')
+        json_payload=$(printf '{"title":"%s","body":"%s","group":"%s","sound":"%s"%s}' \
+            "$escaped_title" "$escaped_body" "$group_name" "$sound" "$icon_part")
+    fi
+
+    echo
+    if curl -sS -X POST "$BARK_SERVER/$BARK_KEY" \
+        -H 'Content-Type: application/json; charset=utf-8' \
+        -d "$json_payload" >/dev/null 2>&1; then
+        echo "Bark 推送已发送 (服务器: $BARK_SERVER)"
+    else
+        echo "Bark 推送失败，请检查服务器地址和 Key。" >&2
+    fi
+
+    return 0
+}
+
+usage() {
+    cat <<'__CMDBOX_LINUX_BARK_USAGE__'
+Linux 系统健康巡检 + Bark 推送
+
+用法:
+  bash linux_bark_inst.sh              巡检全部 13 项并推送
+  bash linux_bark_inst.sh --health     同无参数，仅健康巡检模块
+  bash linux_bark_inst.sh --help       显示本帮助
+
+环境变量:
+  BARK_SERVER         Bark 服务器地址     (默认 https://api.day.app)
+  BARK_KEY            Bark 设备 Key
+  BARK_ICON           通知图标 URL
+  BARK_ENV_FILE       Bark 配置文件       (默认 /root/.mobufan/bark/linux_bark.env)
+  LINUX_CONF          阈值配置文件        (默认 /root/.mobufan/linux_bark.conf)
+  BARK_REPORT_LOG     报告日志路径        (默认 /var/log/linux_bark_status.log)
+  GROUP_NAME          Bark 分组名         (默认 linux-status)
+__CMDBOX_LINUX_BARK_USAGE__
+}
+
+if [[ "${BASH_SOURCE[0]:-}" == "${0:-}" ]]; then
+    case "${1:-}" in
+        ""|--health|-a|--all|-h)
+            if [[ "${1:-}" == "-h" ]]; then
+                usage
+                exit 0
+            fi
+            check_linux_health
+            exit $?
+            ;;
+        --help|help)
+            usage
+            exit 0
+            ;;
+        *)
+            echo "未知参数: $1" >&2
+            echo
+            usage
+            exit 1
+            ;;
+    esac
+fi
+__CMDBOX_LINUX_BARK_INST__
+}
+
+mf_linux_bark_is_num() {
+    [[ "${1:-}" =~ ^[0-9]+([.][0-9]+)?$ ]]
+}
+
+mf_linux_bark_thresholds_load() {
+    MF_LB_CPU_WARN=85
+    MF_LB_MEM_WARN=85
+    MF_LB_SWAP_WARN=80
+    MF_LB_DISK_WARN=85
+    MF_LB_INODE_WARN=80
+    MF_LB_TEMP_WARN=80
+    MF_LB_LOAD_FACTOR=2
+    MF_LB_ZOMBIE_WARN=0
+    MF_LB_NET_WARN=0
+    MF_LB_CONN_WARN=0
+
+    local conf="${LINUX_CONF:-$MF_LINUX_CONF_DEFAULT}"
+    [[ -f "$conf" ]] || return 0
+    bash -n "$conf" 2>/dev/null || return 0
+
+    local CPU_WARN=$MF_LB_CPU_WARN MEM_WARN=$MF_LB_MEM_WARN SWAP_WARN=$MF_LB_SWAP_WARN
+    local DISK_WARN=$MF_LB_DISK_WARN INODE_WARN=$MF_LB_INODE_WARN TEMP_WARN=$MF_LB_TEMP_WARN
+    local LOAD_FACTOR=$MF_LB_LOAD_FACTOR ZOMBIE_WARN=$MF_LB_ZOMBIE_WARN
+    local NET_WARN=$MF_LB_NET_WARN CONN_WARN=$MF_LB_CONN_WARN
+    # shellcheck disable=SC1090
+    source "$conf" 2>/dev/null || true
+
+    mf_linux_bark_is_num "$CPU_WARN"    && MF_LB_CPU_WARN="$CPU_WARN"
+    mf_linux_bark_is_num "$MEM_WARN"    && MF_LB_MEM_WARN="$MEM_WARN"
+    mf_linux_bark_is_num "$SWAP_WARN"   && MF_LB_SWAP_WARN="$SWAP_WARN"
+    mf_linux_bark_is_num "$DISK_WARN"   && MF_LB_DISK_WARN="$DISK_WARN"
+    mf_linux_bark_is_num "$INODE_WARN"  && MF_LB_INODE_WARN="$INODE_WARN"
+    mf_linux_bark_is_num "$TEMP_WARN"   && MF_LB_TEMP_WARN="$TEMP_WARN"
+    mf_linux_bark_is_num "$LOAD_FACTOR" && MF_LB_LOAD_FACTOR="$LOAD_FACTOR"
+    mf_linux_bark_is_num "$ZOMBIE_WARN" && MF_LB_ZOMBIE_WARN="$ZOMBIE_WARN"
+    mf_linux_bark_is_num "$NET_WARN"    && MF_LB_NET_WARN="$NET_WARN"
+    mf_linux_bark_is_num "$CONN_WARN"   && MF_LB_CONN_WARN="$CONN_WARN"
+    return 0
+}
+
+mf_linux_bark_show_status() {
+    local env_file="${BARK_ENV_FILE:-${MF_BARK_ENV_FILE:-/root/.mobufan/bark/linux_bark.env}}"
+    local conf="${LINUX_CONF:-$MF_LINUX_CONF_DEFAULT}"
+    local status_log="$MF_LINUX_STATUS_LOG_DEFAULT"
+    mf_bark_env_read "$env_file"
+    mf_linux_bark_thresholds_load
+
+    local cfg_state conf_state script_show last_run cores up_str
+    if [[ -f "$env_file" ]]; then
+        cfg_state="${gl_lv}已存在${gl_bai}"
+    else
+        cfg_state="${gl_hong}不存在${gl_bai}"
+    fi
+    if [[ -f "$conf" ]]; then
+        conf_state="${gl_lv}已自定义${gl_bai}"
+    else
+        conf_state="${gl_huang}使用默认值${gl_bai}"
+    fi
+    if [[ -f "$MF_BARK_SCRIPT" ]]; then
+        script_show="${gl_lv}已安装${gl_bai} (${MF_BARK_SCRIPT})"
+    else
+        script_show="${gl_huang}未安装${gl_bai} (${MF_BARK_SCRIPT})"
+    fi
+    if [[ -f "$status_log" ]]; then
+        last_run="$(date -r "$status_log" '+%m-%d %H:%M' 2>/dev/null || echo '未知')"
+    else
+        last_run="暂无"
+    fi
+    cores="$(nproc 2>/dev/null || echo '?')"
+    up_str="$(awk '{d=int($1/86400); h=int(($1%86400)/3600); printf "%d 天 %d 小时", d, h}' /proc/uptime 2>/dev/null || echo '-')"
+
+    echo -e "${gl_zi}>>> 当前Linux巡检 Bark 通知状态${gl_bai}"
+    mf_bark_sep
+    echo -e "${gl_bai}主机系统： ${gl_lv}${up_str}${gl_bai} · ${cores} 核 · $(uname -r 2>/dev/null)"
+    echo -e "${gl_bai}巡检项目：${gl_huang}CPU / 负载 / 内存 / Swap / 磁盘 / inode / 温度 / 进程 / 内核 / 服务 / 网卡 / 连接${gl_bai}"
+    echo -e "${gl_bai}警戒阈值：${gl_lan}CPU ${MF_LB_CPU_WARN}% · 内存 ${MF_LB_MEM_WARN}% · Swap ${MF_LB_SWAP_WARN}% · 磁盘 ${MF_LB_DISK_WARN}% · inode ${MF_LB_INODE_WARN}% · 温度 ${MF_LB_TEMP_WARN}°C${gl_bai}"
+    echo -e "${gl_bai}Bark配置：${cfg_state} ${gl_hui}(${env_file})${gl_bai}"
+    echo -e "${gl_bai}阈值配置：${conf_state} ${gl_hui}(${conf})${gl_bai}"
+    echo -e "${gl_bai}本地脚本：${script_show}"
+    echo -e "${gl_bai}最近巡检：${gl_lan}${last_run}${gl_bai}"
+    echo -e "${gl_bai}Bark服务： ${gl_lan}${MF_BARK_SERVER:-(未设置)}${gl_bai}"
+    echo -e "${gl_bai}设备Key：  ${gl_lan}$(mf_bark_mask_secret "$MF_BARK_KEY")${gl_bai}"
+    echo -e "${gl_bai}通知图标： ${gl_lan}${MF_BARK_ICON:-(未设置)}${gl_bai}"
+    mf_bark_sep
+}
+
+mf_linux_bark_prompt_num() {
+    local label="$1" cur="$2" var_name="$3" v
+    while true; do
+        read -r -e -p "$(echo -e "${label} [${gl_huang}${cur}${gl_bai}]: ")" v || return 130
+        if [[ -z "$v" ]]; then
+            printf -v "$var_name" '%s' "$cur"
+            return 0
+        fi
+        if mf_linux_bark_is_num "$v"; then
+            printf -v "$var_name" '%s' "$v"
+            return 0
+        fi
+        log_warn "请输入数字"
+    done
+}
+
+mf_linux_bark_set_thresholds() {
+    root_use || return 1
+    local conf="${LINUX_CONF:-$MF_LINUX_CONF_DEFAULT}" old_umask
+    clear
+    echo -e "${gl_zi}>>> 设置巡检阈值${gl_bai}"
+    mf_bark_sep
+    mf_linux_bark_thresholds_load
+    log_info "直接回车保留当前值。"
+    log_info "阈值文件: ${gl_huang}${conf}${gl_bai}"
+    echo
+
+    mf_linux_bark_prompt_num "CPU 使用率警告线 % " "$MF_LB_CPU_WARN" MF_LB_CPU_WARN || return 130
+    mf_linux_bark_prompt_num "内存使用率警告线 % " "$MF_LB_MEM_WARN" MF_LB_MEM_WARN || return 130
+    mf_linux_bark_prompt_num "Swap 使用率警告线 % " "$MF_LB_SWAP_WARN" MF_LB_SWAP_WARN || return 130
+    mf_linux_bark_prompt_num "磁盘使用率警告线 % " "$MF_LB_DISK_WARN" MF_LB_DISK_WARN || return 130
+    mf_linux_bark_prompt_num "inode 使用率警告线 % " "$MF_LB_INODE_WARN" MF_LB_INODE_WARN || return 130
+    mf_linux_bark_prompt_num "温度警告线 °C " "$MF_LB_TEMP_WARN" MF_LB_TEMP_WARN || return 130
+    mf_linux_bark_prompt_num "负载警告线 = 核数 × " "$MF_LB_LOAD_FACTOR" MF_LB_LOAD_FACTOR || return 130
+    mf_linux_bark_prompt_num "僵尸进程警告线（0=出现即警告）" "$MF_LB_ZOMBIE_WARN" MF_LB_ZOMBIE_WARN || return 130
+    mf_linux_bark_prompt_num "网卡累计流量警告线 GiB（0=不检查）" "$MF_LB_NET_WARN" MF_LB_NET_WARN || return 130
+    mf_linux_bark_prompt_num "TCP 连接数警告线（0=不检查）" "$MF_LB_CONN_WARN" MF_LB_CONN_WARN || return 130
+
+    mkdir -p "$(dirname "$conf")" || { log_error "创建目录失败"; mf_bark_sep; break_end; return 1; }
+    old_umask=$(umask)
+    umask 077
+    {
+        echo "# Linux Bark 巡检阈值（linux_bark_inst.sh 读取，修改后无需重装脚本）"
+        printf 'CPU_WARN=%s\n' "$MF_LB_CPU_WARN"
+        printf 'MEM_WARN=%s\n' "$MF_LB_MEM_WARN"
+        printf 'SWAP_WARN=%s\n' "$MF_LB_SWAP_WARN"
+        printf 'DISK_WARN=%s\n' "$MF_LB_DISK_WARN"
+        printf 'INODE_WARN=%s\n' "$MF_LB_INODE_WARN"
+        printf 'TEMP_WARN=%s\n' "$MF_LB_TEMP_WARN"
+        printf 'LOAD_FACTOR=%s\n' "$MF_LB_LOAD_FACTOR"
+        printf 'ZOMBIE_WARN=%s\n' "$MF_LB_ZOMBIE_WARN"
+        printf 'NET_WARN=%s\n' "$MF_LB_NET_WARN"
+        printf 'CONN_WARN=%s\n' "$MF_LB_CONN_WARN"
+    } > "$conf"
+    umask "$old_umask"
+    chmod 600 "$conf" 2>/dev/null || true
+
+    echo
+    log_ok "阈值已保存: ${gl_huang}${conf}${gl_bai}"
+    echo -e "${gl_bai}CPU ${gl_lan}${MF_LB_CPU_WARN}%${gl_bai} · 内存 ${gl_lan}${MF_LB_MEM_WARN}%${gl_bai} · Swap ${gl_lan}${MF_LB_SWAP_WARN}%${gl_bai} · 磁盘 ${gl_lan}${MF_LB_DISK_WARN}%${gl_bai} · inode ${gl_lan}${MF_LB_INODE_WARN}%${gl_bai} · 温度 ${gl_lan}${MF_LB_TEMP_WARN}°C${gl_bai}"
+    mf_bark_sep
+    break_end
+}
+
+mf_linux_bark_menu() {
+    root_use || return 1
+    local choice
+    mf_bark_kind_config "linux"
+    while true; do
+        clear
+        mf_linux_bark_show_status
+        echo -e "${gl_zi}>>> Linux 巡检 Bark 通知管理${gl_bai}"
+        mf_bark_sep
+        echo -e "${gl_bufan}1.${gl_bai} 安装Bark通知  ${gl_bufan}2.${gl_bai} 卸载Bark通知"
+        echo -e "${gl_bufan}3.${gl_bai} 编辑配置文件  ${gl_bufan}4.${gl_bai} 删除配置文件"
+        echo -e "${gl_bufan}5.${gl_bai} 设置阈值      ${gl_bufan}6.${gl_bai} 添加计划任务"
+        echo -e "${gl_bufan}7.${gl_bai} 删除计划任务  ${gl_bufan}8.${gl_bai} 测试Bark通知"
+        mf_bark_sep
+        echo -e "${gl_huang}0.${gl_bai} 返回系统工具    ${gl_hong}00.${gl_bai} 退出脚本"
+        mf_bark_sep
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" choice || return 130
+        case "$choice" in
+            1) mf_bark_install "linux" ;;
+            2) mf_bark_uninstall "linux" ;;
+            3) mf_bark_edit_config "linux" ;;
+            4) mf_bark_delete_config "linux" ;;
+            5) mf_linux_bark_set_thresholds ;;
+            6) mf_bark_cron_add "linux" ;;
+            7) mf_bark_cron_delete "linux" ;;
+            8) mf_bark_test "linux" ;;
+            0) cancel_return "系统工具"; return 0 ;;
+            00 | 000 | 0000) exit_script ;;
+            *) handle_invalid_input ;;
+        esac
+    done
 }
 
 # 直接执行、进程替换或从标准输入管道执行时启动主流程；
