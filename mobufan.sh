@@ -1,5 +1,5 @@
 #!/bin/bash
-sh_v="2.3.2"
+sh_v="2.3.3"
 
 # ===== 统一退出码常量（E01）=====
 readonly MF_EXIT_OK=0
