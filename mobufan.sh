@@ -1,5 +1,5 @@
 #!/bin/bash
-sh_v="2.3.7"
+sh_v="2.3.10"
 
 # ===== 统一退出码常量（E01）=====
 readonly MF_EXIT_OK=0
@@ -58861,8 +58861,8 @@ linux_nginx_menu() {
         18) mf_acme_menu || continue ;;                                      # ACME证书申请
         19) gateway_menu ;;                                                  # 切换网关
         20) extract_nginx_links_simple "/etc/nginx/conf.d" ;;                # 查看所有nginx服务
-        21) mf_run_remote "https://gitee.com/meimolihan/script/raw/master/sh/nginx/create_nginx_conf.sh" ;;     # 反代配置(域名)[远程脚本]
-        22) mf_run_remote "https://gitee.com/meimolihan/script/raw/master/sh/nginx/create_nginx_html_conf.sh" ;; # 反代配置(静态)[远程脚本]
+        21) mf_nginx_proxy_wizard domain; mf_nginx_proxy_finish || continue ;; # 反代配置(域名)[本地向导]
+        22) mf_nginx_proxy_wizard static; mf_nginx_proxy_finish || continue ;; # 反代配置(静态)[本地向导]
         23) linux_ldnmp ;;                                                   # LDNMP 一键建站
         24) view_cert_expiry ;;                                              # 批量检查所有证书
         b | B | 24) nginx_ops_backup_menu ;;                                 # 手动备份配置
@@ -59616,6 +59616,404 @@ mf_acme_menu() {
         *) handle_invalid_input ;;
         esac
     done
+}
+
+# ===== 反代向导：证书枚举与选择 =====
+
+# 从证书 SAN/CN 提取基础域名（优先非通配符 DNS，其次去通配符前缀）
+mf_ssl_base_domain_from_cert() {
+    local cert_file="$1" sans san plain="" wildcard="" cn
+    command -v openssl &>/dev/null || return 1
+    [[ -f "$cert_file" ]] || return 1
+    sans=$(openssl x509 -noout -ext subjectAltName -in "$cert_file" 2>/dev/null | tr ',' '\n' | grep -oE 'DNS:[[:alnum:].*-]+' | sed 's/^DNS://') || true
+    while IFS= read -r san; do
+        [[ -n "$san" ]] || continue
+        if [[ "$san" == *'*'* ]]; then
+            [[ -z "$wildcard" ]] && wildcard="${san#*.}"
+        else
+            [[ -z "$plain" ]] && plain="$san"
+        fi
+    done <<< "$sans"
+    [[ -n "$plain" ]] && { printf '%s' "$plain"; return 0; }
+    [[ -n "$wildcard" ]] && { printf '%s' "$wildcard"; return 0; }
+    cn=$(openssl x509 -noout -subject -nameopt RFC2253 -in "$cert_file" 2>/dev/null | sed -n 's/.*CN=\([^,]*\).*/\1/p')
+    cn="${cn#*.}"
+    [[ -n "$cn" ]] && { printf '%s' "$cn"; return 0; }
+    return 1
+}
+
+# 根据证书路径推导私钥路径，找不到返回 1
+mf_ssl_infer_key_path() {
+    local cert_file="$1" key="" cert_dir cert_name
+    [[ -f "$cert_file" ]] || return 1
+    cert_dir=$(dirname "$cert_file")
+    cert_name=$(basename "$cert_file")
+    case "$cert_name" in
+        *_cert.pem) key="${cert_file%_cert.pem}_key.pem" ;;
+        fullchain.pem) key="$cert_dir/privkey.pem" ;;
+        fullchain.cer) key="$cert_dir/$(basename "$cert_dir").key" ;;
+        *.crt|*.cer|*.pem) key="${cert_file%.*}.key" ;;
+    esac
+    [[ -n "$key" && -s "$key" ]] && { printf '%s' "$key"; return 0; }
+    return 1
+}
+
+# 扫描所有可用证书，输出去重后的 "证书路径|私钥路径" 列表
+mf_ssl_scan_cert_pairs() {
+    local -A seen=()
+    local dir entry name norm paths cert key
+    for dir in /etc/nginx/keyfile /etc/letsencrypt/live "$HOME/.acme.sh"; do
+        [[ -d "$dir" ]] || continue
+        for entry in "$dir"/*; do
+            [[ -e "$entry" ]] || continue
+            name=$(basename "$entry")
+            [[ "$name" == .* ]] && continue
+            norm="$name"
+            if [[ -f "$entry" ]]; then
+                norm="${norm%_cert.pem}"
+                norm="${norm%.pem}"
+                norm="${norm%.crt}"
+                norm="${norm%.cer}"
+            fi
+            [[ -n "$norm" ]] || continue
+            paths=$(mf_ssl_cert_paths "$dir" "$norm") || continue
+            cert="${paths%%|*}"
+            key="${paths##*|}"
+            [[ -n "${seen[$cert]:-}" ]] && continue
+            seen["$cert"]=1
+            printf '%s|%s\n' "$cert" "$key"
+        done
+    done
+}
+
+# 编号列出所有可用证书并让用户选择；结果写入全局 MF_PROXY_CERT / MF_PROXY_KEY / MF_PROXY_BASE_DOMAIN
+# 返回码：0 成功、3 主动取消、130 EOF、1 失败
+mf_ssl_pick_cert_for_proxy() {
+    local -a pairs=()
+    local line cert key base days idx=0 choice
+    MF_PROXY_CERT=""; MF_PROXY_KEY=""; MF_PROXY_BASE_DOMAIN=""
+    while IFS= read -r line; do
+        [[ -n "$line" ]] && pairs+=("$line")
+    done < <(mf_ssl_scan_cert_pairs)
+
+    if [[ "${#pairs[@]}" -eq 0 ]]; then
+        log_warn "未扫描到可用证书，请手动输入证书路径"
+    else
+        echo -e ""
+        echo -e "${gl_huang}>>> 选择证书（替换模板中的证书路径）${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        printf "%s%-6s\t%-28s\t%-10s\t%s%s\n" "$gl_hui" "序号" "证书域名" "剩余天数" "证书路径" "$gl_bai"
+        printf "%s%-6s\t%-28s\t%-10s\t%s%s\n" "$gl_hui" "------" "----------------------------" "----------" "----------------------------------------" "$gl_bai"
+        for line in "${pairs[@]}"; do
+            idx=$((idx + 1))
+            cert="${line%%|*}"
+            key="${line##*|}"
+            base=$(mf_ssl_base_domain_from_cert "$cert") || base="(未知域名)"
+            if days=$(mf_ssl_days_left "$cert"); then
+                days="剩余 ${days} 天"
+            else
+                days="未知"
+            fi
+            printf "%s%-6s\t%-28s\t%-10s\t%s%s%s\n" "$gl_lv" "$idx" "$base" "$days" "$gl_hui" "$cert" "$gl_bai"
+        done
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    fi
+    read -r -e -p "$(echo -e "${gl_bai}请选择证书序号（${gl_lv}0${gl_bai}=手动输入路径，${gl_huang}回车${gl_bai}=取消）: ")" choice || return 130
+    [[ -z "$choice" ]] && return 3
+    if [[ "$choice" == "0" ]]; then
+        read -r -e -p "$(echo -e "${gl_bai}请输入证书文件完整路径: ")" cert || return 130
+        [[ -s "$cert" ]] || { log_error "证书文件不存在：$cert"; return 1; }
+        key=$(mf_ssl_infer_key_path "$cert") || key=""
+        if [[ -z "$key" ]]; then
+            read -r -e -p "$(echo -e "${gl_bai}请输入私钥文件完整路径: ")" key || return 130
+        fi
+        [[ -s "$key" ]] || { log_error "私钥文件不存在：$key"; return 1; }
+    else
+        [[ "$choice" =~ ^[0-9]+$ ]] || { log_error "无效的序号：$choice"; return 1; }
+        (( choice >= 1 && choice <= ${#pairs[@]} )) || { log_error "序号超出范围（1-${#pairs[@]}）"; return 1; }
+        line="${pairs[$((choice - 1))]}"
+        cert="${line%%|*}"
+        key="${line##*|}"
+    fi
+    base=$(mf_ssl_base_domain_from_cert "$cert") || { log_error "无法从证书解析域名，请确认证书有效"; return 1; }
+    MF_PROXY_CERT="$cert"
+    MF_PROXY_KEY="$key"
+    MF_PROXY_BASE_DOMAIN="$base"
+    log_ok "已选证书域名：$base"
+    log_info "证书：$cert"
+    log_info "私钥：$key"
+    return 0
+}
+
+# ===== 反代向导：配置生成与交互流程 =====
+
+# 预设后端端口（沿用原远程脚本映射）
+mf_nginx_proxy_preset_port() {
+    local -A preset_ports=(
+        [transmission]=9091 [halo]=8090 [emby]=8896 [fntv-302]=8095 [md]=9900
+        [xiaomusic]=58090 [metube]=8081 [random-pic-api]=8588 [easynode]=8082
+        [allinssl]=7979 [ittools]=8088 [sun-panel]=3002 [sun-panel-helper]=33002
+        [openlist]=5244 [taosync]=8023 [xunlei]=2345 [qbittorrent]=8080
+        [musicn]=7478 [dufs]=5000 [nastools]=3000 [jackett]=9117
+        [aipan]=5055 [libretv]=8899 [moontv]=3133 [cloud-saver]=8008
+        [pansou]=8110 [panhub]=3020 [mind-map]=8256 [easyvoice]=3780
+        [dpanel]=8807 [kspeeder]=5003 [speedtest]=7878 [navidrome]=4533
+        [uptime-kuma]=3001 [chinesesubfinder]=19035 [nginx-file]=18080
+        [vert]=8880 [beszel]=8298
+    )
+    local svc="${1,,}"
+    svc="${svc// /}"
+    printf '%s' "${preset_ports[$svc]:-8888}"
+}
+
+# 静态反代模式：本地生成帮助页/错误页与日志目录（完全离线，不依赖远程模板）
+mf_nginx_proxy_static_assets() {
+    local svc_name="$1" base_domain="$2"
+    local help_dst="/etc/nginx/html/help/${svc_name}_help" error_dst="/etc/nginx/html/error/${svc_name}_error"
+    local log_dir="/etc/nginx/log/${base_domain}" ngx_user=""
+
+    mkdir -p "$help_dst" "$error_dst" || { log_error "创建站点页面目录失败"; return 1; }
+    cat > "$help_dst/index.html" <<EOF
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${svc_name} 使用说明</title>
+<style>
+body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;background:#f5f7fa;color:#303133;display:flex;align-items:center;justify-content:center;min-height:100vh}
+.card{max-width:640px;margin:24px;padding:36px 40px;background:#fff;border-radius:12px;box-shadow:0 8px 32px rgba(0,0,0,.06)}
+h1{margin:0 0 12px;font-size:24px;color:#1f2329}
+p{line-height:1.8;color:#606266}
+code{background:#eef0f4;padding:2px 6px;border-radius:4px;font-size:14px}
+</style>
+</head>
+<body>
+<div class="card">
+<h1>${svc_name} 使用说明</h1>
+<p>该站点由本地 Nginx 反代向导生成，基础域名 <code>${base_domain}</code>。</p>
+<p>请在此页面补充服务说明、访问方式与联系人信息。</p>
+<p>配置文件：<code>/etc/nginx/conf.d/${svc_name}.${base_domain}.conf</code></p>
+</div>
+</body>
+</html>
+EOF
+    cat > "$error_dst/index.html" <<EOF
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${svc_name} - 服务暂时不可用</title>
+<style>
+body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;background:#f5f7fa;color:#303133;display:flex;align-items:center;justify-content:center;min-height:100vh}
+.card{max-width:640px;margin:24px;padding:36px 40px;background:#fff;border-radius:12px;box-shadow:0 8px 32px rgba(0,0,0,.06)}
+h1{margin:0 0 12px;font-size:24px;color:#1f2329}
+p{line-height:1.8;color:#606266}
+code{background:#eef0f4;padding:2px 6px;border-radius:4px;font-size:14px}
+</style>
+</head>
+<body>
+<div class="card">
+<h1>服务暂时不可用</h1>
+<p>站点 <code>${svc_name}.${base_domain}</code> 暂时无法响应，请稍后重试或联系管理员。</p>
+<p>错误页面可在 <code>${error_dst}/index.html</code> 自定义。</p>
+</div>
+</body>
+</html>
+EOF
+    log_ok "帮助页目录：$help_dst"
+    log_ok "错误页目录：$error_dst"
+
+    mkdir -p "$log_dir" || { log_error "创建日志目录失败：$log_dir"; return 1; }
+    ngx_user=$(nginx -V 2>&1 | sed -n 's/.*user=\([A-Za-z0-9_-]*\).*/\1/p' | head -n1)
+    [[ -n "$ngx_user" ]] || ngx_user=$(grep -m1 -E '^user[[:space:]]+' /etc/nginx/nginx.conf 2>/dev/null | awk '{print $2}' | tr -d ';')
+    [[ -n "$ngx_user" ]] || ngx_user="nginx"
+    chown -R "${ngx_user}:${ngx_user}" "$log_dir" 2>/dev/null || true
+    chmod 755 "$log_dir"
+    log_ok "日志目录已授权：$log_dir (user: $ngx_user)"
+    return 0
+}
+
+# 生成 Nginx 反代配置（原子写），证书与私钥路径来自用户选择
+mf_nginx_proxy_render_conf() {
+    local mode="$1" domain="$2" cert="$3" key="$4" backend_ip="$5" backend_port="$6" listen_port="$7" svc_name="$8"
+    local conf="/etc/nginx/conf.d/${domain}.conf" tmp
+    [[ -d /etc/nginx/conf.d ]] || { log_error "Nginx 配置目录不存在：/etc/nginx/conf.d"; return 1; }
+    tmp=$(mktemp "/etc/nginx/conf.d/.${domain}.XXXXXX") || { log_error "创建临时配置文件失败"; return 1; }
+    {
+        cat <<EOF
+server {
+    listen ${listen_port} ssl;
+    listen [::]:${listen_port} ssl;
+    http2 on;
+
+    server_name ${domain};
+    ssl_certificate ${cert};
+    ssl_certificate_key ${key};
+    client_max_body_size 1024G;
+EOF
+        if [[ "$mode" == "static" ]]; then
+            cat <<EOF
+
+    # 错误页面
+    error_page 404 500 502 503 504 /index.html;
+    location = /index.html {
+        root   /etc/nginx/html/error/${svc_name}_error;
+    }
+EOF
+        fi
+        cat <<EOF
+
+    location / {
+        proxy_pass http://${backend_ip}:${backend_port};
+        proxy_set_header Host \$http_host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_set_header X-Forwarded-Host \$host;
+        proxy_set_header X-Forwarded-Port \$server_port;
+        proxy_set_header Upgrade \$http_upgrade;
+        proxy_set_header Connection \$http_connection;
+        proxy_set_header Range \$http_range;
+        proxy_set_header If-Range \$http_if_range;
+        proxy_connect_timeout 30s;
+        proxy_send_timeout 300s;
+        proxy_read_timeout 300s;
+        proxy_buffering on;
+        proxy_buffer_size 16k;
+        proxy_buffers 8 32k;
+        proxy_busy_buffers_size 64k;
+        proxy_max_temp_file_size 1024m;
+        proxy_http_version 1.1;
+        proxy_redirect off;
+        proxy_cache_bypass \$http_upgrade;
+        add_header X-Content-Type-Options nosniff;
+        add_header X-Frame-Options SAMEORIGIN;
+        add_header X-XSS-Protection "1; mode=block";
+        add_header Referrer-Policy "strict-origin-when-cross-origin";
+        proxy_hide_header X-Powered-By;
+        proxy_hide_header Server;
+    }
+EOF
+        if [[ "$mode" == "static" ]]; then
+            cat <<EOF
+
+    # 说明页面
+    location = /h {
+        alias /etc/nginx/html/help/${svc_name}_help;
+        try_files /index.html =404;
+        access_log off;
+    }
+EOF
+        else
+            cat <<EOF
+
+    # 错误页
+    error_page 404 500 502 503 504 /50x.html;
+    location = /50x.html {
+        root /etc/nginx/html;
+    }
+EOF
+        fi
+        echo "}"
+    } > "$tmp" || { rm -f "$tmp"; log_error "写入配置文件失败"; return 1; }
+    chmod 644 "$tmp"
+    mv -f "$tmp" "$conf" || { rm -f "$tmp"; log_error "保存配置文件失败"; return 1; }
+    log_ok "已生成配置文件：$conf"
+    return 0
+}
+
+# 反代配置向导（mode: domain=反代配置(域名)，static=反代配置(静态)）
+# 主动取消返回 3 / EOF 返回 130，菜单分支据此不触发 break_end
+mf_nginx_proxy_wizard() {
+    local mode="$1" prefix="" domain="" ext_port="" listen_port="" backend_ip="" backend_port="" svc_name=""
+    local base_domain="" default_port="" sub_dom="" pub_url=""
+    root_use || return 1
+    command -v nginx &>/dev/null || { log_error "未检测到 Nginx，请先在主菜单选择安装 Nginx（菜单 66）"; return 1; }
+    mf_ssl_pick_cert_for_proxy || return $?
+    base_domain="$MF_PROXY_BASE_DOMAIN"
+
+    echo -e ""
+    echo -e "${gl_huang}>>> 域名前缀配置${gl_bai}"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    echo -e "${gl_bai}证书基础域名：${gl_lv}${base_domain}${gl_bai}"
+    read -r -e -p "$(echo -e "${gl_bai}请输入域名前缀（如 ${gl_huang}ik${gl_bai} → ${gl_huang}ik.${base_domain}${gl_bai}；留空用基础域名，含点视为完整域名）: ")" prefix || return 130
+    prefix="${prefix// /}"
+    if [[ -z "$prefix" ]]; then
+        domain="$base_domain"
+        sub_dom="${base_domain%%.*}"
+    elif [[ "$prefix" == *.* ]]; then
+        domain="$prefix"
+        sub_dom="${prefix%%.*}"
+    else
+        domain="${prefix}.${base_domain}"
+        sub_dom="$prefix"
+    fi
+    [[ "$domain" =~ ^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$ ]] || { log_error "域名格式不合法：$domain"; return 1; }
+    svc_name="$sub_dom"
+    log_ok "目标域名：$domain"
+
+    echo -e ""
+    echo -e ""
+    echo -e "${gl_huang}>>> 外网访问端口与后端服务${gl_bai}"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    read -r -e -p "$(echo -e "${gl_bai}请输入外网访问端口（默认 ${gl_huang}443${gl_bai}）: ")" ext_port || return 130
+    ext_port="${ext_port:-443}"
+    [[ "$ext_port" =~ ^[0-9]+$ ]] && (( ext_port >= 1 && ext_port <= 65535 )) || { log_error "外网访问端口不合法：$ext_port"; return 1; }
+    read -r -e -p "$(echo -e "${gl_bai}请输入 Nginx HTTPS 监听端口（默认 ${gl_huang}${ext_port}${gl_bai}，同端口直接回车）: ")" listen_port || return 130
+    listen_port="${listen_port:-$ext_port}"
+    [[ "$listen_port" =~ ^[0-9]+$ ]] && (( listen_port >= 1 && listen_port <= 65535 )) || { log_error "监听端口不合法：$listen_port"; return 1; }
+    read -r -e -p "$(echo -e "${gl_bai}请输入后端 IP（默认 ${gl_huang}10.10.10.251${gl_bai}）: ")" backend_ip || return 130
+    backend_ip="${backend_ip:-10.10.10.251}"
+    [[ "$backend_ip" =~ ^[A-Za-z0-9.:_-]+$ ]] || { log_error "后端 IP 不合法：$backend_ip"; return 1; }
+    default_port=$(mf_nginx_proxy_preset_port "$svc_name")
+    read -r -e -p "$(echo -e "${gl_bai}请输入后端端口（默认 ${gl_huang}${default_port}${gl_bai}）: ")" backend_port || return 130
+    backend_port="${backend_port:-$default_port}"
+    [[ "$backend_port" =~ ^[0-9]+$ ]] && (( backend_port >= 1 && backend_port <= 65535 )) || { log_error "后端端口不合法：$backend_port"; return 1; }
+
+    if [[ "$mode" == "static" ]]; then
+        mf_nginx_proxy_static_assets "$svc_name" "$base_domain" || return 1
+    fi
+    mf_nginx_proxy_render_conf "$mode" "$domain" "$MF_PROXY_CERT" "$MF_PROXY_KEY" "$backend_ip" "$backend_port" "$listen_port" "$svc_name" || return 1
+
+    if nginx -t; then
+        mf_service_ctl nginx reload || { log_error "Nginx 重载失败，请手动排查"; return 1; }
+        log_ok "Nginx 已重载，新配置生效"
+    else
+        log_error "Nginx 语法检测未通过，已保留配置文件请排查"
+        return 1
+    fi
+
+    pub_url="https://${domain}"
+    [[ "$ext_port" != "443" ]] && pub_url="${pub_url}:${ext_port}"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    echo -e "${gl_lv}访问地址：${gl_bai}${pub_url}${gl_bai}"
+    echo -e "${gl_hui}配置文件：${gl_huang}/etc/nginx/conf.d/${domain}.conf${gl_bai}"
+    echo -e "${gl_hui}证书路径：${gl_huang}${MF_PROXY_CERT}${gl_bai}"
+    echo -e "${gl_hui}私钥路径：${gl_huang}${MF_PROXY_KEY}${gl_bai}"
+    if [[ "$listen_port" != "$ext_port" ]]; then
+        echo -e "${gl_huang}提示：Nginx 监听 ${listen_port}，需在路由器/防火墙将外网 ${ext_port} 映射到本机 ${listen_port}${gl_bai}"
+    fi
+    if [[ "$mode" == "static" ]]; then
+        echo -e "${gl_hui}帮助页面：${gl_huang}${pub_url}/h${gl_bai}"
+        echo -e "${gl_hui}帮助目录：${gl_huang}/etc/nginx/html/help/${svc_name}_help${gl_bai}"
+        echo -e "${gl_hui}错误目录：${gl_huang}/etc/nginx/html/error/${svc_name}_error${gl_bai}"
+    fi
+    echo -e "${gl_hui}重载配置：${gl_huang}nginx -t && nginx -s reload${gl_bai}"
+    echo -e "${gl_hui}重启服务：${gl_huang}systemctl restart nginx${gl_bai}"
+    echo -e "${gl_hui}查看配置：${gl_huang}cat /etc/nginx/conf.d/${domain}.conf${gl_bai}"
+    echo -e "${gl_hui}删除配置：${gl_huang}rm -f /etc/nginx/conf.d/${domain}.conf${gl_bai}"
+    return 0
+}
+
+# 21/22 菜单分支统一收尾：主动取消(3/130)不暂停，其余补分隔线并暂停
+mf_nginx_proxy_finish() {
+    local rc=$?
+    [[ "$rc" -eq 3 || "$rc" -eq 130 ]] && return 3
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    break_end
+    return 0
 }
 
 # 函数_Git推送更新
