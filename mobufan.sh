@@ -1,5 +1,5 @@
 #!/bin/bash
-sh_v="2.3.3"
+sh_v="2.3.4"
 
 # ===== 统一退出码常量（E01）=====
 readonly MF_EXIT_OK=0
@@ -4221,7 +4221,7 @@ mf_docker_ready() {
 }
 
 # N65: Compose 命令统一解析，优先 v2（docker compose），回退 v1（docker-compose）
-# 用法: "$(mf_compose_cmd)" up -d；未安装时返回 1 且不输出
+# 仅返回命令文本，禁止直接加引号执行（引号会阻止 docker/compose 分词）
 mf_compose_cmd() {
     if command -v docker &>/dev/null && docker compose version &>/dev/null; then
         printf '%s' 'docker compose'
@@ -4232,6 +4232,16 @@ mf_compose_cmd() {
         return 0
     fi
     return 1
+}
+
+# N65: Compose 命令统一执行入口，兼容 v2 两词命令与 v1 单词命令
+# 用法: mf_compose_exec up -d；未安装时输出错误并返回 1
+mf_compose_exec() {
+    local compose_bin
+    local -a compose_arr=()
+    compose_bin=$(mf_compose_cmd) || { log_error "未找到 docker-compose 或 docker compose 命令"; return 1; }
+    read -r -a compose_arr <<< "$compose_bin"
+    "${compose_arr[@]}" "$@"
 }
 
 # 通用 systemctl 函数，适用于各种发行版
@@ -12417,7 +12427,7 @@ install_ldnmp() {
 
     update_docker_compose_with_db_creds
 
-    cd /etc/nginx && "$(mf_compose_cmd)" up -d
+    cd /etc/nginx && mf_compose_exec up -d
     sleep_fractional 1
     crontab -l 2>/dev/null | grep -v 'logrotate' | crontab -
     (
@@ -12620,7 +12630,7 @@ restart_ldnmp() {
     docker exec nginx chown -R nginx:nginx /var/cache/nginx/fastcgi >/dev/null 2>&1
     docker exec php chown -R www-data:www-data /var/www/html >/dev/null 2>&1
     docker exec php74 chown -R www-data:www-data /var/www/html >/dev/null 2>&1
-    cd /etc/nginx && "$(mf_compose_cmd)" restart nginx php php74
+    cd /etc/nginx && mf_compose_exec restart nginx php php74
 
 }
 
@@ -12630,7 +12640,7 @@ nginx_upgrade() {
     docker rm -f $ldnmp_pods >/dev/null 2>&1
     docker images --filter=reference="kjlion/${ldnmp_pods}*" -q | xargs docker rmi >/dev/null 2>&1
     docker images --filter=reference="${ldnmp_pods}*" -q | xargs docker rmi >/dev/null 2>&1
-    "$(mf_compose_cmd)" up -d --force-recreate $ldnmp_pods
+    mf_compose_exec up -d --force-recreate $ldnmp_pods
     crontab -l 2>/dev/null | grep -v 'logrotate' | crontab -
     (
         crontab -l 2>/dev/null
@@ -12682,7 +12692,7 @@ cf_purge_cache() {
 
 web_cache() {
     cf_purge_cache
-    cd /etc/nginx && "$(mf_compose_cmd)" restart
+    cd /etc/nginx && mf_compose_exec restart
     restart_redis
 }
 
@@ -14283,7 +14293,7 @@ web_optimization() {
             docker cp /home/custom_mysql_config.cnf mysql:/etc/mysql/conf.d/
             rm -rf /home/custom_mysql_config.cnf
 
-            cd /etc/nginx && "$(mf_compose_cmd)" restart
+            cd /etc/nginx && mf_compose_exec restart
 
             restart_redis
             optimize_balanced
@@ -14317,7 +14327,7 @@ web_optimization() {
             docker cp /home/custom_mysql_config.cnf mysql:/etc/mysql/conf.d/
             rm -rf /home/custom_mysql_config.cnf
 
-            cd /etc/nginx && "$(mf_compose_cmd)" restart
+            cd /etc/nginx && mf_compose_exec restart
 
             restart_redis
             optimize_web_server
@@ -22883,8 +22893,8 @@ docker_ssh_migration() {
                 echo -e "${gl_lv}Compose 项目 [$project_name] 已解压到: $original_path${gl_bai}"
 
                 cd "$original_path" || return
-                "$(mf_compose_cmd)" down || true
-                "$(mf_compose_cmd)" up -d
+                mf_compose_exec down || true
+                mf_compose_exec up -d
                 echo -e "${gl_lv}Compose 项目 [$project_name] 还原完成！${gl_bai}"
             fi
         done
@@ -24335,19 +24345,19 @@ docker_install_cloudreve() {
         curl -o /home/docker/cloud/docker-compose.yml "${gh_proxy}raw.githubusercontent.com/kejilion/docker/main/cloudreve-docker-compose.yml"
         sed -i "s/5212:5212/${docker_port}:5212/g" /home/docker/cloud/docker-compose.yml
         cd /home/docker/cloud/ || return
-        "$(mf_compose_cmd)" up -d
+        mf_compose_exec up -d
         clear
         echo "已经安装完成"
         check_docker_app_ip
     }
 
     docker_app_update() {
-        cd /home/docker/cloud/ && "$(mf_compose_cmd)" down --rmi all
-        cd /home/docker/cloud/ && "$(mf_compose_cmd)" up -d
+        cd /home/docker/cloud/ && mf_compose_exec down --rmi all
+        cd /home/docker/cloud/ && mf_compose_exec up -d
     }
 
     docker_app_uninstall() {
-        cd /home/docker/cloud/ && "$(mf_compose_cmd)" down --rmi all
+        cd /home/docker/cloud/ && mf_compose_exec down --rmi all
         rm -rf /home/docker/cloud
         echo "应用已卸载"
     }
@@ -24536,7 +24546,7 @@ docker_install_safeline() {
             ;;
         4)
             cd /data/safeline || return
-            "$(mf_compose_cmd)" down --rmi all
+            mf_compose_exec down --rmi all
 
             sed -i "/\b${app_id}\b/d" /home/docker/appno.txt
             echo "如果你是默认安装目录那现在项目已经卸载。如果你是自定义安装目录你需要到安装目录下自行执行:"
@@ -25392,22 +25402,22 @@ docker_install_dify() {
         mf_pkg_install git
         mkdir -p /home/docker/ && cd /home/docker/ || return && git clone https://github.com/langgenius/dify.git && cd dify/docker && cp .env.example .env || return
         sed -i "s/^EXPOSE_NGINX_PORT=.*/EXPOSE_NGINX_PORT=${docker_port}/; s/^EXPOSE_NGINX_SSL_PORT=.*/EXPOSE_NGINX_SSL_PORT=8858/" /home/docker/dify/docker/.env
-        "$(mf_compose_cmd)" up -d
+        mf_compose_exec up -d
         clear
         echo "已经安装完成"
         check_docker_app_ip
     }
 
     docker_app_update() {
-        cd /home/docker/dify/docker/ && "$(mf_compose_cmd)" down --rmi all
+        cd /home/docker/dify/docker/ && mf_compose_exec down --rmi all
         cd /home/docker/dify/ || return
         git pull origin main
         sed -i 's/^EXPOSE_NGINX_PORT=.*/EXPOSE_NGINX_PORT=8058/; s/^EXPOSE_NGINX_SSL_PORT=.*/EXPOSE_NGINX_SSL_PORT=8858/' /home/docker/dify/docker/.env
-        cd /home/docker/dify/docker/ && "$(mf_compose_cmd)" up -d
+        cd /home/docker/dify/docker/ && mf_compose_exec up -d
     }
 
     docker_app_uninstall() {
-        cd /home/docker/dify/docker/ && "$(mf_compose_cmd)" down --rmi all
+        cd /home/docker/dify/docker/ && mf_compose_exec down --rmi all
         rm -rf /home/docker/dify
         echo "应用已卸载"
     }
@@ -25432,28 +25442,28 @@ docker_install_new_api() {
             -e 's/container_name: redis/container_name: redis-new-api/g' \
             -e 's/container_name: mysql/container_name: mysql-new-api/g' \
             docker-compose.yml
-        "$(mf_compose_cmd)" up -d
+        mf_compose_exec up -d
         clear
         echo "已经安装完成"
         check_docker_app_ip
     }
 
     docker_app_update() {
-        cd /home/docker/new-api/ && "$(mf_compose_cmd)" down --rmi all
+        cd /home/docker/new-api/ && mf_compose_exec down --rmi all
         cd /home/docker/new-api/ || return
         git pull origin main
         sed -i -e "s/- \"3000:3000\"/- \"${docker_port}:3000\"/g" \
             -e 's/container_name: redis/container_name: redis-new-api/g' \
             -e 's/container_name: mysql/container_name: mysql-new-api/g' \
             docker-compose.yml
-        "$(mf_compose_cmd)" up -d
+        mf_compose_exec up -d
         clear
         echo "已经安装完成"
         check_docker_app_ip
     }
 
     docker_app_uninstall() {
-        cd /home/docker/new-api/ && "$(mf_compose_cmd)" down --rmi all
+        cd /home/docker/new-api/ && mf_compose_exec down --rmi all
         rm -rf /home/docker/new-api
         echo "应用已卸载"
     }
@@ -25534,23 +25544,23 @@ docker_install_ragflow() {
         mf_pkg_install git
         mkdir -p /home/docker/ && cd /home/docker/ || return && git clone https://github.com/infiniflow/ragflow.git && cd ragflow/docker || return
         sed -i "s/- 80:80/- ${docker_port}:80/; /- 443:443/d" docker-compose.yml
-        "$(mf_compose_cmd)" up -d
+        mf_compose_exec up -d
         clear
         echo "已经安装完成"
         check_docker_app_ip
     }
 
     docker_app_update() {
-        cd /home/docker/ragflow/docker/ && "$(mf_compose_cmd)" down --rmi all
+        cd /home/docker/ragflow/docker/ && mf_compose_exec down --rmi all
         cd /home/docker/ragflow/ || return
         git pull origin main
         cd /home/docker/ragflow/docker/ || return
         sed -i "s/- 80:80/- ${docker_port}:80/; /- 443:443/d" docker-compose.yml
-        "$(mf_compose_cmd)" up -d
+        mf_compose_exec up -d
     }
 
     docker_app_uninstall() {
-        cd /home/docker/ragflow/docker/ && "$(mf_compose_cmd)" down --rmi all
+        cd /home/docker/ragflow/docker/ && mf_compose_exec down --rmi all
         rm -rf /home/docker/ragflow
         echo "应用已卸载"
     }
@@ -25824,19 +25834,19 @@ docker_install_moontv() {
         sed -i "s|admin|${admin}|g" /home/docker/moontv/docker-compose.yml
         sed -i "s|shouquanma|${shouquanma}|g" /home/docker/moontv/docker-compose.yml
         cd /home/docker/moontv/ || return
-        "$(mf_compose_cmd)" up -d
+        mf_compose_exec up -d
         clear
         echo "已经安装完成"
         check_docker_app_ip
     }
 
     docker_app_update() {
-        cd /home/docker/moontv/ && "$(mf_compose_cmd)" down --rmi all
-        cd /home/docker/moontv/ && "$(mf_compose_cmd)" up -d
+        cd /home/docker/moontv/ && mf_compose_exec down --rmi all
+        cd /home/docker/moontv/ && mf_compose_exec up -d
     }
 
     docker_app_uninstall() {
-        cd /home/docker/moontv/ && "$(mf_compose_cmd)" down --rmi all
+        cd /home/docker/moontv/ && mf_compose_exec down --rmi all
         rm -rf /home/docker/moontv
         echo "应用已卸载"
     }
@@ -25993,14 +26003,14 @@ docker_install_linkwarden() {
             echo "ADMIN_PASSWORD=${ADMIN_PASSWORD}"
         } >> .env
         sed -i "s/3000:3000/${docker_port}:3000/g" /home/docker/linkwarden/docker-compose.yml
-        "$(mf_compose_cmd)" up -d
+        mf_compose_exec up -d
         clear
         echo "已经安装完成"
         check_docker_app_ip
     }
 
     docker_app_update() {
-        cd /home/docker/linkwarden && "$(mf_compose_cmd)" down --rmi all
+        cd /home/docker/linkwarden && mf_compose_exec down --rmi all
         curl -O "${gh_proxy}raw.githubusercontent.com/linkwarden/linkwarden/refs/heads/main/docker-compose.yml"
         curl -L "${gh_proxy}raw.githubusercontent.com/linkwarden/linkwarden/refs/heads/main/.env.sample" -o ".env.new"
         source .env
@@ -26014,11 +26024,11 @@ docker_install_linkwarden() {
             echo "ADMIN_PASSWORD=$ADMIN_PASSWORD"
         } >> .env
         sed -i "s/3000:3000/${docker_port}:3000/g" /home/docker/linkwarden/docker-compose.yml
-        "$(mf_compose_cmd)" up -d
+        mf_compose_exec up -d
     }
 
     docker_app_uninstall() {
-        cd /home/docker/linkwarden && "$(mf_compose_cmd)" down --rmi all
+        cd /home/docker/linkwarden && mf_compose_exec down --rmi all
         rm -rf /home/docker/linkwarden
         echo "应用已卸载"
     }
@@ -26068,7 +26078,7 @@ docker_install_jitsi() {
         mkdir -p ~/.jitsi-meet-cfg/{web,transcripts,prosody/config,prosody/prosody-plugins-custom,jicofo,jvb,jigasi,jibri}
         sed -i "s|^HTTP_PORT=.*|HTTP_PORT=${docker_port}|" .env
         sed -i "s|^#PUBLIC_URL=https://meet.example.com:\${HTTPS_PORT}|PUBLIC_URL=https://$yuming:443|" .env
-        "$(mf_compose_cmd)" up -d
+        mf_compose_exec up -d
         ldnmp_Proxy "${yuming}" 127.0.0.1 "${docker_port}"
         block_container_port "$docker_name" "$ipv4_address"
     }
@@ -26076,14 +26086,14 @@ docker_install_jitsi() {
     docker_app_update() {
         cd /home/docker/jitsi || return
         cd "$(find . -maxdepth 1 -type d -printf '%T@ %p\n' | sort -nr | head -1 | cut -d' ' -f2-)" || return
-        "$(mf_compose_cmd)" down --rmi all
-        "$(mf_compose_cmd)" up -d
+        mf_compose_exec down --rmi all
+        mf_compose_exec up -d
     }
 
     docker_app_uninstall() {
         cd /home/docker/jitsi || return
         cd "$(find . -maxdepth 1 -type d -printf '%T@ %p\n' | sort -nr | head -1 | cut -d' ' -f2-)" || return
-        "$(mf_compose_cmd)" down --rmi all
+        mf_compose_exec down --rmi all
         rm -rf /home/docker/jitsi
         echo "应用已卸载"
     }
@@ -26181,19 +26191,19 @@ docker_install_immich() {
         wget -O docker-compose.yml "${gh_proxy}github.com/immich-app/immich/releases/latest/download/docker-compose.yml"
         wget -O .env "${gh_proxy}github.com/immich-app/immich/releases/latest/download/example.env"
         sed -i "s/2283:2283/${docker_port}:2283/g" "/home/docker/${docker_name}/docker-compose.yml"
-        "$(mf_compose_cmd)" up -d
+        mf_compose_exec up -d
         clear
         echo "已经安装完成"
         check_docker_app_ip
     }
 
     docker_app_update() {
-        cd "/home/docker/${docker_name}" && "$(mf_compose_cmd)" down --rmi all
+        cd "/home/docker/${docker_name}" && mf_compose_exec down --rmi all
         docker_app_install
     }
 
     docker_app_uninstall() {
-        cd "/home/docker/${docker_name}" && "$(mf_compose_cmd)" down --rmi all
+        cd "/home/docker/${docker_name}" && mf_compose_exec down --rmi all
         rm -rf "/home/docker/${docker_name}"
         echo "应用已卸载"
     }
@@ -26361,19 +26371,19 @@ docker_install_gitea() {
         curl -o /home/docker/gitea/docker-compose.yml "${gh_proxy}raw.githubusercontent.com/kejilion/docker/main/gitea-docker-compose.yml"
         sed -i "s/3000:3000/${docker_port}:3000/g" /home/docker/gitea/docker-compose.yml
         cd /home/docker/gitea/ || return
-        "$(mf_compose_cmd)" up -d
+        mf_compose_exec up -d
         clear
         echo "已经安装完成"
         check_docker_app_ip
     }
 
     docker_app_update() {
-        cd /home/docker/gitea/ && "$(mf_compose_cmd)" down --rmi all
-        cd /home/docker/gitea/ && "$(mf_compose_cmd)" up -d
+        cd /home/docker/gitea/ && mf_compose_exec down --rmi all
+        cd /home/docker/gitea/ && mf_compose_exec up -d
     }
 
     docker_app_uninstall() {
-        cd /home/docker/gitea/ && "$(mf_compose_cmd)" down --rmi all
+        cd /home/docker/gitea/ && mf_compose_exec down --rmi all
         rm -rf /home/docker/gitea
         echo "应用已卸载"
     }
@@ -26474,19 +26484,19 @@ docker_install_paperless() {
         curl -o /home/docker/paperless/docker-compose.env "${gh_proxy}raw.githubusercontent.com/paperless-ngx/paperless-ngx/refs/heads/main/docker/compose/.env"
         sed -i "s/8000:8000/${docker_port}:8000/g" /home/docker/paperless/docker-compose.yml
         cd /home/docker/paperless || return
-        "$(mf_compose_cmd)" up -d
+        mf_compose_exec up -d
         clear
         echo "已经安装完成"
         check_docker_app_ip
     }
 
     docker_app_update() {
-        cd /home/docker/paperless/ && "$(mf_compose_cmd)" down --rmi all
+        cd /home/docker/paperless/ && mf_compose_exec down --rmi all
         docker_app_install
     }
 
     docker_app_uninstall() {
-        cd /home/docker/paperless/ && "$(mf_compose_cmd)" down --rmi all
+        cd /home/docker/paperless/ && mf_compose_exec down --rmi all
         rm -rf /home/docker/paperless
         echo "应用已卸载"
     }
@@ -26514,7 +26524,7 @@ docker_install_2fauth() {
         sed -i "s/8000:8000/${docker_port}:8000/g" /home/docker/2fauth/docker-compose.yml
         sed -i "s/yuming.com/${yuming}/g" /home/docker/2fauth/docker-compose.yml
         cd /home/docker/2fauth || return
-        "$(mf_compose_cmd)" up -d
+        mf_compose_exec up -d
         ldnmp_Proxy "${yuming}" 127.0.0.1 "${docker_port}"
         block_container_port "$docker_name" "$ipv4_address"
         clear
@@ -26523,12 +26533,12 @@ docker_install_2fauth() {
     }
 
     docker_app_update() {
-        cd /home/docker/2fauth/ && "$(mf_compose_cmd)" down --rmi all
+        cd /home/docker/2fauth/ && mf_compose_exec down --rmi all
         docker_app_install
     }
 
     docker_app_uninstall() {
-        cd /home/docker/2fauth/ && "$(mf_compose_cmd)" down --rmi all
+        cd /home/docker/2fauth/ && mf_compose_exec down --rmi all
         rm -rf /home/docker/2fauth
         echo "应用已卸载"
     }
@@ -26676,19 +26686,19 @@ docker_install_dsm() {
         sed -i "s|CPU_CORES: \"2\"|CPU_CORES: \"${CPU_CORES}\"|g" /home/docker/dsm/docker-compose.yml
         sed -i "s|RAM_SIZE: \"2G\"|RAM_SIZE: \"${RAM_SIZE}G\"|g" /home/docker/dsm/docker-compose.yml
         cd /home/docker/dsm || return
-        "$(mf_compose_cmd)" up -d
+        mf_compose_exec up -d
         clear
         echo "已经安装完成"
         check_docker_app_ip
     }
 
     docker_app_update() {
-        cd /home/docker/dsm/ && "$(mf_compose_cmd)" down --rmi all
+        cd /home/docker/dsm/ && mf_compose_exec down --rmi all
         docker_app_install
     }
 
     docker_app_uninstall() {
-        cd /home/docker/dsm/ && "$(mf_compose_cmd)" down --rmi all
+        cd /home/docker/dsm/ && mf_compose_exec down --rmi all
         rm -rf /home/docker/dsm
         echo "应用已卸载"
     }
@@ -26737,22 +26747,22 @@ docker_install_moneyprinterturbo() {
         mf_pkg_install git
         mkdir -p /home/docker/ && cd /home/docker/ || return && git clone https://github.com/harry0703/MoneyPrinterTurbo.git && cd MoneyPrinterTurbo/ || return
         sed -i "s/8501:8501/${docker_port}:8501/g" /home/docker/MoneyPrinterTurbo/docker-compose.yml
-        "$(mf_compose_cmd)" up -d
+        mf_compose_exec up -d
         clear
         echo "已经安装完成"
         check_docker_app_ip
     }
 
     docker_app_update() {
-        cd /home/docker/MoneyPrinterTurbo/ && "$(mf_compose_cmd)" down --rmi all
+        cd /home/docker/MoneyPrinterTurbo/ && mf_compose_exec down --rmi all
         cd /home/docker/MoneyPrinterTurbo/ || return
         git pull origin main
         sed -i "s/8501:8501/${docker_port}:8501/g" /home/docker/MoneyPrinterTurbo/docker-compose.yml
-        cd /home/docker/MoneyPrinterTurbo/ && "$(mf_compose_cmd)" up -d
+        cd /home/docker/MoneyPrinterTurbo/ && mf_compose_exec up -d
     }
 
     docker_app_uninstall() {
-        cd /home/docker/MoneyPrinterTurbo/ && "$(mf_compose_cmd)" down --rmi all
+        cd /home/docker/MoneyPrinterTurbo/ && mf_compose_exec down --rmi all
         rm -rf /home/docker/MoneyPrinterTurbo
         echo "应用已卸载"
     }
@@ -26796,7 +26806,7 @@ docker_install_umami() {
         mf_pkg_install git
         mkdir -p /home/docker/ && cd /home/docker/ || return && git clone https://github.com/umami-software/umami.git && cd umami || return
         sed -i "s/3000:3000/${docker_port}:3000/g" /home/docker/umami/docker-compose.yml
-        "$(mf_compose_cmd)" up -d
+        mf_compose_exec up -d
         clear
         echo "已经安装完成"
         check_docker_app_ip
@@ -26805,15 +26815,15 @@ docker_install_umami() {
     }
 
     docker_app_update() {
-        cd /home/docker/umami/ && "$(mf_compose_cmd)" down --rmi all
+        cd /home/docker/umami/ && mf_compose_exec down --rmi all
         cd /home/docker/umami/ || return
         git pull origin main
         sed -i "s/8501:8501/${docker_port}:8501/g" /home/docker/umami/docker-compose.yml
-        cd /home/docker/umami/ && "$(mf_compose_cmd)" up -d
+        cd /home/docker/umami/ && mf_compose_exec up -d
     }
 
     docker_app_uninstall() {
-        cd /home/docker/umami/ && "$(mf_compose_cmd)" down --rmi all
+        cd /home/docker/umami/ && mf_compose_exec down --rmi all
         rm -rf /home/docker/umami
         echo "应用已卸载"
     }
@@ -26915,22 +26925,22 @@ docker_install_langbot() {
         mf_pkg_install git
         mkdir -p /home/docker/ && cd /home/docker/ || return && git clone https://github.com/langbot-app/LangBot && cd LangBot/docker || return
         sed -i "s/5300:5300/${docker_port}:5300/g" /home/docker/LangBot/docker/docker-compose.yaml
-        "$(mf_compose_cmd)" up -d
+        mf_compose_exec up -d
         clear
         echo "已经安装完成"
         check_docker_app_ip
     }
 
     docker_app_update() {
-        cd /home/docker/LangBot/docker && "$(mf_compose_cmd)" down --rmi all
+        cd /home/docker/LangBot/docker && mf_compose_exec down --rmi all
         cd /home/docker/LangBot/ || return
         git pull origin main
         sed -i "s/5300:5300/${docker_port}:5300/g" /home/docker/LangBot/docker/docker-compose.yaml
-        cd /home/docker/LangBot/docker/ && "$(mf_compose_cmd)" up -d
+        cd /home/docker/LangBot/docker/ && mf_compose_exec up -d
     }
 
     docker_app_uninstall() {
-        cd /home/docker/LangBot/docker/ && "$(mf_compose_cmd)" down --rmi all
+        cd /home/docker/LangBot/docker/ && mf_compose_exec down --rmi all
         rm -rf /home/docker/LangBot
         echo "应用已卸载"
     }
@@ -27570,7 +27580,7 @@ mf_compose_run() {
     local dir="$1"
     shift
     cd "$dir" || return 1
-    "$(mf_compose_cmd)" "$@"
+    mf_compose_exec "$@"
 }
 
 # 判断某应用是否已用 Compose 方式安装（存在 docker-compose.yml）
@@ -29083,7 +29093,7 @@ linux_ldnmp() {
 
             if [ -n "$filename" ]; then
                 cd /etc/nginx/ >/dev/null 2>&1 || return
-                "$(mf_compose_cmd)" down >/dev/null 2>&1
+                mf_compose_exec down >/dev/null 2>&1
                 rm -rf /etc/nginx >/dev/null 2>&1
 
                 echo -e "${gl_huang}正在解压 $filename ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
@@ -29153,7 +29163,7 @@ linux_ldnmp() {
                     sed -i "s/image: mysql/image: mysql:${version}/" /etc/nginx/docker-compose.yml
                     docker rm -f $ldnmp_pods
                     docker images --filter=reference="$ldnmp_pods*" -q | xargs docker rmi >/dev/null 2>&1
-                    "$(mf_compose_cmd)" up -d --force-recreate $ldnmp_pods
+                    mf_compose_exec up -d --force-recreate $ldnmp_pods
                     docker restart $ldnmp_pods
                     cp /etc/nginx/docker-compose1.yml /etc/nginx/docker-compose.yml
                     echo "更新${ldnmp_pods}完成"
@@ -29169,7 +29179,7 @@ linux_ldnmp() {
                     docker rm -f $ldnmp_pods
                     docker images --filter=reference="$ldnmp_pods*" -q | xargs docker rmi >/dev/null 2>&1
                     docker images --filter=reference="kjlion/${ldnmp_pods}*" -q | xargs docker rmi >/dev/null 2>&1
-                    "$(mf_compose_cmd)" up -d --force-recreate $ldnmp_pods
+                    mf_compose_exec up -d --force-recreate $ldnmp_pods
                     docker exec php chown -R www-data:www-data /var/www/html
 
                     run_command docker exec php sed -i "s/dl-cdn.alpinelinux.org/mirrors.aliyun.com/g" /etc/apk/repositories >/dev/null 2>&1
@@ -29199,7 +29209,7 @@ linux_ldnmp() {
                     cd /etc/nginx/ || return
                     docker rm -f $ldnmp_pods
                     docker images --filter=reference="$ldnmp_pods*" -q | xargs docker rmi >/dev/null 2>&1
-                    "$(mf_compose_cmd)" up -d --force-recreate $ldnmp_pods
+                    mf_compose_exec up -d --force-recreate $ldnmp_pods
                     docker restart $ldnmp_pods >/dev/null 2>&1
                     restart_redis
                     echo "更新${ldnmp_pods}完成"
@@ -29209,7 +29219,7 @@ linux_ldnmp() {
                     case "$choice" in
                     [Yy])
                         cd /etc/nginx/ || return
-                        "$(mf_compose_cmd)" down --rmi all
+                        mf_compose_exec down --rmi all
 
                         check_port
                         install_dependency
@@ -29235,7 +29245,7 @@ linux_ldnmp() {
             case "$choice" in
             [Yy])
                 cd /etc/nginx/ || return
-                "$(mf_compose_cmd)" down --rmi all
+                mf_compose_exec down --rmi all
                 docker compose -f docker-compose.phpmyadmin.yml down >/dev/null 2>&1
                 docker compose -f docker-compose.phpmyadmin.yml down --rmi all >/dev/null 2>&1
                 rm -rf /etc/nginx
@@ -49198,7 +49208,7 @@ show_compose_commands_menu() {
             echo -e ""
             echo -e "${gl_bai}正在停止并删除 ${gl_huang}$current_dir_name${gl_bai} 服务 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            "$(mf_compose_cmd)" down
+            mf_compose_exec down
             echo -e "\n"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
@@ -49207,7 +49217,7 @@ show_compose_commands_menu() {
             echo -e ""
             echo -e "正在启动 ${gl_huang}$current_dir_name${gl_bai} 服务 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            "$(mf_compose_cmd)" up -d --remove-orphans
+            mf_compose_exec up -d --remove-orphans
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
             ;;
@@ -49215,7 +49225,7 @@ show_compose_commands_menu() {
             echo -e ""
             echo -e "${gl_bai}正在重启 ${gl_huang}$current_dir_name${gl_bai} 服务 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            "$(mf_compose_cmd)" down && "$(mf_compose_cmd)" up -d --remove-orphans
+            mf_compose_exec down && mf_compose_exec up -d --remove-orphans
             echo -e "\n"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
@@ -49224,7 +49234,7 @@ show_compose_commands_menu() {
             echo -e ""
             echo -e "${gl_bai}正在更新 ${gl_huang}$current_dir_name${gl_bai} 容器 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            "$(mf_compose_cmd)" pull && "$(mf_compose_cmd)" up -d --remove-orphans && docker image prune -f
+            mf_compose_exec pull && mf_compose_exec up -d --remove-orphans && docker image prune -f
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
             ;;
@@ -49268,7 +49278,7 @@ show_compose_commands_menu() {
             echo -e ""
             echo -e "${gl_bai}正在查看 ${gl_huang}$current_dir_name${gl_bai} 服务最终生效配置 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            "$(mf_compose_cmd)" config
+            mf_compose_exec config
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
             ;;
@@ -49276,7 +49286,7 @@ show_compose_commands_menu() {
             echo -e ""
             echo -e "${gl_bai}正在显示 ${gl_huang}$current_dir_name${gl_bai} 服务日志 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            "$(mf_compose_cmd)" logs
+            mf_compose_exec logs
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
             ;;
@@ -49287,7 +49297,7 @@ show_compose_commands_menu() {
             echo -e ""
             echo -e "${gl_bai}正在显示 ${gl_huang}$current_dir_name${gl_bai} 服务状态 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            "$(mf_compose_cmd)" ps
+            mf_compose_exec ps
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
             ;;
@@ -49306,7 +49316,7 @@ show_compose_commands_menu() {
             echo
             echo -e "${gl_bai}仅拉取${gl_huang}$current_dir_name${gl_bai}镜像（不启动）"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            "$(mf_compose_cmd)" pull
+            mf_compose_exec pull
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
             ;;
@@ -49352,7 +49362,7 @@ show_compose_commands_menu() {
             echo -e ""
             echo -e "${gl_bai}正在重新构建 ${gl_huang}$current_dir_name${gl_bai} 并启动服务 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            "$(mf_compose_cmd)" up -d --build
+            mf_compose_exec up -d --build
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
             ;;
@@ -49420,7 +49430,7 @@ show_compose_commands_menu() {
                 echo -e "${gl_hong}容器 $TARGET_SERVICE 不存在${gl_bai}"
                 read -r -e -p "$(echo -e "${gl_bai}是否启动容器？(${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" start_choice
                 if [[ "$start_choice" =~ ^[Yy]$ ]]; then
-                    "$(mf_compose_cmd)" up -d "$TARGET_SERVICE"; sleep 2
+                    mf_compose_exec up -d "$TARGET_SERVICE"; sleep 2
                 else
                     break_end; continue
                 fi
@@ -49429,7 +49439,7 @@ show_compose_commands_menu() {
                 echo -e "${gl_hong}容器 $TARGET_SERVICE 未运行${gl_bai}"
                 read -r -e -p "$(echo -e "${gl_bai}是否启动容器？(${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" start_choice
                 if [[ "$start_choice" =~ ^[Yy]$ ]]; then
-                    "$(mf_compose_cmd)" up -d "$TARGET_SERVICE"; sleep 2
+                    mf_compose_exec up -d "$TARGET_SERVICE"; sleep 2
                 else
                     break_end; continue
                 fi
@@ -49615,7 +49625,7 @@ show_compose_commands_menu() {
                     echo -e "${gl_bai}重新创建容器 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
                     local compose_cmd
                     if compose_cmd=$(mf_compose_cmd); then
-                        "$compose_cmd" down && "$compose_cmd" up -d
+                        mf_compose_exec down && mf_compose_exec up -d
                     else
                         echo -e "${gl_hong}未找到 docker-compose 或 docker compose 命令${gl_bai}"
                     fi
@@ -49643,7 +49653,7 @@ show_compose_commands_menu() {
                 # ⚠️ 警告: 此操作将删除当前项目容器、网络、项目数据卷；同时全局清理所有闲置镜像和闲置数据卷！
                 # docker-compose down --volumes --remove-orphans && docker system prune -af --volumes
                 # 停止容器、网络、删除项目镜像，同时清理孤儿容器 + 全部未使用镜像、全部未使用网络、全部未使用卷、悬空构建缓存
-                "$(mf_compose_cmd)" down --rmi all --remove-orphans && docker system prune -af --volumes
+                mf_compose_exec down --rmi all --remove-orphans && docker system prune -af --volumes
                 echo -e ""
                 echo -e "${gl_lv}✓ 服务、网络和卷已清理完成${gl_bai}"
             else
@@ -49662,7 +49672,7 @@ show_compose_commands_menu() {
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             read -r -e -p "$(echo -e "${gl_hong}确认要执行吗？ ${gl_bai}(${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" confirm
             if [[ "$confirm" =~ ^[Yy]$ ]]; then
-                "$(mf_compose_cmd)" down --rmi all --remove-orphans && docker system prune -af --volumes
+                mf_compose_exec down --rmi all --remove-orphans && docker system prune -af --volumes
                 echo -e "${gl_lv}✓ Compose容器、网络、卷已清理${gl_bai}"
 
                 local parent_dir
@@ -51350,8 +51360,8 @@ EOF
             mkdir -p "$target_dir"
             tar -xzf "$tar" -C "$target_dir" --strip-components=1
             cd "$target_dir" || continue
-            "$(mf_compose_cmd)" down 2>/dev/null || true
-            "$(mf_compose_cmd)" up -d
+            mf_compose_exec down 2>/dev/null || true
+            mf_compose_exec up -d
             log_ok "项目 $project_name 已还原并启动"
         done
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -52994,7 +53004,7 @@ stop_all_compose_projects() {
 
         local compose_cmd
         if compose_cmd=$(mf_compose_cmd); then
-            "$compose_cmd" down
+            mf_compose_exec down
         else
             log_error "未找到 docker-compose 命令"
             return
@@ -53018,7 +53028,7 @@ stop_all_compose_projects() {
 
                 local compose_cmd
                 if compose_cmd=$(mf_compose_cmd); then
-                    "$compose_cmd" down
+                    mf_compose_exec down
                 else
                     log_error "未找到 docker-compose 命令"
                     cd ..
@@ -53275,7 +53285,7 @@ start_all_compose_projects() {
 
         local compose_cmd
         if compose_cmd=$(mf_compose_cmd); then
-            "$compose_cmd" up -d
+            mf_compose_exec up -d
         else
             log_error "未找到 docker-compose 命令"
             return
@@ -53301,7 +53311,7 @@ start_all_compose_projects() {
 
                 local compose_cmd
                 if compose_cmd=$(mf_compose_cmd); then
-                    "$compose_cmd" up -d
+                    mf_compose_exec up -d
                 else
                     log_error "未找到 docker-compose 命令"
                     cd ..
