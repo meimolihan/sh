@@ -1,5 +1,5 @@
 #!/bin/bash
-sh_v="2.2.9"
+sh_v="2.3.0"
 
 # ===== 统一退出码常量（E01）=====
 readonly MF_EXIT_OK=0
@@ -41071,12 +41071,13 @@ mf_gh_proxy_menu() {
 }
 
 # ===== 数据持久化文件管理（系统工具 75）=====
-# 管理 $MF_STATE_DIR 下的 13 项状态文件，遵循 N06–N09 / N30 / N72
+# 管理 $MF_STATE_DIR 下的 14 项状态文件，遵循 N06–N09 / N30 / N72
 # MF_STATE_FILES_META 五段格式: 名称|期望权限|字段格式|用途|脱敏规则
 # 脱敏规则: none 明文 / field:N 按 | 分段掩码第 N 段 / password= 掩码该前缀行
-#           dir:deny 目录禁止明文查看 / head:N 仅显示前 N 行
+#           dir:deny 目录禁止明文查看 / head:N 仅显示前 N 行 / key:K 掩码指定键值
 MF_STATE_FILES_META=(
     "paths.conf|600|KEY=VALUE|全局路径配置（BACKUP_ROOT / COMPOSE_ROOT）|none"
+    "bark.env|600|KEY=VALUE（BARK_* / COMPOSE_DIR）|Bark 通知共享配置（Docker/Compose/PVE）|key:BARK_KEY"
     "gh_proxy.conf|600|前缀,时间戳|GitHub 加速地址缓存（TTL 1800s）|none"
     "gh_proxy_candidates.conf|600|每行一个前缀|GitHub 加速候选清单|none"
     "ssh_connections|600|名称,IP,用户,端口,凭据|SSH 连接表|field:5"
@@ -41149,7 +41150,7 @@ mf_state_files_describe() {
     return 0
 }
 
-# 返回选中项编号（1..13），由调用方按 MF_STATE_FILES_META 解析全部字段
+# 返回选中项编号（1..14），由调用方按 MF_STATE_FILES_META 解析全部字段
 mf_state_files_pick() {
     mf_state_init || return 1
     local entry name want fmt desc mask i=0 choice
@@ -41175,7 +41176,7 @@ mf_state_files_pick() {
 
 # 按 MF_STATE_FILES_META 第 5 段规则输出文件内容
 mf_state_files_masked_one() {
-    local name="$1" path="$2" rule="${3:-none}" line="" total=0 mask_idx idx segs=() masked="" head_limit=0
+    local name="$1" path="$2" rule="${3:-none}" line="" total=0 mask_idx idx segs=() masked="" head_limit=0 mask_keys k
     if [[ "$rule" == "dir:deny" ]]; then
         path="${path%/}"
         [[ -d "$path" ]] || { log_warn "目录不存在: ${path##*/}"; return 1; }
@@ -41216,6 +41217,15 @@ mf_state_files_masked_one() {
         head:[0-9]*)
             head_limit="${rule#head:}"
             if (( total <= head_limit )); then printf '%s\n' "$line"; fi
+            ;;
+        key:*)
+            mask_keys="${rule#key:}"
+            k="${line%%=*}"
+            if [[ ",${mask_keys}," == *",${k},"* ]]; then
+                printf '%s=******\n' "$k"
+            else
+                printf '%s\n' "$line"
+            fi
             ;;
         *) printf '%s\n' "$line" ;;
         esac
@@ -41416,7 +41426,7 @@ mf_state_files_menu() {
         echo -e "${gl_bufan}5.${gl_bai} 清理临时残留文件"
         echo -e "${gl_bufan}6.${gl_bai} 打包备份状态目录"
         echo -e "${gl_bufan}7.${gl_bai} 从备份包恢复（覆盖现有配置，高危）"
-        echo -e "${gl_bufan}8.${gl_bai} 查看 13 项状态文件说明与格式"
+        echo -e "${gl_bufan}8.${gl_bai} 查看 14 项状态文件说明与格式"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.${gl_bai} 返回系统工具    ${gl_hong}00.${gl_bai} 退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -41491,7 +41501,7 @@ mf_state_files_menu() {
             ;;
         8)
             echo -e ""
-            echo -e "${gl_huang}>>> 13 项状态文件说明与格式${gl_bai}"
+            echo -e "${gl_huang}>>> 14 项状态文件说明与格式${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             mf_state_files_describe
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
