@@ -36,6 +36,7 @@ description: "扩展或修改 mobufan.sh（服务器运维菜单脚本）时必�
 | L | N61–N72 | 功能与依赖规范            |
 | M | N73–N74 | 既有统一能力（必须复用）       |
 | N | N75–N76 | 菜单子面板与正文收尾分隔线 |
+| O | N84–N90 | Docker Run / Compose 双模式 |
 
 ---
 
@@ -491,6 +492,45 @@ list_beautify_example() {
 - `mf_gh_normalize_url` 同样用 `"${url#"$gh_proxy"}"` 反向剥离
 - 自检：`mf_gh_target_url "https://github.com/o/r/releases/download/v/f.zip" "https://gh.kejilion.pro/https://"` 的结果中**不得出现两个 `https://`**
 
+## O. Docker Run / Docker Compose 双模式
+
+**N84** 应用市场支持两种安装模式，**首次进入时询问一次并持久化**，之后自动复用，不得每次重复询问：
+- 持久化键：`INSTALL_MODE=run|compose`，写在 `paths.conf`（`mf_paths_set` / `mf_paths_get`）
+- 模式选择函数 `mf_install_mode_choose` 的结果**写入全局 `MF_INSTALL_MODE`**，禁止用命令替换取值——`$(mf_install_mode_choose)` 会把交互提示吞进变量，用户看不到选择界面
+- 非交互环境（`mf_is_interactive` 为假）必须回落 `run`，保持既有行为不变
+
+**N85** Run 与 Compose 两个菜单必须**共用同一份应用清单与同一份编号映射**：
+- 显示层统一走 `mf_panel_render_menu`（只渲染 124 项应用列表 + 收尾分隔线，**不渲染 `b`/`r`/`m`/`0`/`00`**，这些由各调用方自己补，避免重复行）
+- 映射表 `MF_APP_INSTALLERS`（`"编号 安装函数名"` 数组）+ `mf_app_installer_by_number`，Compose 菜单据此复用全部 124 个应用
+- `linux_panel`（Run）的 `case` 映射属于既有逻辑，**不得因 Compose 模式而改动**
+
+**N86** Compose 模式的容器参数**通过拦截 `docker run` 捕获**，不得为每个应用手写一份 YAML：
+- `mf_docker_capture_on` 用 `eval "docker() { mf_docker_intercept \"\$@\"; }"` 覆盖 `docker`；`run` 子命令只写参数文件不执行，其余子命令放行
+- 参数**写入临时文件**而非全局数组：安装函数可能在子 shell 中执行，全局数组无法回传父 shell
+- 支持**多次 `docker run`**：每次调用生成独立参数文件，按顺序记入 `MF_CAPTURE_FILES`，渲染成多个 Compose 服务
+- `mf_docker_capture_off` 必须 `unset -f docker` 还原真实命令；`mf_capture_cleanup` 负责清理全部临时文件
+
+**N87** 安装流程必须能**被捕获流程驱动**，不得进入交互菜单：
+- `docker_app` / `docker_app_plus` 入口先判 `MF_COMPOSE_CAPTURE`，命中时走 `docker_app_capture_install` / `docker_app_plus_capture_install`（只做端口提示 + 调用 `docker_rum` / `docker_app_install`），**不进入管理菜单**
+- 可转换性判定 `mf_app_compose_kind` 必须要求**同时**满足：① 安装函数走 `docker_app` 或 `docker_app_plus` 标准流程；② 其中含 `docker run`
+- 只有第 ① 条成立才算可转换——自定义菜单的应用（如自建 `while` 循环的安装器）无法被捕获流程驱动，误判为可转换会在菜单里死循环
+
+**N88** 应用元数据必须**从安装函数源码推导**，不得另建一份手工维护的对照表：
+- `mf_app_meta` 用 `declare -f` 取函数源码，再按行提取 `local docker_name` / `docker_describe` / `docker_url` / `app_size`（面板类应用回退 `app_name` / `app_text` / `app_url`）
+- 提取必须**按行匹配**（`grep -oE 'local key="[^"]*"'`），**禁止用 `[[ =~ ]]` 配 `.*`**——Bash 正则的 `.` 会跨行匹配，把后续多个 `local` 一起吞进变量
+- `mf_compose_service_name` 统一规整服务名：小写、非字母数字与 `-_` 一律转 `-`
+
+**N89** Compose YAML 渲染必须覆盖 docker run 的关键参数，且**服务名不得冲突**：
+- 覆盖字段：镜像、容器名、主机名、重启策略、端口映射、卷、环境变量、标签、设备、`cap_add`、`security_opt`、额外主机、`shm_size`、`ulimit`、网络模式、用户、工作目录、入口点、内存/CPU 限制、特权模式
+- `--link` 转成 `depends_on`；容器名与服务名同名时自动加后缀去重
+- `--rm` 或交互式且非后台的运行属于**一次性任务容器**：渲染为 init 服务（`restart: "no"`、容器名用服务名），常驻服务用 `depends_on: {service: {condition: service_completed_successfully}}` 依赖它
+- 渲染结果必须能被 YAML 解析器读取，且**无重复 `container_name`、无悬空 `depends_on`**
+
+**N90** 不支持 Compose 的应用必须**明确告知并给出退路**，不得静默失败：
+- `mf_app_compose_kind` 返回 `native`（应用原生自带 `docker-compose.yml`）→ 提示项目目录并可跳回原生菜单
+- 返回 `no`（面板 / 远程脚本安装）→ 说明原因，并提供一键切换到 Docker Run 模式
+- 两者都要在提示后回到应用市场，不阻塞主流程
+
 ## 扩展与既有代码的关系
 
 N26 / N27 / N29 / N62 / N63 / N64 / N65 / N70 已收敛（`sshpass -p`、`StrictHostKeyChecking=no`、`eval`、裸读 `/etc/os-release`、`EUID -ne 0` 均为 0；服务管理、容器探测与 Compose 命令走统一封装），剩余裸调用均为 N63/N65 明列的保留例外。
@@ -523,6 +563,13 @@ N26 / N27 / N29 / N62 / N63 / N64 / N65 / N70 已收敛（`sshpass -p`、`Strict
 - [ ] 交互式远程脚本已传参关闭内部交互，不裸调用（N81）
 - [ ] 展示用 GitHub 链接直连、下载链接才套加速前缀，非 GitHub 域名不套 `${gh_proxy}`（N82）
 - [ ] 加速前缀拼接无双 `https://`（N83）
+- [ ] 安装模式选择结果写全局 `MF_INSTALL_MODE`，不用命令替换取值（N84）
+- [ ] Run / Compose 菜单共用 `mf_panel_render_menu` 与 `MF_APP_INSTALLERS`，Run 的 case 映射未改动（N85）
+- [ ] `docker run` 捕获写临时文件，支持多次运行，用后 `unset -f docker` 并清理（N86）
+- [ ] `docker_app` / `docker_app_plus` 在 `MF_COMPOSE_CAPTURE` 下只走安装路径，不进菜单（N87）
+- [ ] 应用元数据按行提取，不用跨行正则；服务名统一规整（N88）
+- [ ] 生成的 Compose YAML 可被解析，无重复 `container_name`、无悬空 `depends_on`（N89）
+- [ ] `native` / `no` 类应用有明确提示与退路，不静默失败（N90）
 - [ ] 菜单项序号用 `${gl_bufan}`，例外项走白名单（N47）
 - [ ] 新增菜单项的显示行与 case 编号同步（N23）
 - [ ] 新增 `m` 别名同步进 `linux_m_info` 帮助表，且 `main()` 无遗漏分发（N23 补充）

@@ -1,5 +1,5 @@
 #!/bin/bash
-sh_v="2.2.5"
+sh_v="2.2.7"
 
 # ===== 统一退出码常量（E01）=====
 readonly MF_EXIT_OK=0
@@ -3221,7 +3221,6 @@ check_directory_empty() {
     if [ ! -d "$dir" ]; then
         echo -e ""
         echo -e "${gl_zi}>>> ${title}${gl_bai}"
-        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_hong}错误：目录不存在 ${gl_huang}${dir}${gl_bai}"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         exit_animation
@@ -3236,7 +3235,6 @@ check_directory_empty() {
 
         echo ""
         echo -e "${gl_zi}>>> ${title}${gl_bai}"
-        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}当前目录为空：${gl_bai}(${gl_lv}$(pwd)${gl_bai})"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_lv}即将退出 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}\c"
@@ -14589,6 +14587,393 @@ clear_host_port_rules() {
 
 }
 
+# ===== Docker Run → Docker Compose 参数捕获与渲染（应用市场 Compose 模式）=====
+# 设计要点：
+#   1) 不改写 91 个 docker_rum 原函数，用 docker 命令拦截捕获实际参数
+#   2) 捕获的是变量展开后的真实值，直接可写入 yaml
+#   3) 渲染结果落到 $COMPOSE_ROOT/<应用名>/docker-compose.yml
+# 捕获结果写入临时文件而非全局数组：安装函数在子 shell 中执行时无法回写父 shell 变量
+# 支持多次 docker run：每次调用生成独立参数文件，按顺序记录到 MF_CAPTURE_FILES
+MF_CAPTURE_ARGS=()
+MF_CAPTURE_ENABLED=0
+MF_CAPTURE_FILE=""
+MF_CAPTURE_FILES=()
+
+# 拦截 docker 命令：run 子命令只捕获不执行，其余子命令放行
+mf_docker_intercept() {
+    if [[ "${1:-}" == "run" ]]; then
+        shift
+        if [[ -n "$MF_CAPTURE_FILE" ]]; then
+            local f="${MF_CAPTURE_FILE}.${#MF_CAPTURE_FILES[@]}"
+            : >"$f" || return 0
+            # 每个参数一行写入文件，保留空参数边界
+            local _p
+            for _p in "$@"; do printf '%s\n' "$_p" >>"$f"; done
+            MF_CAPTURE_FILES+=("$f")
+        fi
+        return 0
+    fi
+    command docker "$@"
+}
+
+# 开启/关闭拦截（关闭时 docker 恢复为真实命令）
+mf_docker_capture_on() {
+    MF_CAPTURE_ENABLED=1
+    MF_CAPTURE_ARGS=()
+    MF_CAPTURE_FILES=()
+    MF_CAPTURE_FILE=$(mktemp "${TMPDIR:-/tmp}/mf_capture.XXXXXX") || MF_CAPTURE_FILE=""
+    eval "docker() { mf_docker_intercept \"\$@\"; }"
+}
+
+mf_docker_capture_off() {
+    MF_CAPTURE_ENABLED=0
+    MF_CAPTURE_ARGS=()
+    unset -f docker 2>/dev/null
+}
+
+# 从参数文件读取 docker run 参数到指定数组名
+# 用法: mf_capture_read <参数文件> <数组名>
+mf_capture_read() {
+    local file="${1:-}" arr="${2:-}"
+    [[ -n "$file" && -n "$arr" && -r "$file" ]] || return 1
+    local -a tmp=()
+    local line
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        tmp+=("$line")
+    done <"$file"
+    (( ${#tmp[@]} > 0 )) || return 1
+    eval "$arr=(\"\${tmp[@]}\")"
+}
+
+# 读取第一个捕获结果到 MF_CAPTURE_ARGS（兼容单容器场景）
+mf_capture_load() {
+    MF_CAPTURE_ARGS=()
+    (( ${#MF_CAPTURE_FILES[@]} > 0 )) || return 1
+    mf_capture_read "${MF_CAPTURE_FILES[0]}" MF_CAPTURE_ARGS || return 1
+}
+
+# 推导某次捕获的容器名（多容器场景用于区分服务名）
+# 用法: mf_capture_container_name <参数文件>
+mf_capture_container_name() {
+    local file="${1:-}"
+    local -a args=()
+    mf_capture_read "$file" args || return 1
+    local i n=${#args[@]}
+    while (( i < n )); do
+        case "${args[i]}" in
+        --name=*)
+            printf '%s' "${args[i]#--name=}"
+            return 0
+            ;;
+        --name)
+            ((i++))
+            printf '%s' "${args[i]:-}"
+            return 0
+            ;;
+        esac
+        ((i++))
+    done
+    return 1
+}
+
+# 判断一次 docker run 是否为一次性任务容器（--rm 或交互式且非后台）
+# 用法: mf_run_is_transient <参数文件>
+mf_run_is_transient() {
+    local file="${1:-}"
+    local -a args=()
+    mf_capture_read "$file" args || return 1
+    local a detached=0 interactive=0 rm_flag=0
+    for a in "${args[@]}"; do
+        case "$a" in
+        --rm) rm_flag=1 ;;
+        -d | --detach) detached=1 ;;
+        -i | --interactive | -t | --tty) interactive=1 ;;
+        esac
+    done
+    (( rm_flag == 1 )) && return 0
+    (( interactive == 1 && detached == 0 )) && return 0
+    return 1
+}
+
+# 清理捕获临时文件
+mf_capture_cleanup() {
+    local f
+    for f in ${MF_CAPTURE_FILES[@]+"${MF_CAPTURE_FILES[@]}"}; do
+        [[ -n "$f" ]] && rm -f "$f" 2>/dev/null
+    done
+    MF_CAPTURE_FILES=()
+    [[ -n "$MF_CAPTURE_FILE" ]] && rm -f "$MF_CAPTURE_FILE" 2>/dev/null
+    MF_CAPTURE_FILE=""
+}
+
+# YAML 值转义：含特殊字符时加双引号
+mf_yaml_escape() {
+    local v="${1:-}"
+    if [[ -z "$v" ]]; then
+        printf '""'
+        return 0
+    fi
+    if [[ "$v" =~ ^[A-Za-z0-9_./:@+-]+$ ]]; then
+        printf '%s' "$v"
+        return 0
+    fi
+    # 含双引号、反斜杠、$ 等需转义
+    local out="${v//\\/\\\\}"
+    out="${out//\"/\\\"}"
+    out="${out//\$/\\\$}"
+    printf '"%s"' "$out"
+}
+
+# 从捕获的 docker run 参数解析出结构化字段并渲染 compose yaml
+# 用法: mf_render_compose_yaml <输出文件> <服务名> [参数文件] [追加标记] [一次性任务]
+#   参数文件：指定渲染哪一次捕获的 docker run（多容器场景）
+#   追加标记：传 1 时不重复输出 services 头，用于向同一文件追加第二个服务
+#   一次性任务：传 1 时渲染为 init 服务（restart: no），供主服务以
+#              service_completed_successfully 方式依赖
+# 全局：MF_COMPOSE_LABEL（文件头应用名）、MF_COMPOSE_INIT_DEPS（需依赖的 init 服务名）
+MF_COMPOSE_LABEL=""
+MF_COMPOSE_INIT_DEPS=()
+mf_render_compose_yaml() {
+    local out_file="${1:-}" service="${2:-}" args_file="${3:-}" append="${4:-}" transient="${5:-}"
+    [[ -n "$out_file" && -n "$service" ]] || return 2
+    if [[ -n "$args_file" ]]; then
+        mf_capture_read "$args_file" MF_CAPTURE_ARGS || return 1
+    fi
+    (( ${#MF_CAPTURE_ARGS[@]} > 0 )) || return 1
+
+    local -a ports=() volumes=() envs=() labels=() devices=() cap_add=()
+    local -a security_opt=() networks=() add_host=() shm_size=() ulimits=() links=()
+    local name="" image="" restart="" hostname="" user="" privileged="false"
+    local mem_limit="" cpus="" network_mode="" workdir="" entrypoint=""
+    local stdin_open="false" tty="false" netv=""
+
+    local -a a=("${MF_CAPTURE_ARGS[@]}")
+    local i=0 n=${#a[@]}
+    while (( i < n )); do
+        local tok="${a[i]}"
+        case "$tok" in
+        --name | --name=*)
+            if [[ "$tok" == --name=* ]]; then name="${tok#--name=}"
+            else ((i++)); name="${a[i]:-}"; fi
+            ;;
+        --hostname | --hostname=*)
+            if [[ "$tok" == --hostname=* ]]; then hostname="${tok#--hostname=}"
+            else ((i++)); hostname="${a[i]:-}"; fi
+            ;;
+        --restart | --restart=*)
+            if [[ "$tok" == --restart=* ]]; then restart="${tok#--restart=}"
+            else ((i++)); restart="${a[i]:-}"; fi
+            ;;
+        --user | -u)
+            ((i++)); user="${a[i]:-}"
+            ;;
+        --workdir | -w)
+            ((i++)); workdir="${a[i]:-}"
+            ;;
+        --entrypoint)
+            ((i++)); entrypoint="${a[i]:-}"
+            ;;
+        --privileged) privileged="true" ;;
+        --cap-add | --cap-add=*)
+            if [[ "$tok" == --cap-add=* ]]; then cap_add+=("${tok#--cap-add=}")
+            else ((i++)); [[ -n "${a[i]:-}" ]] && cap_add+=("${a[i]}"); fi
+            ;;
+        --security-opt | --security-opt=*)
+            if [[ "$tok" == --security-opt=* ]]; then security_opt+=("${tok#--security-opt=}")
+            else ((i++)); [[ -n "${a[i]:-}" ]] && security_opt+=("${a[i]}"); fi
+            ;;
+        --add-host | --add-host=*)
+            if [[ "$tok" == --add-host=* ]]; then add_host+=("${tok#--add-host=}")
+            else ((i++)); [[ -n "${a[i]:-}" ]] && add_host+=("${a[i]}"); fi
+            ;;
+        --shm-size | --shm-size=*)
+            if [[ "$tok" == --shm-size=* ]]; then shm_size+=("${tok#--shm-size=}")
+            else ((i++)); [[ -n "${a[i]:-}" ]] && shm_size+=("${a[i]}"); fi
+            ;;
+        --ulimit | --ulimit=*)
+            if [[ "$tok" == --ulimit=* ]]; then ulimits+=("${tok#--ulimit=}")
+            else ((i++)); [[ -n "${a[i]:-}" ]] && ulimits+=("${a[i]}"); fi
+            ;;
+        --link | --link=*)
+            if [[ "$tok" == --link=* ]]; then links+=("${tok#--link=}")
+            else ((i++)); [[ -n "${a[i]:-}" ]] && links+=("${a[i]}"); fi
+            ;;
+        --publish | -p | --publish=*)
+            if [[ "$tok" == --publish=* ]]; then ports+=("${tok#--publish=}")
+            else ((i++)); [[ -n "${a[i]:-}" ]] && ports+=("${a[i]}"); fi
+            ;;
+        --volume | -v | --volume=*)
+            if [[ "$tok" == --volume=* ]]; then volumes+=("${tok#--volume=}")
+            else ((i++)); [[ -n "${a[i]:-}" ]] && volumes+=("${a[i]}"); fi
+            ;;
+        --env | -e | --env=*)
+            if [[ "$tok" == --env=* ]]; then envs+=("${tok#--env=}")
+            else ((i++)); [[ -n "${a[i]:-}" ]] && envs+=("${a[i]}"); fi
+            ;;
+        --label | -l | --label=*)
+            if [[ "$tok" == --label=* ]]; then labels+=("${tok#--label=}")
+            else ((i++)); [[ -n "${a[i]:-}" ]] && labels+=("${a[i]}"); fi
+            ;;
+        --device | --device=*)
+            if [[ "$tok" == --device=* ]]; then devices+=("${tok#--device=}")
+            else ((i++)); [[ -n "${a[i]:-}" ]] && devices+=("${a[i]}"); fi
+            ;;
+        --memory | -m | --memory=*)
+            if [[ "$tok" == --memory=* ]]; then mem_limit="${tok#--memory=}"
+            else ((i++)); mem_limit="${a[i]:-}"; fi
+            ;;
+        --cpus | --cpus=*)
+            if [[ "$tok" == --cpus=* ]]; then cpus="${tok#--cpus=}"
+            else ((i++)); cpus="${a[i]:-}"; fi
+            ;;
+        --network | --net | --network=*)
+            if [[ "$tok" == --network=* ]]; then netv="${tok#--network=}"
+            else ((i++)); netv="${a[i]:-}"; fi
+            if [[ "$netv" == "host" ]]; then network_mode="host"
+            elif [[ -n "$netv" ]]; then networks+=("$netv"); fi
+            ;;
+        -i | --interactive) stdin_open="true" ;;
+        -t | --tty) tty="true" ;;
+        -d | --detach) ;;
+        --rm) ;;
+        -h | --help | --version | --quiet | -q) ;;
+        -*)
+            # 其它未知长选项：跳过其值（若下一个 token 不是选项）
+            if (( i + 1 < n )) && [[ "${a[i+1]:-}" != -* ]]; then ((i++)); fi
+            ;;
+        *)
+            [[ -z "$image" ]] && image="$tok"
+            ;;
+        esac
+        ((i++))
+    done
+
+    [[ -n "$image" ]] || return 1
+
+    if [[ "$append" != "1" ]]; then
+        {
+            printf '%s\n' "# 由 mobufan.sh 应用市场 Compose 模式自动生成"
+            printf '%s\n' "# 应用: ${MF_COMPOSE_LABEL:-$service}"
+            printf '%s\n' "services:"
+        } >"$out_file" || return 1
+    fi
+
+    {
+        printf '  %s:\n' "$service"
+        printf '    image: %s\n' "$(mf_yaml_escape "$image")"
+        if [[ "$transient" == "1" ]]; then
+            # 一次性任务容器与常驻服务可能同名，这里改用服务名避免容器名冲突
+            printf '    container_name: %s\n' "$(mf_yaml_escape "$service")"
+        else
+            [[ -n "$name" ]] && printf '    container_name: %s\n' "$(mf_yaml_escape "$name")"
+        fi
+        [[ -n "$hostname" ]] && printf '    hostname: %s\n' "$(mf_yaml_escape "$hostname")"
+        if [[ "$transient" == "1" ]]; then
+            printf '    restart: "no"\n'
+        else
+            [[ -n "$restart" ]] && printf '    restart: %s\n' "$(mf_yaml_escape "$restart")"
+        fi
+        [[ "$privileged" == "true" ]] && printf '    privileged: true\n'
+        [[ -n "$user" ]] && printf '    user: %s\n' "$(mf_yaml_escape "$user")"
+        [[ -n "$workdir" ]] && printf '    working_dir: %s\n' "$(mf_yaml_escape "$workdir")"
+        [[ -n "$entrypoint" ]] && printf '    entrypoint: %s\n' "$(mf_yaml_escape "$entrypoint")"
+        [[ -n "$mem_limit" ]] && printf '    mem_limit: %s\n' "$(mf_yaml_escape "$mem_limit")"
+        [[ -n "$cpus" ]] && printf '    cpus: %s\n' "$(mf_yaml_escape "$cpus")"
+        [[ -n "$network_mode" ]] && printf '    network_mode: %s\n' "$network_mode"
+        if [[ "$transient" != "1" ]]; then
+            [[ "$stdin_open" == "true" ]] && printf '    stdin_open: true\n'
+            [[ "$tty" == "true" ]] && printf '    tty: true\n'
+        fi
+
+        if (( ${#ports[@]} > 0 )); then
+            printf '    ports:\n'
+            local p
+            for p in "${ports[@]}"; do printf '      - "%s"\n' "$p"; done
+        fi
+        if (( ${#volumes[@]} > 0 )); then
+            printf '    volumes:\n'
+            local v
+            for v in "${volumes[@]}"; do printf '      - "%s"\n' "$v"; done
+        fi
+        if (( ${#envs[@]} > 0 )); then
+            printf '    environment:\n'
+            local e
+            for e in "${envs[@]}"; do
+                if [[ "$e" == *=* ]]; then
+                    printf '      %s: "%s"\n' "${e%%=*}" "${e#*=}"
+                else
+                    printf '      - "%s"\n' "$e"
+                fi
+            done
+        fi
+        if (( ${#labels[@]} > 0 )); then
+            printf '    labels:\n'
+            local lb
+            for lb in "${labels[@]}"; do
+                if [[ "$lb" == *=* ]]; then
+                    printf '      %s: "%s"\n' "${lb%%=*}" "${lb#*=}"
+                else
+                    printf '      - "%s"\n' "$lb"
+                fi
+            done
+        fi
+        if (( ${#devices[@]} > 0 )); then
+            printf '    devices:\n'
+            local dv
+            for dv in "${devices[@]}"; do printf '      - "%s"\n' "$dv"; done
+        fi
+        if (( ${#cap_add[@]} > 0 )); then
+            printf '    cap_add:\n'
+            local ca
+            for ca in "${cap_add[@]}"; do printf '      - "%s"\n' "$ca"; done
+        fi
+        if (( ${#security_opt[@]} > 0 )); then
+            printf '    security_opt:\n'
+            local so
+            for so in "${security_opt[@]}"; do printf '      - "%s"\n' "$so"; done
+        fi
+        if (( ${#add_host[@]} > 0 )); then
+            printf '    extra_hosts:\n'
+            local ah
+            for ah in "${add_host[@]}"; do printf '      - "%s"\n' "$ah"; done
+        fi
+        if (( ${#shm_size[@]} > 0 )); then
+            printf '    shm_size: %s\n' "$(mf_yaml_escape "${shm_size[0]}")"
+        fi
+        if (( ${#ulimits[@]} > 0 )); then
+            printf '    ulimits:\n'
+            local ul
+            for ul in "${ulimits[@]}"; do printf '      - "%s"\n' "$ul"; done
+        fi
+        if (( ${#networks[@]} > 0 )); then
+            printf '    networks:\n'
+            local nw
+            for nw in "${networks[@]}"; do printf '      - "%s"\n' "$nw"; done
+        fi
+        if (( ${#links[@]} > 0 || ${#MF_COMPOSE_INIT_DEPS[@]} > 0 )); then
+            # --link db:alias 转成依赖；一次性任务容器用 service_completed_successfully
+            printf '    depends_on:\n'
+            local lk dep
+            if (( ${#MF_COMPOSE_INIT_DEPS[@]} > 0 )); then
+                for lk in "${links[@]}"; do
+                    dep="${lk%%:*}"
+                    printf '      "%s":\n        condition: service_started\n' "$dep"
+                done
+                for lk in "${MF_COMPOSE_INIT_DEPS[@]}"; do
+                    printf '      "%s":\n        condition: service_completed_successfully\n' "$lk"
+                done
+            else
+                for lk in "${links[@]}"; do
+                    dep="${lk%%:*}"
+                    printf '      - "%s"\n' "$dep"
+                done
+            fi
+        fi
+    } >>"$out_file" || return 1
+
+    return 0
+}
+
 setup_docker_dir() {
 
     mkdir -p /home /home/docker 2>/dev/null
@@ -14616,7 +15001,27 @@ add_app_id() {
 
 }
 
+# Compose 捕获模式的安装路径：执行前置动作并调用 docker_rum，
+# 其中 docker run 会被 mf_docker_intercept 拦截，不会真正创建容器
+docker_app_capture_install() {
+    setup_docker_dir
+    check_disk_space "$app_size" /home/docker
+    read -r -e -p "输入应用对外服务端口，回车默认使用${docker_port}端口: " app_port
+    [[ "$app_port" == "0" ]] && return 1
+    [[ -z "$app_port" ]] && return 1
+    local app_port="${app_port:-${docker_port}}"
+    local docker_port="$app_port"
+    docker_rum
+    echo "$docker_port" >"/home/docker/${docker_name}_port.conf"
+    return 0
+}
+
 docker_app() {
+    # Compose 捕获模式：只走安装路径，不进入 Docker Run 管理菜单
+    if [[ "${MF_COMPOSE_CAPTURE:-0}" == "1" ]]; then
+        docker_app_capture_install
+        return $?
+    fi
     while true; do
         clear
         mkdir -pm 755 /home/docker
@@ -14750,7 +15155,27 @@ docker_app() {
     done
 }
 
+# Compose 捕获模式的安装路径（docker_app_plus 版本）：调用 docker_app_install，
+# 其中 docker run 会被 mf_docker_intercept 拦截，不会真正创建容器
+docker_app_plus_capture_install() {
+    setup_docker_dir
+    check_disk_space "$app_size" /home/docker
+    read -r -e -p "输入应用对外服务端口，回车默认使用${docker_port}端口: " app_port
+    [[ "$app_port" == "0" ]] && return 1
+    [[ -z "$app_port" ]] && return 1
+    local app_port="${app_port:-${docker_port}}"
+    local docker_port="$app_port"
+    docker_app_install
+    echo "$docker_port" >"/home/docker/${docker_name}_port.conf"
+    return 0
+}
+
 docker_app_plus() {
+    # Compose 捕获模式：只走安装路径，不进入 Docker Run 管理菜单
+    if [[ "${MF_COMPOSE_CAPTURE:-0}" == "1" ]]; then
+        docker_app_plus_capture_install
+        return $?
+    fi
     while true; do
         clear
         check_docker_app
@@ -18375,6 +18800,75 @@ mf_compose_root_set() {
     mf_paths_set COMPOSE_ROOT "$dir" || return 1
     log_ok "Compose 项目根目录已设为: ${gl_huang}$dir${gl_bai}"
     return 0
+}
+
+# ===== 应用安装模式（Docker Run / Docker Compose）=====
+# 持久化在 paths.conf 的 INSTALL_MODE 键，一次选择后续自动复用
+MF_INSTALL_MODES=("run" "compose")
+
+mf_install_mode_get() {
+    local mode
+    mode=$(mf_paths_get INSTALL_MODE "")
+    case "$mode" in
+    run | compose) printf '%s' "$mode" ;;
+    *) printf '' ;;
+    esac
+}
+
+mf_install_mode_set() {
+    local mode="${1:-}"
+    case "$mode" in
+    run | compose) mf_paths_set INSTALL_MODE "$mode" || return 1; return 0 ;;
+    *) log_error "无效的安装模式: $mode"; return 2 ;;
+    esac
+}
+
+# 首次进入应用市场时选择安装模式；已配置则直接复用，不再询问
+# 结果写入全局 MF_INSTALL_MODE：不用命令替换，避免交互提示被子 shell 吞掉
+MF_INSTALL_MODE=""
+
+mf_install_mode_choose() {
+    local mode choice
+    mode=$(mf_install_mode_get)
+    if [[ -n "$mode" ]]; then
+        MF_INSTALL_MODE="$mode"
+        return 0
+    fi
+    if ! mf_is_interactive; then
+        # 非交互环境默认走原有 Docker Run 逻辑，不改变既有行为
+        MF_INSTALL_MODE="run"
+        return 0
+    fi
+    echo -e "${gl_zi}>>> 选择应用安装模式${gl_bai}"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    echo -e "${gl_bai}1. ${gl_lv}Docker Run${gl_bai}     ${gl_bai}（默认，沿用原有方式，兼容性最好）"
+    echo -e "${gl_bai}2. ${gl_lv}Docker Compose${gl_bai} ${gl_bai}（生成 docker-compose.yml，便于统一编排）"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    echo -e "${gl_bai}选择将在本机保存，后续进入应用市场不再询问${gl_bai}"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    read -r -e -p "$(echo -e "${gl_bai}请输入你的选择 (${gl_lv}1${gl_bai}/${gl_lv}2${gl_bai}): ")" choice
+    case "$choice" in
+    2 | compose) mode="compose" ;;
+    1 | run | "") mode="run" ;;
+    *)
+        log_warn "无效输入，默认使用 Docker Run 模式"
+        mode="run"
+        ;;
+    esac
+    if ! mf_install_mode_set "$mode"; then
+        log_warn "保存安装模式失败，本次使用 ${mode} 模式（下次仍会询问）"
+    fi
+    MF_INSTALL_MODE="$mode"
+    return 0
+}
+
+# Compose 模式下单个应用的目录：$COMPOSE_ROOT/<应用名>
+mf_compose_app_dir() {
+    local name="${1:-}" root
+    [[ -n "$name" ]] || return 2
+    root=$(mf_compose_root_resolve)
+    [[ -n "$root" ]] || return 1
+    printf '%s/%s' "${root%/}" "$name"
 }
 
 # 统一的 Compose 预设目录列表：已设置的 COMPOSE_ROOT 置顶并去重，其余沿用原预设
@@ -23433,7 +23927,7 @@ docker_install_npm() {
     }
 
     local docker_describe="一个Nginx反向代理工具面板，不支持添加域名访问。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv} https://nginxproxymanager.com/${gl_bai}"
+    local docker_url="官网介绍:  https://nginxproxymanager.com/"
     local docker_use="echo \"初始用户名: admin@example.com\""
     local docker_passwd="echo \"初始密码: changeme\""
     local app_size="1"
@@ -23464,7 +23958,7 @@ docker_install_openlist() {
     }
 
     local docker_describe="一个支持多种存储，支持网页浏览和 WebDAV 的文件列表程序，由 gin 和 Solidjs 驱动"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv} https://github.com/OpenListTeam/OpenList${gl_bai}"
+    local docker_url="官网介绍:  https://github.com/OpenListTeam/OpenList"
     local docker_use="docker exec -it openlist ./openlist admin random"
     local docker_passwd=""
     local app_size="1"
@@ -23501,7 +23995,7 @@ docker_install_webtop_ubuntu() {
     }
 
     local docker_describe="webtop基于Ubuntu的容器。若IP无法访问，请添加域名访问。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv} https://docs.linuxserver.io/images/docker-webtop/${gl_bai}"
+    local docker_url="官网介绍:  https://docs.linuxserver.io/images/docker-webtop/"
     local docker_use=""
     local docker_passwd=""
     local app_size="2"
@@ -23581,7 +24075,7 @@ docker_install_qbittorrent() {
     }
 
     local docker_describe="qbittorrent离线BT磁力下载服务"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv} https://hub.docker.com/r/linuxserver/qbittorrent${gl_bai}"
+    local docker_url="官网介绍:  https://hub.docker.com/r/linuxserver/qbittorrent"
     local docker_use="sleep_fractional 3"
     local docker_passwd="docker logs qbittorrent"
     local app_size="1"
@@ -23789,7 +24283,7 @@ docker_install_zentao() {
     }
 
     local docker_describe="禅道是通用的项目管理软件"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv} https://www.zentao.net/${gl_bai}"
+    local docker_url="官网介绍:  https://www.zentao.net/"
     local docker_use="echo \"初始用户名: admin\""
     local docker_passwd="echo \"禅道初始密码: 123456 ；ADMINER_PASSWD: ${mf_zentao_pass}（存于 ${mf_pass_file}）\""
     local app_size="2"
@@ -23815,7 +24309,7 @@ docker_install_qinglong() {
     }
 
     local docker_describe="青龙面板是一个定时任务管理平台"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv} https://github.com/whyour/qinglong${gl_bai}"
+    local docker_url="官网介绍:  https://github.com/whyour/qinglong"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -23879,7 +24373,7 @@ docker_install_easyimage() {
     }
 
     local docker_describe="简单图床是一个简单的图床程序"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv} https://github.com/icret/EasyImages2.0${gl_bai}"
+    local docker_url="官网介绍:  https://github.com/icret/EasyImages2.0"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -23906,7 +24400,7 @@ docker_install_emby() {
     }
 
     local docker_describe="emby是一个主从式架构的媒体服务器软件，可以用来整理服务器上的视频和音频，并将音频和视频流式传输到客户端设备"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv} https://emby.media/${gl_bai}"
+    local docker_url="官网介绍:  https://emby.media/"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -23926,7 +24420,7 @@ docker_install_looking_glass() {
     }
 
     local docker_describe="Speedtest测速面板是一个VPS网速测试工具，多项测试功能，还可以实时监控VPS进出站流量"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv} https://github.com/wikihost-opensource/als${gl_bai}"
+    local docker_url="官网介绍:  https://github.com/wikihost-opensource/als"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -23954,7 +24448,7 @@ docker_install_adguardhome() {
     }
 
     local docker_describe="AdGuardHome是一款全网广告拦截与反跟踪软件，未来将不止是一个DNS服务器。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv} https://hub.docker.com/r/adguard/adguardhome${gl_bai}"
+    local docker_url="官网介绍:  https://hub.docker.com/r/adguard/adguardhome"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -23979,7 +24473,7 @@ docker_install_onlyoffice() {
     }
 
     local docker_describe="onlyoffice是一款开源的在线office工具，太强大了！"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv} https://www.onlyoffice.com/${gl_bai}"
+    local docker_url="官网介绍:  https://www.onlyoffice.com/"
     local docker_use=""
     local docker_passwd=""
     local app_size="2"
@@ -24071,7 +24565,7 @@ docker_install_portainer() {
     }
 
     local docker_describe="portainer是一个轻量级的docker容器管理面板"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv} https://www.portainer.io/${gl_bai}"
+    local docker_url="官网介绍:  https://www.portainer.io/"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -24091,7 +24585,7 @@ docker_install_vscode() {
     }
 
     local docker_describe="VScode是一款强大的在线代码编写工具"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv} https://github.com/coder/code-server${gl_bai}"
+    local docker_url="官网介绍:  https://github.com/coder/code-server"
     local docker_use="sleep_fractional 3"
     local docker_passwd="docker exec vscode-web cat /home/coder/.config/code-server/config.yaml"
     local app_size="1"
@@ -24116,7 +24610,7 @@ docker_install_uptime_kuma() {
     }
 
     local docker_describe="Uptime Kuma 易于使用的自托管监控工具"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv} https://github.com/louislam/uptime-kuma${gl_bai}"
+    local docker_url="官网介绍:  https://github.com/louislam/uptime-kuma"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -24136,7 +24630,7 @@ docker_install_memos() {
     }
 
     local docker_describe="Memos是一款轻量级、自托管的备忘录中心"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv} https://github.com/usememos/memos${gl_bai}"
+    local docker_url="官网介绍:  https://github.com/usememos/memos"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -24176,7 +24670,7 @@ docker_install_webtop() {
     }
 
     local docker_describe="webtop基于Alpine的中文版容器。若IP无法访问，请添加域名访问。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv} https://docs.linuxserver.io/images/docker-webtop/${gl_bai}"
+    local docker_url="官网介绍:  https://docs.linuxserver.io/images/docker-webtop/"
     local docker_use=""
     local docker_passwd=""
     local app_size="2"
@@ -24198,7 +24692,7 @@ docker_install_nextcloud() {
     }
 
     local docker_describe="Nextcloud拥有超过 400,000 个部署，是您可以下载的最受欢迎的本地内容协作平台"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv} https://nextcloud.com/${gl_bai}"
+    local docker_url="官网介绍:  https://nextcloud.com/"
     local docker_use="echo \"账号: nextcloud  密码: $rootpasswd\""
     local docker_passwd=""
     local app_size="3"
@@ -24218,7 +24712,7 @@ docker_install_qd() {
     }
 
     local docker_describe="QD-Today是一个HTTP请求定时任务自动执行框架"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv} https://qd-today.github.io/qd/zh_CN/${gl_bai}"
+    local docker_url="官网介绍:  https://qd-today.github.io/qd/zh_CN/"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -24238,7 +24732,7 @@ docker_install_dockge() {
     }
 
     local docker_describe="dockge是一个可视化的docker-compose容器管理面板"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv} https://github.com/louislam/dockge${gl_bai}"
+    local docker_url="官网介绍:  https://github.com/louislam/dockge"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -24258,7 +24752,7 @@ docker_install_speedtest() {
     }
 
     local docker_describe="librespeed是用Javascript实现的轻量级速度测试工具，即开即用"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv} https://github.com/librespeed/speedtest${gl_bai}"
+    local docker_url="官网介绍:  https://github.com/librespeed/speedtest"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -24283,7 +24777,7 @@ docker_install_searxng() {
     }
 
     local docker_describe="searxng是一个私有且隐私的搜索引擎站点"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv} https://hub.docker.com/r/alandoyle/searxng${gl_bai}"
+    local docker_url="官网介绍:  https://hub.docker.com/r/alandoyle/searxng"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -24315,7 +24809,7 @@ docker_install_photoprism() {
     }
 
     local docker_describe="photoprism非常强大的私有相册系统"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv} https://www.photoprism.app/${gl_bai}"
+    local docker_url="官网介绍:  https://www.photoprism.app/"
     local docker_use="echo \"账号: admin  密码: $rootpasswd\""
     local docker_passwd=""
     local app_size="1"
@@ -24343,7 +24837,7 @@ docker_install_s_pdf() {
     }
 
     local docker_describe="这是一个强大的本地托管基于 Web 的 PDF 操作工具，使用 docker，允许您对 PDF 文件执行各种操作，例如拆分合并、转换、重新组织、添加图像、旋转、压缩等。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/Stirling-Tools/Stirling-PDF${gl_bai}"
+    local docker_url="官网介绍: https://github.com/Stirling-Tools/Stirling-PDF"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -24363,7 +24857,7 @@ docker_install_drawio() {
     }
 
     local docker_describe="这是一个强大图表绘制软件。思维导图，拓扑图，流程图，都能画"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://www.drawio.com/${gl_bai}"
+    local docker_url="官网介绍: https://www.drawio.com/"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -24388,7 +24882,7 @@ docker_install_sun_panel() {
     }
 
     local docker_describe="Sun-Panel服务器、NAS导航面板、Homepage、浏览器首页"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://doc.sun-panel.top/zh_cn/${gl_bai}"
+    local docker_url="官网介绍: https://doc.sun-panel.top/zh_cn/"
     local docker_use="echo \"账号: admin@sun.cc 密码: 12345678\""
     local docker_passwd=""
     local app_size="1"
@@ -24413,7 +24907,7 @@ docker_install_pingvin_share() {
     }
 
     local docker_describe="Pingvin Share 是一个可自建的文件分享平台，是 WeTransfer 的一个替代品"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/stonith404/pingvin-share${gl_bai}"
+    local docker_url="官网介绍: https://github.com/stonith404/pingvin-share"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -24439,7 +24933,7 @@ docker_install_moments() {
     }
 
     local docker_describe="极简朋友圈，高仿微信朋友圈，记录你的美好生活"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/kingwrcy/moments?tab=readme-ov-file${gl_bai}"
+    local docker_url="官网介绍: https://github.com/kingwrcy/moments?tab=readme-ov-file"
     local docker_use="echo \"账号: admin 密码: a123456\""
     local docker_passwd=""
     local app_size="1"
@@ -24462,7 +24956,7 @@ docker_install_lobe_chat() {
     }
 
     local docker_describe="LobeChat聚合市面上主流的AI大模型，ChatGPT/Claude/Gemini/Groq/Ollama"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/lobehub/lobe-chat${gl_bai}"
+    local docker_url="官网介绍: https://github.com/lobehub/lobe-chat"
     local docker_use=""
     local docker_passwd=""
     local app_size="2"
@@ -24482,7 +24976,7 @@ docker_install_myip() {
     }
 
     local docker_describe="是一个多功能IP工具箱，可以查看自己IP信息及连通性，用网页面板呈现"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/jason5ng32/MyIP/blob/main/README_ZH.md${gl_bai}"
+    local docker_url="官网介绍: https://github.com/jason5ng32/MyIP/blob/main/README_ZH.md"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -24517,7 +25011,7 @@ docker_install_bililive() {
     }
 
     local docker_describe="Bililive-go是一个支持多种直播平台的直播录制工具"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/hr3lxphr6j/bililive-go${gl_bai}"
+    local docker_url="官网介绍: https://github.com/hr3lxphr6j/bililive-go"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -24537,7 +25031,7 @@ docker_install_webssh() {
     }
 
     local docker_describe="简易在线ssh连接工具和sftp工具"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/Jrohy/webssh${gl_bai}"
+    local docker_url="官网介绍: https://github.com/Jrohy/webssh"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -24590,7 +25084,7 @@ docker_install_nexterm() {
             germannewsmaker/nexterm:latest
     }
     local docker_describe="nexterm是一款强大的在线SSH/VNC/RDP连接工具，支持Docker、Proxmox容器管理和双因素认证。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/gnmyt/Nexterm${gl_bai}"
+    local docker_url="官网介绍: https://github.com/gnmyt/Nexterm"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -24608,7 +25102,7 @@ docker_install_rustdesk_hbbs() {
         docker run --name hbbs -v /home/docker/hbbs/data:/root -td --net=host --restart=always rustdesk/rustdesk-server hbbs
     }
     local docker_describe="rustdesk开源的远程桌面(服务端)，类似自己的向日葵私服。支持自托管，确保数据主权和安全。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://rustdesk.com/zh-cn/${gl_bai}"
+    local docker_url="官网介绍: https://rustdesk.com/zh-cn/"
     local docker_use="docker logs hbbs"
     local docker_passwd="echo \"把你的IP和key记录下，会在远程桌面客户端中用到。去44选项装中继端吧！\""
     local app_size="1"
@@ -24626,7 +25120,7 @@ docker_install_rustdesk_hbbr() {
         docker run --name hbbr -v /home/docker/hbbr/data:/root -td --net=host --restart=always rustdesk/rustdesk-server hbbr
     }
     local docker_describe="rustdesk开源的远程桌面(中继端)，类似自己的向日葵私服。与hbbs配合完成自建远程桌面服务。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://rustdesk.com/zh-cn/${gl_bai}"
+    local docker_url="官网介绍: https://rustdesk.com/zh-cn/"
     local docker_use="echo \"前往官网下载远程桌面的客户端: https://rustdesk.com/zh-cn/\""
     local docker_passwd=""
     local app_size="1"
@@ -24650,7 +25144,7 @@ docker_install_docker_registry() {
             registry:2
     }
     local docker_describe="Docker Registry 是一个用于存储和分发 Docker 镜像的服务。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://hub.docker.com/_/registry${gl_bai}"
+    local docker_url="官网介绍: https://hub.docker.com/_/registry"
     local docker_use=""
     local docker_passwd=""
     local app_size="2"
@@ -24668,7 +25162,7 @@ docker_install_ghproxy() {
         docker run -d --name ghproxy --restart=always -p "${docker_port}":8080 -v /home/docker/ghproxy/config:/data/ghproxy/config wjqserver/ghproxy:latest
     }
     local docker_describe="使用Go实现的GHProxy，用于加速Git clone、raw、releases等GitHub资源拉取，支持反代Docker/GHCR镜像仓库。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/WJQSERVER-STUDIO/ghproxy${gl_bai}"
+    local docker_url="官网介绍: https://github.com/WJQSERVER-STUDIO/ghproxy"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -24730,7 +25224,7 @@ docker_install_node_exporter() {
             prom/node-exporter
     }
     local docker_describe="Prometheus的Node Exporter，用于采集主机硬件和操作系统指标，如CPU、内存、磁盘、网络等。需部署在被监控主机上。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/prometheus/node_exporter${gl_bai}"
+    local docker_url="官网介绍: https://github.com/prometheus/node_exporter"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -24756,7 +25250,7 @@ docker_install_cadvisor() {
             ghcr.io/google/cadvisor:latest
     }
     local docker_describe="cAdvisor (Container Advisor)，Google开源的容器资源监控工具，收集、聚合和处理运行中容器的资源使用与性能数据。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/google/cadvisor${gl_bai}"
+    local docker_url="官网介绍: https://github.com/google/cadvisor"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -24776,7 +25270,7 @@ docker_install_changedetection() {
             --name changedetection dgtlmoon/changedetection.io:latest
     }
     local docker_describe="changedetection.io 网站变化检测工具，监控网页内容变化，支持价格跟踪、库存提醒、JSON API监控，可通过多种方式发送通知。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/dgtlmoon/changedetection.io${gl_bai}"
+    local docker_url="官网介绍: https://github.com/dgtlmoon/changedetection.io"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -24805,7 +25299,7 @@ docker_install_dpanel() {
             dpanel/dpanel:lite
     }
     local docker_describe="Docker可视化面板系统，提供完善的docker管理功能，支持批量操作、镜像管理、容器监控等。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/donknap/dpanel${gl_bai}"
+    local docker_url="官网介绍: https://github.com/donknap/dpanel"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -24823,7 +25317,7 @@ docker_install_llama3() {
         docker run -d -p "${docker_port}":8080 -v /home/docker/ollama:/root/.ollama -v /home/docker/ollama/open-webui:/app/backend/data --name ollama --restart=always ghcr.io/open-webui/open-webui:ollama
     }
     local docker_describe="OpenWebUI一款大语言模型网页框架，接入全新的llama3大语言模型，支持本地部署和私有化AI应用。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/open-webui/open-webui${gl_bai}"
+    local docker_url="官网介绍: https://github.com/open-webui/open-webui"
     local docker_use="docker exec ollama ollama run llama3.2:1b"
     local docker_passwd=""
     local app_size="5"
@@ -24874,7 +25368,7 @@ docker_install_deepseek() {
         docker run -d -p "${docker_port}":8080 -v /home/docker/ollama:/root/.ollama -v /home/docker/ollama/open-webui:/app/backend/data --name ollama --restart=always ghcr.io/open-webui/open-webui:ollama
     }
     local docker_describe="OpenWebUI一款大语言模型网页框架，接入全新的DeepSeek R1大语言模型，支持本地部署和私有化AI应用。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/open-webui/open-webui${gl_bai}"
+    local docker_url="官网介绍: https://github.com/open-webui/open-webui"
     local docker_use="docker exec ollama ollama run deepseek-r1:1.5b"
     local docker_passwd=""
     local app_size="5"
@@ -25016,7 +25510,7 @@ docker_install_libretranslate() {
             --load-only ko,zt,zh,en,ja,pt,es,fr,de,ru
     }
     local docker_describe="免费开源机器翻译 API，完全自托管，它的翻译引擎由开源Argos Translate库提供支持，支持100多种语言。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/LibreTranslate/LibreTranslate${gl_bai}"
+    local docker_url="官网介绍: https://github.com/LibreTranslate/LibreTranslate"
     local docker_use=""
     local docker_passwd=""
     local app_size="5"
@@ -25072,7 +25566,7 @@ docker_install_open_webui() {
         docker run -d -p "${docker_port}":8080 -v /home/docker/open-webui:/app/backend/data --name open-webui --restart=always ghcr.io/open-webui/open-webui:main
     }
     local docker_describe="OpenWebUI一款大语言模型网页框架，官方精简版本，支持各大模型API接入，提供简洁的用户界面。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/open-webui/open-webui${gl_bai}"
+    local docker_url="官网介绍: https://github.com/open-webui/open-webui"
     local docker_use=""
     local docker_passwd=""
     local app_size="3"
@@ -25090,7 +25584,7 @@ docker_install_it_tools() {
         docker run -d --name it-tools --restart=always -p "${docker_port}":80 corentinth/it-tools:latest
     }
     local docker_describe="对开发人员和 IT 工作者来说非常有用的工具集合，包含编码、加密、网络、文本处理等多种实用工具。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/CorentinTh/it-tools${gl_bai}"
+    local docker_url="官网介绍: https://github.com/CorentinTh/it-tools"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -25121,7 +25615,7 @@ docker_install_n8n() {
         block_container_port "$docker_name" "$ipv4_address"
     }
     local docker_describe="是一款功能强大的自动化工作流平台，支持低代码方式构建自动化流程，集成数百种应用和服务。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/n8n-io/n8n${gl_bai}"
+    local docker_url="官网介绍: https://github.com/n8n-io/n8n"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -25149,7 +25643,7 @@ docker_install_ddns_go() {
             jeessy/ddns-go
     }
     local docker_describe="自动将你的公网 IP（IPv4/IPv6）实时更新到各大 DNS 服务商，实现动态域名解析，支持阿里云、腾讯云、Cloudflare等。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/jeessy2/ddns-go${gl_bai}"
+    local docker_url="官网介绍: https://github.com/jeessy2/ddns-go"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -25167,7 +25661,7 @@ docker_install_allinssl() {
         docker run -itd --name allinssl -p "${docker_port}":8888 -v /home/docker/allinssl/data:/www/allinssl/data -e ALLINSSL_USER=allinssl -e ALLINSSL_PWD=allinssldocker -e ALLINSSL_URL=allinssl allinssl/allinssl:latest
     }
     local docker_describe="开源免费的 SSL 证书自动化管理平台，支持 Let's Encrypt、ZeroSSL 等证书的自动申请、续期和部署。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://allinssl.com${gl_bai}"
+    local docker_url="官网介绍: https://allinssl.com"
     local docker_use="echo \"安全入口: /allinssl\""
     local docker_passwd="echo \"用户名: allinssl  密码: allinssldocker\""
     local app_size="1"
@@ -25195,7 +25689,7 @@ docker_install_sftpgo() {
             drakkan/sftpgo:latest
     }
     local docker_describe="开源免费随时随地SFTP FTP WebDAV 文件传输工具，支持多用户、配额管理、Web管理界面和实时监控。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://sftpgo.com/${gl_bai}"
+    local docker_url="官网介绍: https://sftpgo.com/"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -25223,7 +25717,7 @@ docker_install_astrbot() {
             soulter/astrbot:latest
     }
     local docker_describe="开源AI聊天机器人框架，支持微信，QQ，TG接入AI大模型，提供插件系统和多平台消息互通。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://astrbot.app/${gl_bai}"
+    local docker_url="官网介绍: https://astrbot.app/"
     local docker_use="echo \"用户名: astrbot  密码: astrbot\""
     local docker_passwd=""
     local app_size="1"
@@ -25249,7 +25743,7 @@ docker_install_navidrome() {
             deluan/navidrome:latest
     }
     local docker_describe="是一个轻量、高性能的音乐流媒体服务器，支持多用户、播放列表、在线转码和歌词显示。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://www.navidrome.org/${gl_bai}"
+    local docker_url="官网介绍: https://www.navidrome.org/"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -25272,7 +25766,7 @@ docker_install_bitwarden() {
             vaultwarden/server
     }
     local docker_describe="一个你可以控制数据的密码管理器，自托管版Vaultwarden，兼容Bitwarden客户端。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://bitwarden.com/${gl_bai}"
+    local docker_url="官网介绍: https://bitwarden.com/"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -25296,7 +25790,7 @@ docker_install_libretv() {
             bestzwei/libretv:latest
     }
     local docker_describe="免费在线视频搜索与观看平台，聚合多个视频源，提供简洁的观看体验。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/LibreSpark/LibreTV${gl_bai}"
+    local docker_url="官网介绍: https://github.com/LibreSpark/LibreTV"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -25362,7 +25856,7 @@ docker_install_melody() {
             foamzou/melody:latest
     }
     local docker_describe="你的音乐精灵，旨在帮助你更好地管理音乐，支持歌单同步、歌词显示和在线播放。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/foamzou/melody${gl_bai}"
+    local docker_url="官网介绍: https://github.com/foamzou/melody"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -25384,7 +25878,7 @@ docker_install_dosgame() {
             oldiy/dosgame-web-docker:latest
     }
     local docker_describe="是一个中文DOS游戏合集网站，包含多款经典DOS游戏，支持在线即玩。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/rwv/chinese-dos-games${gl_bai}"
+    local docker_url="官网介绍: https://github.com/rwv/chinese-dos-games"
     local docker_use=""
     local docker_passwd=""
     local app_size="2"
@@ -25413,7 +25907,7 @@ docker_install_xunlei() {
             cnk3x/xunlei
     }
     local docker_describe="迅雷你的离线高速BT磁力下载工具，支持Docker部署，提供Web管理界面。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/cnk3x/xunlei${gl_bai}"
+    local docker_url="官网介绍: https://github.com/cnk3x/xunlei"
     local docker_use="echo \"手机登录迅雷，再输入邀请码，邀请码: 迅雷牛通\""
     local docker_passwd=""
     local app_size="1"
@@ -25462,7 +25956,7 @@ docker_install_beszel() {
             henrygd/beszel
     }
     local docker_describe="Beszel轻量易用的服务器监控，支持系统资源监控、服务状态检测和告警通知。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://beszel.dev/zh/${gl_bai}"
+    local docker_url="官网介绍: https://beszel.dev/zh/"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -25610,7 +26104,7 @@ docker_install_gpt_load() {
             tbphp/gpt-load:latest
     }
     local docker_describe="高性能AI接口透明代理服务，支持负载均衡、请求缓存和流量控制。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://www.gpt-load.com/${gl_bai}"
+    local docker_url="官网介绍: https://www.gpt-load.com/"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -25636,7 +26130,7 @@ docker_install_komari() {
             ghcr.io/komari-monitor/komari:latest
     }
     local docker_describe="轻量级的自托管服务器监控工具，支持系统指标监控、服务状态检测和告警通知。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/komari-monitor/komari/tree/main${gl_bai}"
+    local docker_url="官网介绍: https://github.com/komari-monitor/komari/tree/main"
     local docker_use="echo \"默认账号: admin  默认密码: 1212156\""
     local docker_passwd=""
     local app_size="1"
@@ -25661,7 +26155,7 @@ docker_install_wallos() {
             bellamy/wallos:latest
     }
     local docker_describe="开源个人订阅追踪器，可用于财务管理，支持多用户、多货币和订阅到期提醒。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/ellite/Wallos${gl_bai}"
+    local docker_url="官网介绍: https://github.com/ellite/Wallos"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -25725,7 +26219,7 @@ docker_install_jellyfin() {
             jellyfin/jellyfin
     }
     local docker_describe="是一款开源媒体服务器软件，支持视频、音乐、照片的流媒体播放，提供客户端应用。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://jellyfin.org/${gl_bai}"
+    local docker_url="官网介绍: https://jellyfin.org/"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -25748,7 +26242,7 @@ docker_install_synctv() {
             synctvorg/synctv
     }
     local docker_describe="远程一起观看电影和直播的程序。它提供了同步观影、直播、聊天等功能，支持多平台。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/synctv-org/synctv${gl_bai}"
+    local docker_url="官网介绍: https://github.com/synctv-org/synctv"
     local docker_use="echo \"初始账号和密码: root  登陆后请及时修改登录密码\""
     local docker_passwd=""
     local app_size="1"
@@ -25772,7 +26266,7 @@ docker_install_owncast() {
             owncast/owncast:latest
     }
     local docker_describe="开源、免费的自建直播平台，支持RTMP推流、聊天互动和视频点播。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://owncast.online${gl_bai}"
+    local docker_url="官网介绍: https://owncast.online"
     local docker_use="echo \"访问地址后面带 /admin 访问管理员页面\""
     local docker_passwd="echo \"初始账号: admin  初始密码: abc123  登陆后请及时修改登录密码\""
     local app_size="1"
@@ -25795,7 +26289,7 @@ docker_install_file_code_box() {
             lanol/filecodebox:latest
     }
     local docker_describe="匿名口令分享文本和文件，像拿快递一样取文件，支持文件加密和过期时间设置。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/vastsa/FileCodeBox${gl_bai}"
+    local docker_url="官网介绍: https://github.com/vastsa/FileCodeBox"
     local docker_use="echo \"访问地址后面带 /#/admin 访问管理员页面\""
     local docker_passwd="echo \"管理员密码: FileCodeBox2023\""
     local app_size="1"
@@ -25838,7 +26332,7 @@ docker_install_matrix() {
         block_container_port "$docker_name" "$ipv4_address"
     }
     local docker_describe="Matrix是一个去中心化的聊天协议，支持端到端加密、群组聊天和文件共享。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://matrix.org/${gl_bai}"
+    local docker_url="官网介绍: https://matrix.org/"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -25902,7 +26396,7 @@ docker_install_filebrowser() {
             hurlenko/filebrowser
     }
     local docker_describe="是一个基于Web的文件管理器，提供文件上传、下载、编辑、删除等功能，可自建私有云存储。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://filebrowser.org/${gl_bai}"
+    local docker_url="官网介绍: https://filebrowser.org/"
     local docker_use="docker logs filebrowser"
     local docker_passwd=""
     local app_size="1"
@@ -25925,7 +26419,7 @@ docker_install_dufs() {
             "${docker_img}" /data -A
     }
     local docker_describe="极简静态文件服务器，支持上传下载、WebDAV、访问控制、压缩下载等功能。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/sigoden/dufs${gl_bai}"
+    local docker_url="官网介绍: https://github.com/sigoden/dufs"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -25951,7 +26445,7 @@ docker_install_gopeed() {
             "${docker_img}" -u "${app_use}" -p "${app_passwd}"
     }
     local docker_describe="分布式高速下载工具，支持多种协议（HTTP、BitTorrent、Magnet），支持跨平台和浏览器扩展。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/GopeedLab/gopeed${gl_bai}"
+    local docker_url="官网介绍: https://github.com/GopeedLab/gopeed"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -26098,7 +26592,7 @@ docker_install_wireguard_server() {
         break_end
     }
     local docker_describe="现代化、高性能的虚拟专用网络工具，使用先进的加密技术，配置简单，性能高效。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://www.wireguard.com/${gl_bai}"
+    local docker_url="官网介绍: https://www.wireguard.com/${gl_bai}"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -26148,7 +26642,7 @@ docker_install_wireguard_client() {
         break_end
     }
     local docker_describe="WireGuard客户端，用于连接WireGuard VPN服务器，提供安全加密的网络连接。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://www.wireguard.com/${gl_bai}"
+    local docker_url="官网介绍: https://www.wireguard.com/"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -26219,7 +26713,7 @@ docker_install_syncthing() {
             syncthing/syncthing:latest
     }
     local docker_describe="开源的点对点文件同步工具，类似于 Dropbox、Resilio Sync，但完全去中心化，支持多设备实时同步。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/syncthing/syncthing${gl_bai}"
+    local docker_url="官网介绍: https://github.com/syncthing/syncthing"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -26278,7 +26772,7 @@ docker_install_vocechat() {
             privoce/vocechat-server:latest
     }
     local docker_describe="是一款支持独立部署的个人云社交媒体聊天服务，支持实时聊天、文件共享和群组功能。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/Privoce/vocechat-web${gl_bai}"
+    local docker_url="官网介绍: https://github.com/Privoce/vocechat-web"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -26350,7 +26844,7 @@ docker_install_siyuan() {
             --accessAuthCode="${app_passwd}"
     }
     local docker_describe="思源笔记是一款隐私优先的知识管理系统，支持块级引用、双向链接、Markdown实时渲染。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/siyuan-note/siyuan${gl_bai}"
+    local docker_url="官网介绍: https://github.com/siyuan-note/siyuan"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -26372,7 +26866,7 @@ docker_install_drawnix() {
             pubuzhixing/drawnix
     }
     local docker_describe="是一款强大的开源白板工具，集成思维导图、流程图、画笔、图片插入等功能。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/plait-board/drawnix${gl_bai}"
+    local docker_url="官网介绍: https://github.com/plait-board/drawnix"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -26397,7 +26891,7 @@ docker_install_pansou() {
             ghcr.io/fish2018/pansou-web
     }
     local docker_describe="PanSou是一个高性能的网盘资源搜索API服务，支持Telegram频道搜索和自定义插件搜索。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/fish2018/pansou${gl_bai}"
+    local docker_url="官网介绍: https://github.com/fish2018/pansou"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -26458,7 +26952,7 @@ docker_install_md() {
             streamerzero/md
     }
     local docker_describe="MD云文档，基于Markdown的在线文档服务器，支持OpenAPI文档展示。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://gitee.com/streamerzero/md${gl_bai}"
+    local docker_url="官网介绍: https://gitee.com/streamerzero/md"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -26498,7 +26992,7 @@ docker_install_xiaomusic() {
     safe_wget 生活没有说明书-洛什么洛.mp3
 
     local docker_describe="小爱音箱操控面板，用于远程控制小米智能音箱，支持音乐播放、语音指令发送等功能。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://xdocs.hanxi.cc/${gl_bai}"
+    local docker_url="官网介绍: https://xdocs.hanxi.cc/"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -26529,7 +27023,7 @@ docker_install_taosync() {
             "${docker_img}"
     }
     local docker_describe="TaoSync网盘同步工具，支持多种网盘之间的文件同步，包括百度网盘、阿里云盘等。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/dr34m-cn/taosync${gl_bai}"
+    local docker_url="官网介绍: https://github.com/dr34m-cn/taosync"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -26554,7 +27048,7 @@ docker_install_musicn() {
             msc -q
     }
     local docker_describe="Musicn音乐下载工具，支持从多个音乐平台下载无损音乐，包括QQ音乐、网易云音乐等。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/wy580477/musicn-container${gl_bai}"
+    local docker_url="官网介绍: https://github.com/wy580477/musicn-container"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -26579,7 +27073,7 @@ docker_install_aipan() {
             "${docker_img}"
     }
     local docker_describe="AiPan网盘搜索工具，聚合多个网盘资源，支持关键词搜索和分类浏览。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/unilei/aipan-netdisk-search${gl_bai}"
+    local docker_url="官网介绍: https://github.com/unilei/aipan-netdisk-search"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -26610,7 +27104,7 @@ docker_install_vert() {
             "${docker_img}"
     }
     local docker_describe="VERT文件格式转换器，支持多种文件格式转换，包括视频、音频、图片、文档等。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/VERT-sh/VERT${gl_bai}"
+    local docker_url="官网介绍: https://github.com/VERT-sh/VERT"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -26636,7 +27130,7 @@ docker_install_easynode() {
             "${docker_img}"
     }
     local docker_describe="EasyNode网页SSH工具，提供Web界面的SSH客户端，支持多服务器管理和快速连接。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/chaos-zhu/easynode${gl_bai}"
+    local docker_url="官网介绍: https://github.com/chaos-zhu/easynode"
     local docker_use="sleep_fractional 3"
     local docker_passwd="docker logs easynode"
     local app_size="1"
@@ -26660,7 +27154,7 @@ docker_install_mind_map() {
             "${docker_img}"
     }
     local docker_describe="MindMap思维导图，基于Web的在线思维导图工具，支持拖拽、节点样式自定义。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/wanglin2/mind-map${gl_bai}"
+    local docker_url="官网介绍: https://github.com/wanglin2/mind-map"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -26708,7 +27202,7 @@ docker_install_random() {
     safe_wget gitee.com/meimolihan/script/raw/master/nginx/random/landscape/pc-002.webp
 
     local docker_describe="Random随机壁纸API，提供随机返回壁纸图片的API接口，支持多种分类和分辨率。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/meimolihan/random-pic-api${gl_bai}"
+    local docker_url="官网介绍: https://github.com/meimolihan/random-pic-api"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -26732,7 +27226,7 @@ docker_install_hd_icons() {
             xushier/hd-icons:latest
     }
     local docker_describe="HD-Icons高清图标库，包含多种风格的应用程序图标，支持图标搜索和预览。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/xushier/HD-Icons${gl_bai}"
+    local docker_url="官网介绍: https://github.com/xushier/HD-Icons"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -26755,7 +27249,7 @@ docker_install_metube() {
             ghcr.io/alexta69/metube
     }
     local docker_describe="MeTube是一个视频下载工具，支持YouTube、Bilibili、Twitter等多个视频平台。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/alexta69/metube${gl_bai}"
+    local docker_url="官网介绍: https://github.com/alexta69/metube"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -26779,7 +27273,7 @@ docker_install_fastnet() {
             linkease/fastnet:latest
     }
     local docker_describe="FastNet是一款网络测速工具，用于测试内网传输速度和网络性能，支持多线程测速。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/linkease/fastnet${gl_bai}"
+    local docker_url="官网介绍: https://github.com/linkease/fastnet"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -26806,7 +27300,7 @@ docker_install_fndesk() {
             imgzcq/fndesk:latest
     }
     local docker_describe="Fndesk飞牛桌面图标管理工具，用于管理飞牛桌面的应用图标，支持拖拽排序和分类。"
-    local docker_url="${gl_bai}官网介绍: ${gl_lv}https://github.com/IMGZCQ/fndesk${gl_bai}"
+    local docker_url="官网介绍: https://github.com/IMGZCQ/fndesk"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -26831,7 +27325,7 @@ docker_install_firefox() {
             "${docker_img}"
     }
     local docker_describe="是一个运行在 Docker 中的 Firefox 浏览器，支持通过网页直接访问桌面版浏览器界面。"
-    local docker_url="${gl_bai}项目地址: ${gl_lv}https://github.com/jlesage/docker-firefox${gl_bai}"
+    local docker_url="项目地址: https://github.com/jlesage/docker-firefox"
     local docker_use=""
     local docker_passwd=""
     local app_size="1"
@@ -26853,7 +27347,7 @@ docker_install_convertx() {
     }
 
     local docker_describe="ConvertX 是一个功能强大的多格式文件转换工具，支持文档、图像、音频、视频等多种格式。"
-    local docker_url="${gl_bai}项目地址: ${gl_lv}https://github.com/c4illin/ConvertX${gl_bai}"
+    local docker_url="项目地址: https://github.com/c4illin/ConvertX"
     local docker_use="强烈建议配置域名访问。"
     local docker_passwd=""
     local app_size="2"
@@ -26880,7 +27374,7 @@ docker_install_lucky() {
     }
 
     local docker_describe="Lucky 是一个大内网穿透及端口转发管理工具，支持 DDNS、反向代理、WOL 等功能。"
-    local docker_url="${gl_bai}项目地址: ${gl_lv}https://github.com/gdy666/lucky${gl_bai}"
+    local docker_url="项目地址: https://github.com/gdy666/lucky"
     local docker_use="默认管理账号: admin， 密码: 666"
     local docker_passwd=""
     local app_size="1"
@@ -26893,7 +27387,17 @@ backup_app_data() {
     local backup_filename
     backup_filename="app_$(date +"%Y%m%d%H%M%S").tar.gz"
     echo -e "${gl_huang}正在备份 $backup_filename ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
-    cd / && tar czvf "$backup_filename" home
+
+    # 备份范围：docker 项目目录 + Compose 项目根目录（已配置时）
+    local -a targets=(home)
+    local compose_root
+    compose_root=$(mf_paths_get COMPOSE_ROOT "")
+    if [[ -n "$compose_root" && "$compose_root" != "/" && "$compose_root" != "/home/docker" && -d "$compose_root" ]]; then
+        targets+=("${compose_root#/}")
+        echo -e "${gl_bai}Compose 项目目录: ${gl_lv}${compose_root}${gl_bai}"
+    fi
+
+    cd / && tar czvf "$backup_filename" "${targets[@]}"
 
     while true; do
         clear
@@ -26962,101 +27466,561 @@ restore_app_data() {
     fi
 }
 
+# 应用市场菜单渲染（Run / Compose 两种模式共用同一份 124 项显示）
+# 用法: mf_panel_render_menu [标题]
+mf_panel_render_menu() {
+    local title="${1:-应用市场}"
+    echo -e "${gl_zi}>>> ${title}${gl_bai}"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+
+        local app_numbers
+        app_numbers=$([ -f /home/docker/appno.txt ] && cat /home/docker/appno.txt || echo "")
+
+        for i in {1..150}; do
+            if echo "$app_numbers" | grep -q "^$i$"; then
+                declare "color$i=${gl_lv}"
+            else
+                declare "color$i=${gl_bai}"
+            fi
+        done
+
+        echo -e "${gl_bufan}1.   ${color1}宝塔面板官方版           ${gl_bufan}2.   ${color2}aaPanel宝塔国际版"
+        echo -e "${gl_bufan}3.   ${color3}1Panel新一代管理面板     ${gl_bufan}4.   ${color4}NginxProxyManager可视化面板"
+        echo -e "${gl_bufan}5.   ${color5}OpenList多存储文件程序   ${gl_bufan}6.   ${color6}Ubuntu远程桌面网页版"
+        echo -e "${gl_bufan}7.   ${color7}哪吒探针VPS监控面板      ${gl_bufan}8.   ${color8}QB离线BT磁力下载面板"
+        echo -e "${gl_bufan}9.   ${color9}Poste.io邮件服务器程序   ${gl_bufan}10.  ${color10}RocketChat多人在线聊天系统"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        echo -e "${gl_bufan}11.  ${color11}禅道项目管理软件         ${gl_bufan}12.  ${color12}青龙面板定时任务管理平台"
+        echo -e "${gl_bufan}13.  ${color13}Cloudreve网盘 ${gl_huang}★${gl_bai}          ${gl_bufan}14.  ${color14}简单图床图片管理程序"
+        echo -e "${gl_bufan}15.  ${color15}emby多媒体管理系统       ${gl_bufan}16.  ${color16}Speedtest测速面板"
+        echo -e "${gl_bufan}17.  ${color17}AdGuardHome去广告软件    ${gl_bufan}18.  ${color18}onlyoffice在线办公OFFICE"
+        echo -e "${gl_bufan}19.  ${color19}雷池WAF防火墙面板        ${gl_bufan}20.  ${color20}portainer容器管理面板"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        echo -e "${gl_bufan}21.  ${color21}VScode网页版             ${gl_bufan}22.  ${color22}UptimeKuma监控工具"
+        echo -e "${gl_bufan}23.  ${color23}Memos网页备忘录          ${gl_bufan}24.  ${color24}Webtop远程桌面网页版 ${gl_huang}★${gl_bai}"
+        echo -e "${gl_bufan}25.  ${color25}Nextcloud网盘            ${gl_bufan}26.  ${color26}QD-Today定时任务管理框架"
+        echo -e "${gl_bufan}27.  ${color27}Dockge容器堆栈管理面板   ${gl_bufan}28.  ${color28}LibreSpeed测速工具"
+        echo -e "${gl_bufan}29.  ${color29}searxng聚合搜索站 ${gl_huang}★${gl_bai}      ${gl_bufan}30.  ${color30}PhotoPrism私有相册系统"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        echo -e "${gl_bufan}31.  ${color31}StirlingPDF工具大全      ${gl_bufan}32.  ${color32}drawio免费的在线图表软件 ${gl_huang}★${gl_bai}"
+        echo -e "${gl_bufan}33.  ${color33}Sun-Panel导航面板        ${gl_bufan}34.  ${color34}Pingvin-Share文件分享平台"
+        echo -e "${gl_bufan}35.  ${color35}极简朋友圈               ${gl_bufan}36.  ${color36}LobeChatAI聊天聚合网站"
+        echo -e "${gl_bufan}37.  ${color37}MyIP工具箱 ${gl_huang}★${gl_bai}             ${gl_bufan}38.  ${color38}小雅alist全家桶"
+        echo -e "${gl_bufan}39.  ${color39}Bililive直播录制工具     ${gl_bufan}40.  ${color40}webssh网页版SSH连接工具"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        echo -e "${gl_bufan}41.  ${color41}耗子管理面板             ${gl_bufan}42.  ${color42}Nexterm远程连接工具"
+        echo -e "${gl_bufan}43.  ${color43}RustDesk远程桌面(服务端) ${gl_bufan}44.  ${color44}RustDesk远程桌面(中继端) ${gl_huang}★${gl_bai}"
+        echo -e "${gl_bufan}45.  ${color45}Docker加速站             ${gl_bufan}46.  ${color46}GitHub加速站 ${gl_huang}★${gl_bai}"
+        echo -e "${gl_bufan}47.  ${color47}普罗米修斯监控           ${gl_bufan}48.  ${color48}普罗米修斯(主机监控)"
+        echo -e "${gl_bufan}49.  ${color49}普罗米修斯(容器监控)     ${gl_bufan}50.  ${color50}补货监控工具"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        echo -e "${gl_bufan}51.  ${color51}PVE开小鸡面板            ${gl_bufan}52.  ${color52}DPanel容器管理面板"
+        echo -e "${gl_bufan}53.  ${color53}llama3聊天AI大模型       ${gl_bufan}54.  ${color54}AMH主机建站管理面板"
+        echo -e "${gl_bufan}55.  ${color55}FRP内网穿透(服务端) ${gl_huang}★${gl_bai}    ${gl_bufan}56.  ${color56}FRP内网穿透(客户端) ${gl_huang}★${gl_bai}"
+        echo -e "${gl_bufan}57.  ${color57}Deepseek聊天AI大模型     ${gl_bufan}58.  ${color58}Dify大模型知识库 ${gl_huang}★${gl_bai}"
+        echo -e "${gl_bufan}59.  ${color59}NewAPI大模型资产管理     ${gl_bufan}60.  ${color60}JumpServer开源堡垒机"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        echo -e "${gl_bufan}61.  ${color61}在线翻译服务器           ${gl_bufan}62.  ${color62}RAGFlow大模型知识库"
+        echo -e "${gl_bufan}63.  ${color63}OpenWebUI自托管AI平台 ${gl_huang}★${gl_bai}  ${gl_bufan}64.  ${color64}it-tools工具箱"
+        echo -e "${gl_bufan}65.  ${color65}n8n自动化工作流平台 ${gl_huang}★${gl_bai}    ${gl_bufan}66.  ${color66}yt-dlp视频下载工具"
+        echo -e "${gl_bufan}67.  ${color67}ddns-go动态DNS管理工具   ${gl_bufan}68.  ${color68}AllinSSL证书管理平台"
+        echo -e "${gl_bufan}69.  ${color69}SFTPGo文件传输工具       ${gl_bufan}70.  ${color70}AstrBot聊天机器人框架"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        echo -e "${gl_bufan}71.  ${color71}Navidrome私有音乐服务器  ${gl_bufan}72.  ${color72}bitwarden密码管理器 ${gl_huang}★${gl_bai}"
+        echo -e "${gl_bufan}73.  ${color73}LibreTV私有影视          ${gl_bufan}74.  ${color74}MoonTV私有影视"
+        echo -e "${gl_bufan}75.  ${color75}Melody音乐精灵           ${gl_bufan}76.  ${color76}在线DOS老游戏"
+        echo -e "${gl_bufan}77.  ${color77}迅雷离线下载工具         ${gl_bufan}78.  ${color78}PandaWiki智能文档管理系统"
+        echo -e "${gl_bufan}79.  ${color79}Beszel服务器监控         ${gl_bufan}80.  ${color80}linkwarden书签管理"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        echo -e "${gl_bufan}81.  ${color81}JitsiMeet视频会议        ${gl_bufan}82.  ${color82}gpt-load高性能AI透明代理"
+        echo -e "${gl_bufan}83.  ${color83}komari服务器监控工具     ${gl_bufan}84.  ${color84}Wallos个人财务管理工具"
+        echo -e "${gl_bufan}85.  ${color85}immich图片视频管理器     ${gl_bufan}86.  ${color86}jellyfin媒体管理系统"
+        echo -e "${gl_bufan}87.  ${color87}SyncTV一起看片神器       ${gl_bufan}88.  ${color88}Owncast自托管直播平台"
+        echo -e "${gl_bufan}89.  ${color89}FileCodeBox文件快递      ${gl_bufan}90.  ${color90}matrix去中心化聊天协议"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        echo -e "${gl_bufan}91.  ${color91}gitea私有代码仓库        ${gl_bufan}92.  ${color92}FileBrowser文件管理器"
+        echo -e "${gl_bufan}93.  ${color93}Dufs极简静态文件服务器   ${gl_bufan}94.  ${color94}Gopeed高速下载工具"
+        echo -e "${gl_bufan}95.  ${color95}paperless文档管理平台    ${gl_bufan}96.  ${color96}2FAuth自托管二步验证器"
+        echo -e "${gl_bufan}97.  ${color97}WireGuard组网(服务端)    ${gl_bufan}98.  ${color98}WireGuard组网(客户端)"
+        echo -e "${gl_bufan}99.  ${color99}DSM群晖虚拟机            ${gl_bufan}100. ${color100}Syncthing点对点文件同步工具"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        echo -e "${gl_bufan}101. ${color101}AI视频生成工具           ${gl_bufan}102. ${color102}VoceChat多人在线聊天系统"
+        echo -e "${gl_bufan}103. ${color103}Umami网站统计工具        ${gl_bufan}104. ${color104}Stream四层代理转发工具"
+        echo -e "${gl_bufan}105. ${color105}思源笔记                 ${gl_bufan}106. ${color106}Drawnix开源白板工具"
+        echo -e "${gl_bufan}107. ${color107}PanSou网盘搜索           ${gl_bufan}108. ${color108}LangBot聊天机器人"
+        echo -e "${gl_bufan}109. ${color109}md云文档                 ${gl_bufan}110. ${color110}小爱音箱操控面板"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        echo -e "${gl_bufan}111. ${color111}taosync网盘同步工具      ${gl_bufan}112. ${color112}musicn音乐下载工具"
+        echo -e "${gl_bufan}113. ${color113}aipan网盘搜索工具        ${gl_bufan}114. ${color114}vert文件格式转换器"
+        echo -e "${gl_bufan}115. ${color115}easynode网页SSH工具      ${gl_bufan}116. ${color116}mind-map思维导图"
+        echo -e "${gl_bufan}117. ${color117}random随机壁纸           ${gl_bufan}118. ${color118}hd-Icons高清图标库"
+        echo -e "${gl_bufan}119. ${color119}MeTube视频下载工具       ${gl_bufan}120. ${color120}fndesk飞牛桌面图标管理"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        echo -e "${gl_bufan}121. ${color121}FastNet测速工具          ${gl_bufan}122. ${color122}Firefox浏览器"
+        echo -e "${gl_bufan}123. ${color123}Lucky大内网穿透          ${gl_bufan}124. ${color124}convertx多格式文件转换"
+}
+
+# ===== 应用市场 Compose 模式：安装器与生命周期 =====
+
+# 在 Compose 目录下执行 compose 命令
+mf_compose_run() {
+    local dir="$1"
+    shift
+    cd "$dir" || return 1
+    "$(mf_compose_cmd)" "$@"
+}
+
+# 判断某应用是否已用 Compose 方式安装（存在 docker-compose.yml）
+mf_compose_app_installed() {
+    local dir
+    dir=$(mf_compose_app_dir "${1:-}") || return 1
+    [[ -f "$dir/docker-compose.yml" ]]
+}
+
+# 从安装函数源码推导应用元数据（容器名 / 描述 / 官网 / 体积 / Compose 可转换性）
+# 结果写入全局：MF_APP_NAME / MF_APP_DESC / MF_APP_URL / MF_APP_SIZE / MF_APP_KIND
+# 用法: mf_app_meta <安装函数名>
+MF_APP_NAME=""
+MF_APP_DESC=""
+MF_APP_URL=""
+MF_APP_SIZE="1"
+MF_APP_KIND="no"
+
+# 把容器名规整为 Compose 服务名：仅保留字母数字与 - _
+mf_compose_service_name() {
+    local n="${1:-}"
+    [[ -n "$n" ]] || return 1
+    n="${n,,}"
+    n="${n//[^a-z0-9_-]/-}"
+    n="${n//--/-}"
+    n="${n#-}"
+    n="${n%-}"
+    [[ -n "$n" ]] || return 1
+    printf '%s' "$n"
+}
+
+# 判定安装函数在 Compose 模式下的类型
+#   yes    = 可由 docker run 自动转换为 docker-compose.yml
+#   native = 应用原生使用 docker-compose.yml，由原菜单管理
+#   no     = 不支持 Compose（面板类 / 脚本类安装）
+# 判定为 yes 的前提：安装函数走 docker_app 或 docker_app_plus 标准流程，
+# 且其中包含 docker run；自定义菜单的应用无法被捕获流程驱动，一律不算 yes。
+mf_app_compose_kind() {
+    local installer="${1:-}"
+    [[ -n "$installer" ]] || { printf 'no'; return 1; }
+    local fn
+    fn=$(declare -f "$installer" 2>/dev/null) || { printf 'no'; return 1; }
+
+    # 标准安装流程 + 容器启动命令 = 可转换
+    if printf '%s\n' "$fn" | grep -qE '^[[:space:]]*(docker_app|docker_app_plus)[[:space:]]*$' &&
+        printf '%s\n' "$fn" | grep -qE '^[[:space:]]*docker[[:space:]]+run([[:space:]]|$)'; then
+        printf 'yes'
+        return 0
+    fi
+    # 原生 Compose：安装流程里直接使用 docker-compose.yml
+    if printf '%s\n' "$fn" | grep -qE 'docker-compose\.yml|compose_cmd'; then
+        printf 'native'
+        return 0
+    fi
+    printf 'no'
+    return 1
+}
+
+# 从安装函数源码中提取一个 local 变量的字符串值（按行匹配，避免跨行误吞）
+# 用法: mf_meta_value <函数源码> <变量名>
+mf_meta_value() {
+    local fn="${1:-}" key="${2:-}" raw
+    [[ -n "$fn" && -n "$key" ]] || return 1
+    raw=$(printf '%s\n' "$fn" | grep -m1 -oE "local ${key}=\"[^\"]*\"" | head -1) || return 1
+    [[ -n "$raw" ]] || return 1
+    raw="${raw#*=\"}"
+    raw="${raw%\"}"
+    printf '%s' "$raw"
+}
+
+# 读取安装函数中声明的应用信息
+# 用法: mf_app_meta <安装函数名>
+mf_app_meta() {
+    local installer="${1:-}"
+    [[ -n "$installer" ]] || return 2
+    local fn
+    fn=$(declare -f "$installer" 2>/dev/null) || return 1
+
+    local name="" desc="" url="" size=""
+    name=$(mf_meta_value "$fn" docker_name) || name=""
+    desc=$(mf_meta_value "$fn" docker_describe) || desc=""
+    url=$(mf_meta_value "$fn" docker_url) || url=""
+    size=$(mf_meta_value "$fn" app_size) || size=""
+    # 面板类应用使用 app_name / app_text / app_url
+    [[ -z "$name" ]] && name=$(mf_meta_value "$fn" app_name || printf '')
+    [[ -z "$desc" ]] && desc=$(mf_meta_value "$fn" app_text || printf '')
+    [[ -z "$url" ]] && url=$(mf_meta_value "$fn" app_url || printf '')
+    [[ -z "$size" ]] && size="1"
+
+    # 容器名缺失时回退到安装函数名（去掉 docker_install_ 前缀）
+    if [[ -z "$name" ]]; then
+        name="${installer#docker_install_}"
+    fi
+    local service
+    service=$(mf_compose_service_name "$name" 2>/dev/null) || service="${installer#docker_install_}"
+    name="$service"
+
+    MF_APP_NAME="$name"
+    MF_APP_DESC="$desc"
+    MF_APP_URL="$url"
+    MF_APP_SIZE="$size"
+    MF_APP_KIND=$(mf_app_compose_kind "$installer")
+    return 0
+}
+
+# 把捕获到的 docker run 参数渲染为 docker-compose.yml
+# 一次性任务容器（--rm / 交互式）渲染为 init 服务，常驻服务以 completed 条件依赖它
+# 用法: mf_compose_render_yaml <输出文件> <应用名>
+mf_compose_render_yaml() {
+    local yml="${1:-}" app_name="${2:-}"
+    [[ -n "$yml" && -n "$app_name" ]] || return 2
+    (( ${#MF_CAPTURE_FILES[@]} > 0 )) || return 1
+    rm -f "$yml"
+
+    local -a init_files=() main_files=()
+    local f
+    for f in "${MF_CAPTURE_FILES[@]}"; do
+        if mf_run_is_transient "$f"; then
+            init_files+=("$f")
+        else
+            main_files+=("$f")
+        fi
+    done
+
+    local -A used_names=()
+    local -a init_deps=()
+    local idx=0 svc cname base n
+    MF_COMPOSE_LABEL="$app_name"
+
+    # 先渲染 init 服务
+    for f in ${init_files[@]+"${init_files[@]}"}; do
+        cname=$(mf_capture_container_name "$f" || printf '')
+        base="${app_name}_init"
+        [[ -n "$cname" ]] && base="$(mf_compose_service_name "$cname" || printf '%s' "$app_name")_init"
+        svc="$base"
+        n=1
+        while [[ -n "${used_names[$svc]:-}" ]]; do
+            svc="${base}_${n}"
+            n=$((n + 1))
+        done
+        used_names["$svc"]=1
+        init_deps+=("$svc")
+        MF_COMPOSE_INIT_DEPS=()
+        mf_render_compose_yaml "$yml" "$svc" "$f" "$([ "$idx" -eq 0 ] && printf '' || printf '1')" "1" || return 1
+        idx=$((idx + 1))
+    done
+
+    # 再渲染常驻服务
+    for f in ${main_files[@]+"${main_files[@]}"}; do
+        cname=$(mf_capture_container_name "$f" || printf '')
+        base="$app_name"
+        [[ -n "$cname" ]] && base="$(mf_compose_service_name "$cname" || printf '%s' "$app_name")"
+        svc="$base"
+        n=1
+        while [[ -n "${used_names[$svc]:-}" ]]; do
+            svc="${base}_${n}"
+            n=$((n + 1))
+        done
+        used_names["$svc"]=1
+        MF_COMPOSE_INIT_DEPS=("${init_deps[@]}")
+        mf_render_compose_yaml "$yml" "$svc" "$f" "$([ "$idx" -eq 0 ] && printf '' || printf '1')" "" || return 1
+        idx=$((idx + 1))
+    done
+    MF_COMPOSE_INIT_DEPS=()
+    return 0
+}
+
+# 通过拦截 docker run 生成 compose.yml 并启动
+# 用法: mf_compose_install_app <应用名> <服务名> <安装函数>
+#   安装函数内部需定义 docker_rum 或 docker_app_install，docker run 调用会被拦截
+mf_compose_install_app() {
+    local app_name="${1:-}" service="${2:-}" installer="${3:-}"
+    [[ -n "$app_name" && -n "$service" && -n "$installer" ]] || { log_error "参数不足"; return 2; }
+
+    local dir
+    dir=$(mf_compose_app_dir "$app_name") || { log_error "无法确定 Compose 项目目录"; return 1; }
+    mkdir -p "$dir" || { log_error "创建目录失败: $dir"; return 1; }
+
+    # 主机侧依赖：Docker 与 Compose 必须可用
+    if ! mf_docker_ready; then
+        log_warn "Docker 未就绪，正在尝试安装"
+        install_docker
+        mf_docker_ready || { log_error "Docker 不可用，Compose 安装中止"; return 1; }
+    fi
+    if ! mf_compose_cmd >/dev/null; then
+        log_error "未检测到 Docker Compose（v2 或 v1），无法使用 Compose 模式"
+        return 1
+    fi
+
+    mf_docker_capture_on
+    MF_COMPOSE_CAPTURE=1
+    "$installer"
+    local rc=$?
+    unset MF_COMPOSE_CAPTURE
+    mf_docker_capture_off
+
+    if (( ${#MF_CAPTURE_FILES[@]} == 0 )); then
+        mf_capture_cleanup
+        log_error "未能捕获 ${app_name} 的容器参数，该应用暂不支持 Compose 模式"
+        return 1
+    fi
+
+    # 渲染 compose 文件
+    local yml="$dir/docker-compose.yml"
+    if ! mf_compose_render_yaml "$yml" "$app_name"; then
+        mf_capture_cleanup
+        log_error "生成 docker-compose.yml 失败: ${app_name}"
+        return 1
+    fi
+    mf_capture_cleanup
+
+    chmod 600 "$yml" 2>/dev/null
+
+    if ! mf_compose_run "$dir" up -d; then
+        log_error "Compose 启动失败: ${app_name}"
+        return 1
+    fi
+    log_ok "${app_name} 已通过 Docker Compose 安装完成"
+    return 0
+}
+
+# 原生 Compose 应用的提示：应用自带 docker-compose.yml，仍由原菜单管理
+mf_compose_native_notice() {
+    local installer="${1:-}" app_name="${2:-}"
+    clear
+    echo -e "${gl_zi}>>> ${app_name} ${gl_bai}"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    echo -e "${gl_bai}该应用原生使用 Docker Compose（自带 docker-compose.yml），"
+    echo -e "${gl_bai}项目目录: ${gl_lv}/home/docker/${app_name}${gl_bai}"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    read -r -e -p "$(echo -e "${gl_bai}是否打开该应用的原生管理菜单? (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" confirm
+    [[ "$confirm" =~ ^[Yy]$ ]] || return 0
+    "$installer"
+}
+
+# 不支持 Compose 的应用提示
+mf_compose_unsupported_notice() {
+    local installer="${1:-}" app_name="${2:-}"
+    clear
+    echo -e "${gl_zi}>>> ${app_name} ${gl_bai}"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    echo -e "${gl_hui}该应用不支持 Compose 模式${gl_bai}"
+    echo -e "${gl_bai}原因: 该应用通过面板安装脚本或远程脚本部署，不使用 docker run 容器。"
+    echo -e "${gl_bai}如需安装，请切换到 ${gl_lv}Docker Run${gl_bai} 模式。"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    read -r -e -p "$(echo -e "${gl_bai}是否切换到 Docker Run 模式并打开该应用? (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" confirm
+    [[ "$confirm" =~ ^[Yy]$ ]] || return 0
+    mf_install_mode_set run || return 1
+    log_ok "已切换为 Docker Run 模式"
+    "$installer"
+}
+
+# Compose 模式下的应用详情与生命周期菜单
+# 用法: docker_app_compose <安装函数名>
+docker_app_compose() {
+    local installer="${1:-}"
+    [[ -n "$installer" ]] || { log_error "参数不足"; return 2; }
+
+    mf_app_meta "$installer" || { log_error "无法解析应用信息: $installer"; return 1; }
+    local app_name="$MF_APP_NAME" kind="$MF_APP_KIND"
+    local app_desc="$MF_APP_DESC" app_site="$MF_APP_URL" app_size="$MF_APP_SIZE"
+
+    case "$kind" in
+    native)
+        mf_compose_native_notice "$installer" "$app_name"
+        return 0
+        ;;
+    no)
+        mf_compose_unsupported_notice "$installer" "$app_name"
+        return 0
+        ;;
+    esac
+
+    local dir yml
+    dir=$(mf_compose_app_dir "$app_name") || { log_error "无法确定 Compose 项目目录"; return 1; }
+    yml="$dir/docker-compose.yml"
+
+    while true; do
+        clear
+        echo -e "${gl_zi}>>> ${app_name} （Docker Compose 模式）${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        [[ -n "$app_desc" ]] && echo -e "$app_desc"
+        [[ -n "$app_site" ]] && echo -e "$app_site"
+        echo -e "${gl_bai}项目目录: ${gl_lv}${dir}${gl_bai}"
+        if [[ -f "$yml" ]]; then
+            echo -e "${gl_bai}容器状态: ${gl_lv}$(mf_compose_run "$dir" ps --format '{{.Name}} {{.State}}' 2>/dev/null | tr '\n' ' ')${gl_bai}"
+            local docker_port
+            docker_port=$(cat "/home/docker/${app_name}_port.conf" 2>/dev/null)
+            if [[ -n "$docker_port" ]]; then
+                local docker_name="$app_name"
+                ip_address
+                check_docker_app_ip
+            fi
+        else
+            echo -e "${gl_bai}容器状态: ${gl_hui}未安装${gl_bai}"
+        fi
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        echo -e "${gl_bufan}1.  ${gl_bai}安装             ${gl_bufan}2.  ${gl_bai}更新"
+        echo -e "${gl_bufan}3.  ${gl_bai}卸载             ${gl_bufan}4.  ${gl_bai}日志"
+        echo -e "${gl_bufan}5.  ${gl_bufan}停止容器         ${gl_bufan}6.  ${gl_bai}启动容器"
+        echo -e "${gl_bufan}7.  ${gl_bufan}重启容器         ${gl_bufan}8.  ${gl_bai}查看配置文件"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        echo -e "${gl_bufan}9.  ${gl_bai}添加域名访问     ${gl_bufan}10. ${gl_bai}删除域名访问"
+        echo -e "${gl_bufan}11. ${gl_bai}允许IP+端口访问  ${gl_bufan}12. ${gl_bai}阻止IP+端口访问"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单   ${gl_hong}00. ${gl_bai}退出脚本"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" choice
+        case $choice in
+        1)
+            if [[ -f "$yml" ]]; then
+                log_warn "${app_name} 已存在 Compose 配置，是否覆盖重建? (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai})"
+                read -r -e -p "" confirm
+                [[ "$confirm" =~ ^[Yy]$ ]] || continue
+                mf_compose_run "$dir" down &>/dev/null
+            fi
+            setup_docker_dir
+            check_disk_space "$app_size" /home/docker
+            if mf_compose_install_app "$app_name" "$app_name" "$installer"; then
+                add_app_id
+            fi
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            break_end
+            ;;
+        2)
+            [[ -f "$yml" ]] || { log_error "${app_name} 尚未安装"; continue; }
+            mf_compose_run "$dir" pull && mf_compose_run "$dir" up -d
+            log_ok "${app_name} 已更新"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            break_end
+            ;;
+        3)
+            [[ -f "$yml" ]] || { log_error "${app_name} 尚未安装"; continue; }
+            mf_compose_run "$dir" down --rmi all
+            rm -rf "$dir"
+            rm -f "/home/docker/${app_name}_port.conf"
+            log_ok "${app_name} 已卸载"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            break_end
+            ;;
+        4)
+            [[ -f "$yml" ]] || { log_error "${app_name} 尚未安装"; continue; }
+            mf_compose_run "$dir" logs -f --tail 200
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            break_end
+            ;;
+        5)
+            [[ -f "$yml" ]] || { log_error "${app_name} 尚未安装"; continue; }
+            mf_compose_run "$dir" stop
+            log_ok "${app_name} 已停止"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            break_end
+            ;;
+        6)
+            [[ -f "$yml" ]] || { log_error "${app_name} 尚未安装"; continue; }
+            mf_compose_run "$dir" start
+            log_ok "${app_name} 已启动"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            break_end
+            ;;
+        7)
+            [[ -f "$yml" ]] || { log_error "${app_name} 尚未安装"; continue; }
+            mf_compose_run "$dir" restart
+            log_ok "${app_name} 已重启"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            break_end
+            ;;
+        8)
+            [[ -f "$yml" ]] || { log_error "${app_name} 尚未安装"; continue; }
+            cat "$yml"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            break_end
+            ;;
+        9)
+            [[ -f "$yml" ]] || { log_error "${app_name} 尚未安装"; continue; }
+            local docker_port docker_name
+            docker_port=$(cat "/home/docker/${app_name}_port.conf" 2>/dev/null)
+            docker_name="$app_name"
+            echo "${app_name}域名访问设置"
+            add_yuming
+            ldnmp_Proxy "${yuming}" 127.0.0.1 "${docker_port}"
+            block_container_port "$docker_name" "$ipv4_address"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            break_end
+            ;;
+        10)
+            [[ -f "$yml" ]] || { log_error "${app_name} 尚未安装"; continue; }
+            echo "域名格式 example.com 不带https://"
+            web_del
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            break_end
+            ;;
+        11)
+            [[ -f "$yml" ]] || { log_error "${app_name} 尚未安装"; continue; }
+            local docker_name
+            docker_name="$app_name"
+            clear_container_rules "$docker_name" "$ipv4_address"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            break_end
+            ;;
+        12)
+            [[ -f "$yml" ]] || { log_error "${app_name} 尚未安装"; continue; }
+            local docker_name
+            docker_name="$app_name"
+            block_container_port "$docker_name" "$ipv4_address"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            break_end
+            ;;
+        0) cancel_return; return 0 ;;
+        00 | 000 | 0000) exit_script ;;
+        *) handle_invalid_input ;;
+        esac
+    done
+}
+
+# 切换安装模式（应用市场 Compose 菜单专用入口）
+mf_install_mode_switch() {
+    local current mode
+    current=$(mf_install_mode_get)
+    echo -e "${gl_zi}>>> 切换安装模式${gl_bai}"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    echo -e "${gl_bai}当前模式: ${gl_lv}${current:-未设置}${gl_bai}"
+    echo -e "${gl_bufan}1. ${gl_lv}Docker Run${gl_bai}     ${gl_bufan}2. ${gl_lv}Docker Compose${gl_bai}"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    read -r -e -p "$(echo -e "${gl_bai}请输入新的模式: ")" mode
+    case "$mode" in
+    1 | run) mf_install_mode_set run && log_ok "已切换为 Docker Run 模式" ;;
+    2 | compose) mf_install_mode_set compose && log_ok "已切换为 Docker Compose 模式" ;;
+    *) log_warn "无效输入，模式未改变" ;;
+    esac
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    return 0
+}
+
+# 应用市场统一入口：按持久化的 INSTALL_MODE 分流到 Run 或 Compose 菜单
+# 首次进入时询问一次并写入 paths.conf，后续自动复用，不再二次配置
+linux_panel_entry() {
+    mf_install_mode_choose
+    case "$MF_INSTALL_MODE" in
+    compose) linux_panel_compose "$@" ;;
+    *) linux_panel "$@" ;;
+    esac
+}
+
 linux_panel() {
     local sub_choice="$1"
     while true; do
         if [ -z "$sub_choice" ]; then
             clear
-            echo -e "${gl_zi}>>> 应用市场${gl_bai}"
-            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-
-            local app_numbers
-            app_numbers=$([ -f /home/docker/appno.txt ] && cat /home/docker/appno.txt || echo "")
-
-            for i in {1..150}; do
-                if echo "$app_numbers" | grep -q "^$i$"; then
-                    declare "color$i=${gl_lv}"
-                else
-                    declare "color$i=${gl_bai}"
-                fi
-            done
-
-            echo -e "${gl_bufan}1.   ${color1}宝塔面板官方版           ${gl_bufan}2.   ${color2}aaPanel宝塔国际版"
-            echo -e "${gl_bufan}3.   ${color3}1Panel新一代管理面板     ${gl_bufan}4.   ${color4}NginxProxyManager可视化面板"
-            echo -e "${gl_bufan}5.   ${color5}OpenList多存储文件程序   ${gl_bufan}6.   ${color6}Ubuntu远程桌面网页版"
-            echo -e "${gl_bufan}7.   ${color7}哪吒探针VPS监控面板      ${gl_bufan}8.   ${color8}QB离线BT磁力下载面板"
-            echo -e "${gl_bufan}9.   ${color9}Poste.io邮件服务器程序   ${gl_bufan}10.  ${color10}RocketChat多人在线聊天系统"
-            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            echo -e "${gl_bufan}11.  ${color11}禅道项目管理软件         ${gl_bufan}12.  ${color12}青龙面板定时任务管理平台"
-            echo -e "${gl_bufan}13.  ${color13}Cloudreve网盘 ${gl_huang}★${gl_bai}          ${gl_bufan}14.  ${color14}简单图床图片管理程序"
-            echo -e "${gl_bufan}15.  ${color15}emby多媒体管理系统       ${gl_bufan}16.  ${color16}Speedtest测速面板"
-            echo -e "${gl_bufan}17.  ${color17}AdGuardHome去广告软件    ${gl_bufan}18.  ${color18}onlyoffice在线办公OFFICE"
-            echo -e "${gl_bufan}19.  ${color19}雷池WAF防火墙面板        ${gl_bufan}20.  ${color20}portainer容器管理面板"
-            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            echo -e "${gl_bufan}21.  ${color21}VScode网页版             ${gl_bufan}22.  ${color22}UptimeKuma监控工具"
-            echo -e "${gl_bufan}23.  ${color23}Memos网页备忘录          ${gl_bufan}24.  ${color24}Webtop远程桌面网页版 ${gl_huang}★${gl_bai}"
-            echo -e "${gl_bufan}25.  ${color25}Nextcloud网盘            ${gl_bufan}26.  ${color26}QD-Today定时任务管理框架"
-            echo -e "${gl_bufan}27.  ${color27}Dockge容器堆栈管理面板   ${gl_bufan}28.  ${color28}LibreSpeed测速工具"
-            echo -e "${gl_bufan}29.  ${color29}searxng聚合搜索站 ${gl_huang}★${gl_bai}      ${gl_bufan}30.  ${color30}PhotoPrism私有相册系统"
-            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            echo -e "${gl_bufan}31.  ${color31}StirlingPDF工具大全      ${gl_bufan}32.  ${color32}drawio免费的在线图表软件 ${gl_huang}★${gl_bai}"
-            echo -e "${gl_bufan}33.  ${color33}Sun-Panel导航面板        ${gl_bufan}34.  ${color34}Pingvin-Share文件分享平台"
-            echo -e "${gl_bufan}35.  ${color35}极简朋友圈               ${gl_bufan}36.  ${color36}LobeChatAI聊天聚合网站"
-            echo -e "${gl_bufan}37.  ${color37}MyIP工具箱 ${gl_huang}★${gl_bai}             ${gl_bufan}38.  ${color38}小雅alist全家桶"
-            echo -e "${gl_bufan}39.  ${color39}Bililive直播录制工具     ${gl_bufan}40.  ${color40}webssh网页版SSH连接工具"
-            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            echo -e "${gl_bufan}41.  ${color41}耗子管理面板             ${gl_bufan}42.  ${color42}Nexterm远程连接工具"
-            echo -e "${gl_bufan}43.  ${color43}RustDesk远程桌面(服务端) ${gl_bufan}44.  ${color44}RustDesk远程桌面(中继端) ${gl_huang}★${gl_bai}"
-            echo -e "${gl_bufan}45.  ${color45}Docker加速站             ${gl_bufan}46.  ${color46}GitHub加速站 ${gl_huang}★${gl_bai}"
-            echo -e "${gl_bufan}47.  ${color47}普罗米修斯监控           ${gl_bufan}48.  ${color48}普罗米修斯(主机监控)"
-            echo -e "${gl_bufan}49.  ${color49}普罗米修斯(容器监控)     ${gl_bufan}50.  ${color50}补货监控工具"
-            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            echo -e "${gl_bufan}51.  ${color51}PVE开小鸡面板            ${gl_bufan}52.  ${color52}DPanel容器管理面板"
-            echo -e "${gl_bufan}53.  ${color53}llama3聊天AI大模型       ${gl_bufan}54.  ${color54}AMH主机建站管理面板"
-            echo -e "${gl_bufan}55.  ${color55}FRP内网穿透(服务端) ${gl_huang}★${gl_bai}    ${gl_bufan}56.  ${color56}FRP内网穿透(客户端) ${gl_huang}★${gl_bai}"
-            echo -e "${gl_bufan}57.  ${color57}Deepseek聊天AI大模型     ${gl_bufan}58.  ${color58}Dify大模型知识库 ${gl_huang}★${gl_bai}"
-            echo -e "${gl_bufan}59.  ${color59}NewAPI大模型资产管理     ${gl_bufan}60.  ${color60}JumpServer开源堡垒机"
-            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            echo -e "${gl_bufan}61.  ${color61}在线翻译服务器           ${gl_bufan}62.  ${color62}RAGFlow大模型知识库"
-            echo -e "${gl_bufan}63.  ${color63}OpenWebUI自托管AI平台 ${gl_huang}★${gl_bai}  ${gl_bufan}64.  ${color64}it-tools工具箱"
-            echo -e "${gl_bufan}65.  ${color65}n8n自动化工作流平台 ${gl_huang}★${gl_bai}    ${gl_bufan}66.  ${color66}yt-dlp视频下载工具"
-            echo -e "${gl_bufan}67.  ${color67}ddns-go动态DNS管理工具   ${gl_bufan}68.  ${color68}AllinSSL证书管理平台"
-            echo -e "${gl_bufan}69.  ${color69}SFTPGo文件传输工具       ${gl_bufan}70.  ${color70}AstrBot聊天机器人框架"
-            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            echo -e "${gl_bufan}71.  ${color71}Navidrome私有音乐服务器  ${gl_bufan}72.  ${color72}bitwarden密码管理器 ${gl_huang}★${gl_bai}"
-            echo -e "${gl_bufan}73.  ${color73}LibreTV私有影视          ${gl_bufan}74.  ${color74}MoonTV私有影视"
-            echo -e "${gl_bufan}75.  ${color75}Melody音乐精灵           ${gl_bufan}76.  ${color76}在线DOS老游戏"
-            echo -e "${gl_bufan}77.  ${color77}迅雷离线下载工具         ${gl_bufan}78.  ${color78}PandaWiki智能文档管理系统"
-            echo -e "${gl_bufan}79.  ${color79}Beszel服务器监控         ${gl_bufan}80.  ${color80}linkwarden书签管理"
-            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            echo -e "${gl_bufan}81.  ${color81}JitsiMeet视频会议        ${gl_bufan}82.  ${color82}gpt-load高性能AI透明代理"
-            echo -e "${gl_bufan}83.  ${color83}komari服务器监控工具     ${gl_bufan}84.  ${color84}Wallos个人财务管理工具"
-            echo -e "${gl_bufan}85.  ${color85}immich图片视频管理器     ${gl_bufan}86.  ${color86}jellyfin媒体管理系统"
-            echo -e "${gl_bufan}87.  ${color87}SyncTV一起看片神器       ${gl_bufan}88.  ${color88}Owncast自托管直播平台"
-            echo -e "${gl_bufan}89.  ${color89}FileCodeBox文件快递      ${gl_bufan}90.  ${color90}matrix去中心化聊天协议"
-            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            echo -e "${gl_bufan}91.  ${color91}gitea私有代码仓库        ${gl_bufan}92.  ${color92}FileBrowser文件管理器"
-            echo -e "${gl_bufan}93.  ${color93}Dufs极简静态文件服务器   ${gl_bufan}94.  ${color94}Gopeed高速下载工具"
-            echo -e "${gl_bufan}95.  ${color95}paperless文档管理平台    ${gl_bufan}96.  ${color96}2FAuth自托管二步验证器"
-            echo -e "${gl_bufan}97.  ${color97}WireGuard组网(服务端)    ${gl_bufan}98.  ${color98}WireGuard组网(客户端)"
-            echo -e "${gl_bufan}99.  ${color99}DSM群晖虚拟机            ${gl_bufan}100. ${color100}Syncthing点对点文件同步工具"
-            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            echo -e "${gl_bufan}101. ${color101}AI视频生成工具           ${gl_bufan}102. ${color102}VoceChat多人在线聊天系统"
-            echo -e "${gl_bufan}103. ${color103}Umami网站统计工具        ${gl_bufan}104. ${color104}Stream四层代理转发工具"
-            echo -e "${gl_bufan}105. ${color105}思源笔记                 ${gl_bufan}106. ${color106}Drawnix开源白板工具"
-            echo -e "${gl_bufan}107. ${color107}PanSou网盘搜索           ${gl_bufan}108. ${color108}LangBot聊天机器人"
-            echo -e "${gl_bufan}109. ${color109}md云文档                 ${gl_bufan}110. ${color110}小爱音箱操控面板"
-            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            echo -e "${gl_bufan}111. ${color111}taosync网盘同步工具      ${gl_bufan}112. ${color112}musicn音乐下载工具"
-            echo -e "${gl_bufan}113. ${color113}aipan网盘搜索工具        ${gl_bufan}114. ${color114}vert文件格式转换器"
-            echo -e "${gl_bufan}115. ${color115}easynode网页SSH工具      ${gl_bufan}116. ${color116}mind-map思维导图"
-            echo -e "${gl_bufan}117. ${color117}random随机壁纸           ${gl_bufan}118. ${color118}hd-Icons高清图标库"
-            echo -e "${gl_bufan}119. ${color119}MeTube视频下载工具       ${gl_bufan}120. ${color120}fndesk飞牛桌面图标管理"
-            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            echo -e "${gl_bufan}121. ${color121}FastNet测速工具          ${gl_bufan}122. ${color122}Firefox浏览器"
-            echo -e "${gl_bufan}123. ${color123}Lucky大内网穿透          ${gl_bufan}124. ${color124}convertx多格式文件转换"
-            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            mf_panel_render_menu "应用市场"
             echo -e "${gl_bufan}b.   ${gl_bai}备份全部应用数据         ${gl_bufan}r.   ${gl_bai}还原全部应用数据"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            echo -e "${gl_bufan}m.   ${gl_bai}切换安装模式（Run / Compose）"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             echo -e "${gl_huang}0.   ${gl_bai}返回上一级选单           ${gl_hong}00.  ${gl_bai}退出脚本"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -27190,6 +28154,7 @@ linux_panel() {
         124 | convertx) docker_install_convertx ;;                            # convertx多格式文件转换
         b) backup_app_data ;;                                                # 备份全部应用数据
         r) restore_app_data ;;                                               # 还原全部应用数据
+        m) mf_install_mode_switch ;;                                         # 切换安装模式
         0) cancel_return "主菜单"; mobufan ;;
         00 | 000 | 0000) exit_script ;;
         *) handle_invalid_input ;;
@@ -27197,6 +28162,188 @@ linux_panel() {
         sub_choice=""
     done
 }
+# 应用市场统一映射表：编号 → 安装函数（Run 与 Compose 两种模式共用同一份数据）
+# 与 linux_panel 的 case 映射保持一致，Compose 菜单据此复用全部 124 个应用
+MF_APP_INSTALLERS=(
+    "1 docker_install_baota"
+    "2 docker_install_aapanel"
+    "3 docker_install_1panel"
+    "4 docker_install_npm"
+    "5 docker_install_openlist"
+    "6 docker_install_webtop_ubuntu"
+    "7 docker_install_nezha"
+    "8 docker_install_qbittorrent"
+    "9 docker_install_mailserver"
+    "10 docker_install_rocketchat"
+    "11 docker_install_zentao"
+    "12 docker_install_qinglong"
+    "13 docker_install_cloudreve"
+    "14 docker_install_easyimage"
+    "15 docker_install_emby"
+    "16 docker_install_looking_glass"
+    "17 docker_install_adguardhome"
+    "18 docker_install_onlyoffice"
+    "19 docker_install_safeline"
+    "20 docker_install_portainer"
+    "21 docker_install_vscode"
+    "22 docker_install_uptime_kuma"
+    "23 docker_install_memos"
+    "24 docker_install_webtop"
+    "25 docker_install_nextcloud"
+    "26 docker_install_qd"
+    "27 docker_install_dockge"
+    "28 docker_install_speedtest"
+    "29 docker_install_searxng"
+    "30 docker_install_photoprism"
+    "31 docker_install_s_pdf"
+    "32 docker_install_drawio"
+    "33 docker_install_sun_panel"
+    "34 docker_install_pingvin_share"
+    "35 docker_install_moments"
+    "36 docker_install_lobe_chat"
+    "37 docker_install_myip"
+    "38 docker_install_xiaoya"
+    "39 docker_install_bililive"
+    "40 docker_install_webssh"
+    "41 docker_install_haozi_panel"
+    "42 docker_install_nexterm"
+    "43 docker_install_rustdesk_hbbs"
+    "44 docker_install_rustdesk_hbbr"
+    "45 docker_install_docker_registry"
+    "46 docker_install_ghproxy"
+    "47 docker_install_prometheus_grafana"
+    "48 docker_install_node_exporter"
+    "49 docker_install_cadvisor"
+    "50 docker_install_changedetection"
+    "51 docker_install_pve"
+    "52 docker_install_dpanel"
+    "53 docker_install_llama3"
+    "54 docker_install_amh"
+    "55 docker_install_frps"
+    "56 docker_install_frpc"
+    "57 docker_install_deepseek"
+    "58 docker_install_dify"
+    "59 docker_install_new_api"
+    "60 docker_install_jumpserver"
+    "61 docker_install_libretranslate"
+    "62 docker_install_ragflow"
+    "63 docker_install_open_webui"
+    "64 docker_install_it_tools"
+    "65 docker_install_n8n"
+    "66 docker_install_yt_menu_pro"
+    "67 docker_install_ddns_go"
+    "68 docker_install_allinssl"
+    "69 docker_install_sftpgo"
+    "70 docker_install_astrbot"
+    "71 docker_install_navidrome"
+    "72 docker_install_bitwarden"
+    "73 docker_install_libretv"
+    "74 docker_install_moontv"
+    "75 docker_install_melody"
+    "76 docker_install_dosgame"
+    "77 docker_install_xunlei"
+    "78 docker_install_pandawiki"
+    "79 docker_install_beszel"
+    "80 docker_install_linkwarden"
+    "81 docker_install_jitsi"
+    "82 docker_install_gpt_load"
+    "83 docker_install_komari"
+    "84 docker_install_wallos"
+    "85 docker_install_immich"
+    "86 docker_install_jellyfin"
+    "87 docker_install_synctv"
+    "88 docker_install_owncast"
+    "89 docker_install_file_code_box"
+    "90 docker_install_matrix"
+    "91 docker_install_gitea"
+    "92 docker_install_filebrowser"
+    "93 docker_install_dufs"
+    "94 docker_install_gopeed"
+    "95 docker_install_paperless"
+    "96 docker_install_2fauth"
+    "97 docker_install_wireguard_server"
+    "98 docker_install_wireguard_client"
+    "99 docker_install_dsm"
+    "100 docker_install_syncthing"
+    "101 docker_install_moneyprinterturbo"
+    "102 docker_install_vocechat"
+    "103 docker_install_umami"
+    "104 docker_install_nginx_stream"
+    "105 docker_install_siyuan"
+    "106 docker_install_drawnix"
+    "107 docker_install_pansou"
+    "108 docker_install_langbot"
+    "109 docker_install_md"
+    "110 docker_install_xiaomusic"
+    "111 docker_install_taosync"
+    "112 docker_install_musicn"
+    "113 docker_install_aipan"
+    "114 docker_install_vert"
+    "115 docker_install_easynode"
+    "116 docker_install_mind_map"
+    "117 docker_install_random"
+    "118 docker_install_hd_icons"
+    "119 docker_install_metube"
+    "120 docker_install_fndesk"
+    "121 docker_install_fastnet"
+    "122 docker_install_firefox"
+    "123 docker_install_lucky"
+    "124 docker_install_convertx"
+)
+
+# 按应用编号取安装函数名
+# 用法: mf_app_installer_by_number <编号>
+mf_app_installer_by_number() {
+    local n="${1:-}" entry
+    [[ -n "$n" ]] || return 1
+    for entry in "${MF_APP_INSTALLERS[@]}"; do
+        if [[ "${entry%% *}" == "$n" ]]; then
+            printf '%s' "${entry#* }"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# 应用市场 Compose 模式独立菜单
+# 与 linux_panel 共用同一份 124 项显示；安装走 docker-compose.yml
+linux_panel_compose() {
+    local sub_choice="$1"
+    # 首次进入 Compose 模式：引导选择项目根目录（一次设置，之后复用）
+    mf_compose_root_first_run
+    while true; do
+        if [ -z "$sub_choice" ]; then
+            clear
+            mf_panel_render_menu "应用市场（Docker Compose 模式）"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            echo -e "${gl_bufan}b.   ${gl_bai}备份全部应用数据         ${gl_bufan}r.   ${gl_bai}还原全部应用数据"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            echo -e "${gl_bufan}m.   ${gl_bai}切换安装模式（Run / Compose）"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            echo -e "${gl_huang}0.   ${gl_bai}返回上一级选单           ${gl_hong}00.  ${gl_bai}退出脚本"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" sub_choice
+        fi
+
+        case $sub_choice in
+        b) backup_app_data ;;                                                # 备份全部应用数据
+        r) restore_app_data ;;                                               # 还原全部应用数据
+        m) mf_install_mode_switch ;;                                         # 切换安装模式
+        0) cancel_return "主菜单"; mobufan ;;
+        00 | 000 | 0000) exit_script ;;
+        *)
+            local installer
+            if installer=$(mf_app_installer_by_number "$sub_choice"); then
+                docker_app_compose "$installer"
+            else
+                handle_invalid_input
+            fi
+            ;;
+        esac
+        sub_choice=""
+    done
+}
+
 
 linux_ldnmp() {
     while true; do
@@ -43303,7 +44450,6 @@ linux_file() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e ""
         echo -e "${gl_zi}>>> ${title}${gl_bai}"
-        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_bufan}目录操作 ${gl_huang}★${gl_bai}"
         echo -e "${gl_bufan}1.  ${gl_bai}进入目录  ${gl_bufan}2.  ${gl_bai}创建目录   ${gl_bufan}3.  ${gl_bai}修改目录权限"
         echo -e "${gl_bufan}4.  ${gl_bai}改目录名  ${gl_bufan}5.  ${gl_bai}删除目录   ${gl_bufan}6.  ${gl_bai}返回上一级目录"
@@ -49486,6 +50632,58 @@ docker_mirror_menu() {
 
 # ===== Compose 根目录首次设置与自动读取（方案 1）=====
 # 返回码：0 成功进入目录 / 3 主动取消（调用方直接返回上一级，不二次确认）/ 1,2,130 失败或 EOF
+# Compose 模式首次使用：引导选择项目根目录并落盘（已配置则直接返回）
+# 用法: mf_compose_root_first_run
+mf_compose_root_first_run() {
+    [[ -n "$(mf_paths_get COMPOSE_ROOT "")" ]] && return 0
+    mf_is_interactive || return 0
+    local suggested
+    suggested=$(mf_compose_default_dir)
+    echo -e "${gl_zi}>>> 首次使用 Compose 模式，请设置项目根目录 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    echo -e "${gl_bai}自动推荐: ${gl_huang}$suggested${gl_bai}"
+    echo -e "${gl_hui}设置后保存到 ${MF_BACKUP_PATHS_FILE}，以后进入自动读取${gl_bai}"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    echo -e "${gl_zi}常见 NAS / Linux 推荐目录:${gl_bai}"
+    local -a cand_paths=() cand_labels=()
+    local c_path c_label
+    while IFS='|' read -r c_path c_label; do
+        [[ -z "$c_path" ]] && continue
+        cand_paths+=("$c_path")
+        cand_labels+=("$c_label")
+    done < <(mf_compose_root_candidates)
+    local idx
+    for (( idx = 0; idx < ${#cand_paths[@]}; idx++ )); do
+        local status="${gl_hui}[未找到]${gl_bai}"
+        [[ -d "${cand_paths[idx]}" ]] && status="${gl_lv}[存在]${gl_bai}"
+        local tag=""
+        [[ "${cand_paths[idx]}" == "$suggested" ]] && tag=" ${gl_huang}(自动推荐)${gl_bai}"
+        echo -e "  ${gl_bufan}$((idx + 1)).${gl_bai} ${gl_huang}${cand_paths[idx]}${gl_bai}  ${gl_hui}[${cand_labels[idx]}]${gl_bai}  ${status}${tag}"
+    done
+    echo -e "  ${gl_bufan}$(( ${#cand_paths[@]} + 1 )).${gl_bai} 自定义路径"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    local first_input
+    read -r -e -p "$(echo -e "${gl_bai}选择编号 (回车采用推荐 ${gl_huang}$suggested${gl_bai})，或直接输入路径，0 返回: ")" first_input || return 130
+    [[ "$first_input" == "00" || "$first_input" == "000" || "$first_input" == "0000" ]] && exit_script
+    [[ "$first_input" == "0" ]] && return 3
+    if [[ -z "$first_input" ]]; then
+        first_input="$suggested"
+    elif [[ "$first_input" =~ ^[0-9]+$ ]]; then
+        if (( first_input >= 1 && first_input <= ${#cand_paths[@]} )); then
+            first_input="${cand_paths[$((first_input - 1))]}"
+        elif (( first_input == ${#cand_paths[@]} + 1 )); then
+            read -r -e -p "$(echo -e "${gl_bai}请输入自定义绝对路径 (0 返回): ")" first_input || return 130
+            [[ "$first_input" == "00" || "$first_input" == "000" || "$first_input" == "0000" ]] && exit_script
+            [[ -z "$first_input" || "$first_input" == "0" ]] && return 3
+        else
+            log_warn "无效选择"
+            return 1
+        fi
+    fi
+    mf_compose_root_set "$first_input" || return 1
+    return 0
+}
+
 mf_compose_dir_picker() {
     check_and_install_docker || return 1
     mf_is_interactive || { log_error "Compose 目录选择需要交互终端"; return 2; }
@@ -64788,7 +65986,7 @@ mobufan_sh() {
         4)  linux_tools ;;                  # 基础工具
         5)  linux_bbr ;;                    # BBR 管理
         6)  linux_docker ;;                 # 容器管理
-        7)  linux_panel ;;                  # 应用市场
+        7)  linux_panel_entry ;;            # 应用市场
         8)  linux_Settings ;;               # 系统工具
         9)  web_security "$@" ;;            # 安全防御
         10) linux_pve_menu "$@" ;;          # PVE 管理
@@ -65236,7 +66434,7 @@ else
         ;;
     app)
         shift
-        linux_panel "$@"
+        linux_panel_entry "$@"
         ;;
     sshkey)
         shift

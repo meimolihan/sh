@@ -79,8 +79,11 @@
 |---|---|---|---|
 | `BACKUP_ROOT` | `/mnt/backup` | 默认备份根目录 | `mf_backup_root()` / `mf_backup_root_set()` |
 | `COMPOSE_ROOT` | `/vol1/1000/compose` | Docker Compose 项目根目录 | `mf_compose_root_resolve()` / `mf_compose_root_set()` |
+| `INSTALL_MODE` | 空（未设置） | 应用市场安装模式：`run` 或 `compose`；空表示首次进入时询问 | `mf_install_mode_get()` / `mf_install_mode_set()` / `mf_install_mode_choose()` |
 
 > 键名规范：`^[A-Z_][A-Z0-9_]*$`。**禁止整体覆盖文件**（N09）——必须用 `mf_paths_set/unset` 按键原子替换，否则会抹掉其它键。
+
+> `INSTALL_MODE` 为**升级兼容键**：老版本安装的机器没有这个键，`mf_install_mode_get()` 返回空即视为「未配置」，首次进入应用市场时询问一次并写入，之后自动复用；非交互环境回落 `run`，行为与旧版一致（N84）。
 
 ### 2.5 各配置文件字段分隔符
 
