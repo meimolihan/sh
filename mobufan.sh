@@ -1,5 +1,5 @@
 #!/bin/bash
-sh_v="2.4.2"
+sh_v="2.4.3"
 
 # ===== 统一退出码常量（E01）=====
 readonly MF_EXIT_OK=0
@@ -41105,7 +41105,7 @@ MF_STATE_FILES_META=(
     "known_hosts|600|known_hosts 格式|独立主机密钥库|head:30"
     "smbcredentials/|700|凭据目录|SMB 持久凭据目录|dir:deny"
     "smb_cred_<IP>|600|username=/password=|单台 SMB 临时凭据|password="
-    "nginx-ssl.conf|600|KEY=VALUE（MF_SSL_* / MF_PROXY_LISTEN_PORT）|Nginx 反代上次证书与外网端口|none"
+    "nginx-ssl.conf|600|KEY=VALUE（MF_SSL_* / MF_PROXY_*）|Nginx 反代上次证书、端口与后端网段|none"
 )
 
 mf_state_files_stat() {
@@ -59687,7 +59687,7 @@ mf_ssl_scan_cert_pairs() {
     done
 }
 
-# 21/22 上次选择持久化：root 下默认 /root/.mobufan/nginx-ssl.conf（统一状态层 mf_state）
+# 21/22 上次选择持久化（证书、外网端口、后端网段/IP）：root 下默认 /root/.mobufan/nginx-ssl.conf（统一状态层 mf_state）
 mf_nginx_ssl_conf_path() {
     printf '%s' "${MF_NGINX_SSL_CONF:-$(mf_state_dir)/nginx-ssl.conf}"
 }
@@ -59703,7 +59703,7 @@ mf_nginx_ssl_conf_set() {
     local update_key="$1" update_val="$2" conf tmp dir line k v
     local -A data=()
     case "$update_key" in
-        MF_SSL_CERT|MF_SSL_KEY|MF_SSL_BASE_DOMAIN|MF_PROXY_LISTEN_PORT) ;;
+        MF_SSL_CERT|MF_SSL_KEY|MF_SSL_BASE_DOMAIN|MF_PROXY_LISTEN_PORT|MF_PROXY_BACKEND_PREFIX|MF_PROXY_BACKEND_IP) ;;
         *) log_error "无效的状态键：$update_key"; return 1 ;;
     esac
     conf=$(mf_nginx_ssl_conf_path)
@@ -59716,14 +59716,14 @@ mf_nginx_ssl_conf_set() {
             [[ "$line" =~ ^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]] || continue
             k="${BASH_REMATCH[1]}"; v="${BASH_REMATCH[2]}"
             case "$k" in
-                MF_SSL_CERT|MF_SSL_KEY|MF_SSL_BASE_DOMAIN|MF_PROXY_LISTEN_PORT) data["$k"]="$v" ;;
+                MF_SSL_CERT|MF_SSL_KEY|MF_SSL_BASE_DOMAIN|MF_PROXY_LISTEN_PORT|MF_PROXY_BACKEND_PREFIX|MF_PROXY_BACKEND_IP) data["$k"]="$v" ;;
             esac
         done < "$conf"
     fi
     data["$update_key"]="$update_val"
     tmp=$(mktemp "${conf}.XXXXXX") || { log_error "创建临时状态文件失败"; return 1; }
     {
-        for k in MF_SSL_CERT MF_SSL_KEY MF_SSL_BASE_DOMAIN MF_PROXY_LISTEN_PORT; do
+        for k in MF_SSL_CERT MF_SSL_KEY MF_SSL_BASE_DOMAIN MF_PROXY_LISTEN_PORT MF_PROXY_BACKEND_PREFIX MF_PROXY_BACKEND_IP; do
             [[ -n "${data[$k]:-}" ]] && printf '%s=%s\n' "$k" "${data[$k]}"
         done
         :
@@ -59998,6 +59998,73 @@ EOF
     return 0
 }
 
+# 从 IPv4 提取前三段网段前缀（如 10.10.10.253 -> 10.10.10.）
+mf_nginx_proxy_ipv4_prefix() {
+    local ip="$1" a b c d
+    [[ "$ip" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]] || return 1
+    a=${BASH_REMATCH[1]}; b=${BASH_REMATCH[2]}; c=${BASH_REMATCH[3]}; d=${BASH_REMATCH[4]}
+    (( 10#$a <= 255 && 10#$b <= 255 && 10#$c <= 255 && 10#$d <= 255 )) || return 1
+    printf '%s.%s.%s.' "$a" "$b" "$c"
+}
+
+# 校验网段前缀合法性（如 10.10.10.）
+mf_nginx_proxy_ipv4_prefix_valid() {
+    local p="$1" a b c
+    [[ "$p" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.$ ]] || return 1
+    a=${BASH_REMATCH[1]}; b=${BASH_REMATCH[2]}; c=${BASH_REMATCH[3]}
+    (( 10#$a <= 255 && 10#$b <= 255 && 10#$c <= 255 ))
+}
+
+# 后端 IP 输入：记住网段前缀，后续可只输主机位自动拼接，同时兼容完整 IPv4 / 主机名
+# 结果写入全局 MF_PROXY_BACKEND_IP；返回码 0 成功、130 EOF、1 失败
+mf_nginx_proxy_backend_ip_input() {
+    local saved_prefix saved_ip default_ip="10.10.10.251" default_prefix="10.10.10."
+    local input="" new_prefix="" backend_ip=""
+    saved_prefix=$(mf_nginx_ssl_conf_get MF_PROXY_BACKEND_PREFIX)
+    saved_ip=$(mf_nginx_ssl_conf_get MF_PROXY_BACKEND_IP)
+    mf_nginx_proxy_ipv4_prefix_valid "$saved_prefix" || saved_prefix=""
+    if [[ -n "$saved_prefix" ]]; then
+        default_prefix="$saved_prefix"
+        default_ip="${saved_ip:-${saved_prefix}251}"
+        [[ "$default_ip" == "$saved_prefix"* ]] || default_ip="${saved_prefix}251"
+    fi
+
+    if [[ -n "$saved_prefix" ]]; then
+        read -r -e -p "$(echo -e "${gl_bai}请输入后端 IP（上次网段 ${gl_lv}${saved_prefix}${gl_bai}，可只输主机位如 ${gl_huang}253${gl_bai}；回车沿用 ${gl_huang}${default_ip}${gl_bai}，完整 IP 也兼容）: ")" input || return 130
+    else
+        read -r -e -p "$(echo -e "${gl_bai}请输入后端 IP（默认 ${gl_huang}${default_ip}${gl_bai}，输入完整 IP 将记住网段，也可只输主机位）: ")" input || return 130
+    fi
+
+    if [[ -z "$input" ]]; then
+        backend_ip="$default_ip"
+    elif [[ "$input" =~ ^[0-9]+$ ]]; then
+        (( 10#$input >= 1 && 10#$input <= 254 )) || { log_error "后端主机位不合法：$input（应为 1-254）"; return 1; }
+        backend_ip="${default_prefix}${input}"
+    elif [[ "$input" == *.* ]]; then
+        if [[ "$input" =~ ^[0-9.]+$ ]]; then
+            if new_prefix=$(mf_nginx_proxy_ipv4_prefix "$input"); then
+                backend_ip="$input"
+            else
+                log_error "后端 IP 不合法：$input（IPv4 每段应为 0-255）"; return 1
+            fi
+        elif [[ "$input" =~ ^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$ ]]; then
+            backend_ip="$input"
+        else
+            log_error "后端 IP 不合法：$input"; return 1
+        fi
+    elif [[ "$input" =~ ^[A-Za-z0-9_-]+$ ]]; then
+        backend_ip="$input"
+    else
+        log_error "后端 IP 不合法：$input"; return 1
+    fi
+
+    new_prefix=$(mf_nginx_proxy_ipv4_prefix "$backend_ip") || new_prefix="$saved_prefix"
+    [[ -z "$new_prefix" ]] || mf_nginx_ssl_conf_set MF_PROXY_BACKEND_PREFIX "$new_prefix" || log_warn "未能记住后端网段（不影响本次配置）"
+    mf_nginx_ssl_conf_set MF_PROXY_BACKEND_IP "$backend_ip" || log_warn "未能记住后端 IP（不影响本次配置）"
+    MF_PROXY_BACKEND_IP="$backend_ip"
+    return 0
+}
+
 # 反代配置向导（mode: domain=反代配置(域名)，static=反代配置(静态)）
 # 主动取消返回 3 / EOF 返回 130，菜单分支据此不触发 break_end
 mf_nginx_proxy_wizard() {
@@ -60044,9 +60111,8 @@ mf_nginx_proxy_wizard() {
         "") backend_proto="http" ;;
         *) log_error "后端协议不合法：$backend_proto（仅支持 http / https）"; return 1 ;;
     esac
-    read -r -e -p "$(echo -e "${gl_bai}请输入后端 IP（默认 ${gl_huang}10.10.10.251${gl_bai}）: ")" backend_ip || return 130
-    backend_ip="${backend_ip:-10.10.10.251}"
-    [[ "$backend_ip" =~ ^[A-Za-z0-9.:_-]+$ ]] || { log_error "后端 IP 不合法：$backend_ip"; return 1; }
+    mf_nginx_proxy_backend_ip_input || return $?
+    backend_ip="$MF_PROXY_BACKEND_IP"
     default_port=$(mf_nginx_proxy_preset_port "$svc_name")
     read -r -e -p "$(echo -e "${gl_bai}请输入后端端口（默认 ${gl_huang}${default_port}${gl_bai}）: ")" backend_port || return 130
     backend_port="${backend_port:-$default_port}"
