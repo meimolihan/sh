@@ -1,5 +1,5 @@
 #!/bin/bash
-sh_v="2.3.10"
+sh_v="2.4.0"
 
 # ===== 统一退出码常量（E01）=====
 readonly MF_EXIT_OK=0
@@ -59837,8 +59837,9 @@ EOF
 
 # 生成 Nginx 反代配置（原子写），证书与私钥路径来自用户选择
 mf_nginx_proxy_render_conf() {
-    local mode="$1" domain="$2" cert="$3" key="$4" backend_ip="$5" backend_port="$6" listen_port="$7" svc_name="$8"
-    local conf="/etc/nginx/conf.d/${domain}.conf" tmp
+    local mode="$1" domain="$2" cert="$3" key="$4" backend_proto="$5" backend_ip="$6" backend_port="$7" listen_port="$8" svc_name="$9"
+    local conf="/etc/nginx/conf.d/${domain}.conf" tmp backend_ssl_sni=""
+    [[ "$backend_proto" == "https" ]] && backend_ssl_sni="        proxy_ssl_server_name on;"
     [[ -d /etc/nginx/conf.d ]] || { log_error "Nginx 配置目录不存在：/etc/nginx/conf.d"; return 1; }
     tmp=$(mktemp "/etc/nginx/conf.d/.${domain}.XXXXXX") || { log_error "创建临时配置文件失败"; return 1; }
     {
@@ -59866,7 +59867,8 @@ EOF
         cat <<EOF
 
     location / {
-        proxy_pass http://${backend_ip}:${backend_port};
+        proxy_pass ${backend_proto}://${backend_ip}:${backend_port};
+${backend_ssl_sni}
         proxy_set_header Host \$http_host;
         proxy_set_header X-Real-IP \$remote_addr;
         proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
@@ -59927,7 +59929,7 @@ EOF
 # 反代配置向导（mode: domain=反代配置(域名)，static=反代配置(静态)）
 # 主动取消返回 3 / EOF 返回 130，菜单分支据此不触发 break_end
 mf_nginx_proxy_wizard() {
-    local mode="$1" prefix="" domain="" ext_port="" listen_port="" backend_ip="" backend_port="" svc_name=""
+    local mode="$1" prefix="" domain="" listen_port="" backend_proto="" backend_ip="" backend_port="" svc_name=""
     local base_domain="" default_port="" sub_dom="" pub_url=""
     root_use || return 1
     command -v nginx &>/dev/null || { log_error "未检测到 Nginx，请先在主菜单选择安装 Nginx（菜单 66）"; return 1; }
@@ -59955,15 +59957,18 @@ mf_nginx_proxy_wizard() {
     log_ok "目标域名：$domain"
 
     echo -e ""
-    echo -e ""
     echo -e "${gl_huang}>>> 外网访问端口与后端服务${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-    read -r -e -p "$(echo -e "${gl_bai}请输入外网访问端口（默认 ${gl_huang}443${gl_bai}）: ")" ext_port || return 130
-    ext_port="${ext_port:-443}"
-    [[ "$ext_port" =~ ^[0-9]+$ ]] && (( ext_port >= 1 && ext_port <= 65535 )) || { log_error "外网访问端口不合法：$ext_port"; return 1; }
-    read -r -e -p "$(echo -e "${gl_bai}请输入 Nginx HTTPS 监听端口（默认 ${gl_huang}${ext_port}${gl_bai}，同端口直接回车）: ")" listen_port || return 130
-    listen_port="${listen_port:-$ext_port}"
-    [[ "$listen_port" =~ ^[0-9]+$ ]] && (( listen_port >= 1 && listen_port <= 65535 )) || { log_error "监听端口不合法：$listen_port"; return 1; }
+    read -r -e -p "$(echo -e "${gl_bai}请输入外网访问端口（即 Nginx HTTPS 监听端口，默认 ${gl_huang}443${gl_bai}）: ")" listen_port || return 130
+    listen_port="${listen_port:-443}"
+    [[ "$listen_port" =~ ^[0-9]+$ ]] && (( listen_port >= 1 && listen_port <= 65535 )) || { log_error "外网访问端口不合法：$listen_port"; return 1; }
+    read -r -e -p "$(echo -e "${gl_bai}请选择后端协议（${gl_huang}1${gl_bai}=http / ${gl_huang}2${gl_bai}=https，默认 ${gl_huang}http${gl_bai}）: ")" backend_proto || return 130
+    case "$backend_proto" in
+        1|http|HTTP) backend_proto="http" ;;
+        2|https|HTTPS) backend_proto="https" ;;
+        "") backend_proto="http" ;;
+        *) log_error "后端协议不合法：$backend_proto（仅支持 http / https）"; return 1 ;;
+    esac
     read -r -e -p "$(echo -e "${gl_bai}请输入后端 IP（默认 ${gl_huang}10.10.10.251${gl_bai}）: ")" backend_ip || return 130
     backend_ip="${backend_ip:-10.10.10.251}"
     [[ "$backend_ip" =~ ^[A-Za-z0-9.:_-]+$ ]] || { log_error "后端 IP 不合法：$backend_ip"; return 1; }
@@ -59975,7 +59980,7 @@ mf_nginx_proxy_wizard() {
     if [[ "$mode" == "static" ]]; then
         mf_nginx_proxy_static_assets "$svc_name" "$base_domain" || return 1
     fi
-    mf_nginx_proxy_render_conf "$mode" "$domain" "$MF_PROXY_CERT" "$MF_PROXY_KEY" "$backend_ip" "$backend_port" "$listen_port" "$svc_name" || return 1
+    mf_nginx_proxy_render_conf "$mode" "$domain" "$MF_PROXY_CERT" "$MF_PROXY_KEY" "$backend_proto" "$backend_ip" "$backend_port" "$listen_port" "$svc_name" || return 1
 
     if nginx -t; then
         mf_service_ctl nginx reload || { log_error "Nginx 重载失败，请手动排查"; return 1; }
@@ -59986,15 +59991,13 @@ mf_nginx_proxy_wizard() {
     fi
 
     pub_url="https://${domain}"
-    [[ "$ext_port" != "443" ]] && pub_url="${pub_url}:${ext_port}"
+    [[ "$listen_port" != "443" ]] && pub_url="${pub_url}:${listen_port}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     echo -e "${gl_lv}访问地址：${gl_bai}${pub_url}${gl_bai}"
+    echo -e "${gl_hui}后端地址：${gl_huang}${backend_proto}://${backend_ip}:${backend_port}${gl_bai}"
     echo -e "${gl_hui}配置文件：${gl_huang}/etc/nginx/conf.d/${domain}.conf${gl_bai}"
     echo -e "${gl_hui}证书路径：${gl_huang}${MF_PROXY_CERT}${gl_bai}"
     echo -e "${gl_hui}私钥路径：${gl_huang}${MF_PROXY_KEY}${gl_bai}"
-    if [[ "$listen_port" != "$ext_port" ]]; then
-        echo -e "${gl_huang}提示：Nginx 监听 ${listen_port}，需在路由器/防火墙将外网 ${ext_port} 映射到本机 ${listen_port}${gl_bai}"
-    fi
     if [[ "$mode" == "static" ]]; then
         echo -e "${gl_hui}帮助页面：${gl_huang}${pub_url}/h${gl_bai}"
         echo -e "${gl_hui}帮助目录：${gl_huang}/etc/nginx/html/help/${svc_name}_help${gl_bai}"
