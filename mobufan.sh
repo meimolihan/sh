@@ -1,5 +1,5 @@
 #!/bin/bash
-sh_v="2.3.6"
+sh_v="2.3.7"
 
 # ===== 统一退出码常量（E01）=====
 readonly MF_EXIT_OK=0
@@ -58940,6 +58940,184 @@ mf_acme_bin() {
     fi
 }
 
+# ===== 证书目录管理与 Nginx 部署 =====
+
+# 按目录类型定位证书与私钥路径，输出 "证书路径|私钥路径"
+mf_ssl_cert_paths() {
+    local dir="$1" name="$2" cert="" key=""
+    [[ -n "$name" && "$name" != */* && "$name" != *..* ]] || return 1
+    if [[ -f "$dir/$name/fullchain.pem" && -f "$dir/$name/privkey.pem" ]]; then
+        cert="$dir/$name/fullchain.pem"; key="$dir/$name/privkey.pem"
+    elif [[ -f "$dir/$name/fullchain.cer" && -f "$dir/$name/${name}.key" ]]; then
+        cert="$dir/$name/fullchain.cer"; key="$dir/$name/${name}.key"
+    elif [[ -f "$dir/$name/${name}.cer" && -f "$dir/$name/${name}.key" ]]; then
+        cert="$dir/$name/${name}.cer"; key="$dir/$name/${name}.key"
+    elif [[ -f "$dir/${name}_cert.pem" && -f "$dir/${name}_key.pem" ]]; then
+        cert="$dir/${name}_cert.pem"; key="$dir/${name}_key.pem"
+    elif [[ -f "$dir/${name}.crt" && -f "$dir/${name}.key" ]]; then
+        cert="$dir/${name}.crt"; key="$dir/${name}.key"
+    elif [[ -f "$dir/${name}.pem" && -f "$dir/${name}.key" ]]; then
+        cert="$dir/${name}.pem"; key="$dir/${name}.key"
+    else
+        return 1
+    fi
+    printf '%s|%s' "$cert" "$key"
+}
+
+# 列出证书目录中的条目（名称、剩余天数、证书路径）
+mf_ssl_list_cert_entries() {
+    local dir="$1" entry name paths cert days found=0
+    [[ -d "$dir" ]] || { log_warn "证书目录不存在：$dir"; return 1; }
+    for entry in "$dir"/*; do
+        [[ -e "$entry" ]] || continue
+        name=$(basename "$entry")
+        [[ "$name" == .* ]] && continue
+        paths=$(mf_ssl_cert_paths "$dir" "$name") || continue
+        cert="${paths%%|*}"
+        found=1
+        if days=$(mf_ssl_days_left "$cert"); then
+            printf "%s%-28s\t剩余 %s 天\t%s%s%s\n" "$gl_bai" "$name" "$days" "$gl_hui" "$cert" "$gl_bai"
+        else
+            printf "%s%-28s\t到期未知\t%s%s%s\n" "$gl_bai" "$name" "$gl_hui" "$cert" "$gl_bai"
+        fi
+    done
+    [[ "$found" -eq 1 ]] || log_info "目录 $dir 下暂无可识别的证书"
+    return 0
+}
+
+# 部署证书与私钥到 /etc/nginx/keyfile，并重载 Nginx
+mf_ssl_deploy_to_nginx() {
+    local cert_file="$1" key_file="$2" name="$3" dest_dir="${4:-/etc/nginx/keyfile}"
+    mf_is_root || { log_error "该操作需要 root 权限"; return 1; }
+    [[ -s "$cert_file" && -s "$key_file" ]] || { log_error "证书或私钥文件不存在/为空"; return 1; }
+    [[ -n "$name" && "$name" != */* && "$name" != *..* ]] || { log_error "证书名称不合法"; return 1; }
+    mkdir -p "$dest_dir" || { log_error "创建 $dest_dir 失败"; return 1; }
+    local dest_crt="$dest_dir/${name}_cert.pem"
+    local dest_key="$dest_dir/${name}_key.pem"
+    cp -f "$cert_file" "$dest_crt" || { log_error "复制证书失败"; return 1; }
+    cp -f "$key_file" "$dest_key" || { log_error "复制私钥失败"; return 1; }
+    chmod 644 "$dest_crt"
+    chmod 600 "$dest_key"
+    log_ok "已部署证书：${gl_huang}$dest_crt${gl_bai} / ${gl_huang}$dest_key${gl_bai}"
+    if command -v nginx &>/dev/null; then
+        if nginx -t 2>/dev/null; then
+            mf_service_ctl nginx reload 2>/dev/null && log_ok "Nginx 已重载" || log_warn "Nginx 重载失败，请手动重载"
+        else
+            log_warn "Nginx 配置测试未通过，请检查后再重载"
+        fi
+    else
+        log_warn "未检测到 nginx 命令，证书已复制，请手动配置并重载 Web 服务"
+    fi
+    echo -e "${gl_huang}Nginx SSL 配置片段：${gl_bai}"
+    echo -e "  ssl_certificate     ${dest_crt};"
+    echo -e "  ssl_certificate_key ${dest_key};"
+    return 0
+}
+
+# 从指定证书目录选择条目并部署到 Nginx
+mf_ssl_pick_deploy() {
+    local dir="$1" name paths cert_file key_file
+    [[ -d "$dir" ]] || { log_error "证书目录不存在：$dir"; return 1; }
+    mf_ssl_list_cert_entries "$dir"
+    read -r -e -p "$(echo -e "${gl_bai}请输入要部署的证书名称 (${gl_huang}0${gl_bai}返回): ")" name || return 130
+    [[ "$name" == "00" || "$name" == "000" || "$name" == "0000" ]] && exit_script
+    [[ -z "$name" || "$name" == "0" ]] && return 3
+    paths=$(mf_ssl_cert_paths "$dir" "$name") || { log_error "未找到证书 $name 的证书/私钥文件"; return 1; }
+    cert_file="${paths%%|*}"
+    key_file="${paths##*|}"
+    mf_ssl_deploy_to_nginx "$cert_file" "$key_file" "$name"
+}
+
+# 证书目录管理面板
+mf_ssl_cert_dir_menu() {
+    local cert_dir="${1:-/etc/letsencrypt/live}" choice sub_choice name paths target confirm
+    while true; do
+        clear
+        echo -e ""
+        echo -e "${gl_zi}>>> 已申请证书目录管理${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        echo -e "${gl_huang}>>> 当前目录：${cert_dir}${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        mf_ssl_list_cert_entries "$cert_dir"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        echo -e "${gl_huang}【目录与部署】${gl_bai}"
+        echo -e "${gl_bufan}1.  ${gl_bai}切换证书目录          ${gl_bufan}2.  ${gl_bai}文件管理器管理目录"
+        echo -e "${gl_bufan}3.  ${gl_bai}安装证书到Nginx        ${gl_bufan}4.  ${gl_bai}查看证书到期详情"
+        echo -e "${gl_bufan}5.  ${gl_bai}删除证书条目"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        echo -e "${gl_huang}0.  ${gl_bai}返回上级菜单          ${gl_hong}00. ${gl_bai}退出脚本"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" choice || return 130
+        case "$choice" in
+        1)
+            echo -e ""
+            echo -e "${gl_huang}>>> 切换证书目录${gl_bai}"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            echo -e "${gl_bufan}1.  ${gl_bai}Certbot (/etc/letsencrypt/live)  ${gl_bufan}2.  ${gl_bai}acme.sh (~/.acme.sh)"
+            echo -e "${gl_bufan}3.  ${gl_bai}Nginx证书 (/etc/nginx/keyfile)   ${gl_bufan}4.  ${gl_bai}自定义目录"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" sub_choice || return 130
+            case "$sub_choice" in
+            1) cert_dir="/etc/letsencrypt/live" ;;
+            2) cert_dir="$HOME/.acme.sh" ;;
+            3) cert_dir="/etc/nginx/keyfile" ;;
+            4)
+                local custom_dir
+                read -r -e -p "$(echo -e "${gl_bai}请输入证书目录路径 (${gl_huang}0${gl_bai}返回): ")" custom_dir || return 130
+                [[ -z "$custom_dir" || "$custom_dir" == "0" ]] && continue
+                [[ -d "$custom_dir" ]] || { log_error "目录不存在：$custom_dir"; mf_ssl_menu_finish; continue; }
+                cert_dir="$custom_dir"
+                ;;
+            0|"") continue ;;
+            00|000|0000) exit_script ;;
+            *) handle_invalid_input ;;
+            esac
+            ;;
+        2)
+            [[ -d "$cert_dir" ]] || { log_error "目录不存在：$cert_dir"; mf_ssl_menu_finish; continue; }
+            (cd "$cert_dir" && linux_file "." "证书目录管理" "证书目录管理")
+            ;;
+        3)
+            mf_ssl_pick_deploy "$cert_dir"
+            mf_ssl_menu_finish
+            ;;
+        4)
+            mf_ssl_list_cert_entries "$cert_dir"
+            read -r -e -p "$(echo -e "${gl_bai}请输入要查看的证书名称 (${gl_huang}0${gl_bai}返回): ")" name || return 130
+            [[ "$name" == "00" || "$name" == "000" || "$name" == "0000" ]] && exit_script
+            [[ -z "$name" || "$name" == "0" ]] && continue
+            paths=$(mf_ssl_cert_paths "$cert_dir" "$name") || { log_error "未找到证书 $name"; mf_ssl_menu_finish; continue; }
+            cert_check "${paths%%|*}"
+            mf_ssl_menu_finish
+            ;;
+        5)
+            mf_is_root || { log_error "该操作需要 root 权限"; mf_ssl_menu_finish; continue; }
+            mf_ssl_list_cert_entries "$cert_dir"
+            read -r -e -p "$(echo -e "${gl_bai}请输入要删除的证书名称 (${gl_huang}0${gl_bai}返回): ")" name || return 130
+            [[ "$name" == "00" || "$name" == "000" || "$name" == "0000" ]] && exit_script
+            [[ -z "$name" || "$name" == "0" ]] && continue
+            [[ "$name" != */* && "$name" != *..* ]] || { log_error "名称不合法"; mf_ssl_menu_finish; continue; }
+            target="$cert_dir/$name"
+            [[ -e "$target" ]] || { log_error "目标不存在：$target"; mf_ssl_menu_finish; continue; }
+            log_warn "即将删除：${gl_huang}$target${gl_bai}（不可逆，建议先备份）"
+            read -r -e -p "$(echo -e "${gl_bai}确定要删除吗？(${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" confirm || return 130
+            case "$confirm" in
+            [Yy])
+                rm -rf -- "$target" || { log_error "删除失败"; mf_ssl_menu_finish; continue; }
+                log_ok "已删除：$target"
+                ;;
+            [Nn]|"") log_info "已取消" ;;
+            *) handle_y_n ;;
+            esac
+            mf_ssl_menu_finish
+            ;;
+        0|"") cancel_return "上级菜单"; return 3 ;;
+        00|000|0000) exit_script ;;
+        *) handle_invalid_input ;;
+        esac
+    done
+}
+
 # ===== Certbot 子面板 =====
 
 mf_certbot_status() {
@@ -59176,6 +59354,7 @@ mf_certbot_menu() {
         echo -e "${gl_bufan}3.  ${gl_bai}API自动申请证书        ${gl_bufan}4.  ${gl_bai}手动DNS验证申请"
         echo -e "${gl_bufan}5.  ${gl_bai}查看证书与到期时间     ${gl_bufan}6.  ${gl_bai}测试/强制续签"
         echo -e "${gl_bufan}7.  ${gl_bai}配置自动续签与重载     ${gl_bufan}8.  ${gl_bai}删除证书 / 查看日志"
+        echo -e "${gl_bufan}9.  ${gl_bai}管理已申请证书目录   ${gl_bufan}10. ${gl_bai}安装证书到Nginx"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回Web管理           ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -59189,6 +59368,8 @@ mf_certbot_menu() {
         6) mf_certbot_renew ;;
         7) mf_certbot_auto_renew; mf_ssl_menu_finish ;;
         8) mf_certbot_manage ;;
+        9) mf_ssl_cert_dir_menu "/etc/letsencrypt/live" ;;
+        10) mf_ssl_pick_deploy "/etc/letsencrypt/live"; mf_ssl_menu_finish ;;
         0|"") cancel_return "Web 管理"; return 3 ;;
         00|000|0000) exit_script ;;
         *) handle_invalid_input ;;
@@ -59415,6 +59596,7 @@ mf_acme_menu() {
         echo -e "${gl_bufan}3.  ${gl_bai}Webroot模式签发        ${gl_bufan}4.  ${gl_bai}DNS API签发(泛域名)"
         echo -e "${gl_bufan}5.  ${gl_bai}安装证书到Nginx路径     ${gl_bufan}6.  ${gl_bai}查看已管理证书"
         echo -e "${gl_bufan}7.  ${gl_bai}续期证书               ${gl_bufan}8.  ${gl_bai}设置CA / 删除证书"
+        echo -e "${gl_bufan}9.  ${gl_bai}管理已申请证书目录"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回Web管理           ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -59428,6 +59610,7 @@ mf_acme_menu() {
         6) mf_acme_list_certs; mf_ssl_menu_finish ;;
         7) mf_acme_renew; mf_ssl_menu_finish ;;
         8) mf_acme_manage ;;
+        9) mf_ssl_cert_dir_menu "$HOME/.acme.sh" ;;
         0|"") cancel_return "Web 管理"; return 3 ;;
         00|000|0000) exit_script ;;
         *) handle_invalid_input ;;
