@@ -1,5 +1,5 @@
 #!/bin/bash
-sh_v="2.4.3"
+sh_v="2.4.4"
 
 # ===== 统一退出码常量（E01）=====
 readonly MF_EXIT_OK=0
@@ -41081,7 +41081,7 @@ mf_gh_proxy_menu() {
 }
 
 # ===== 数据持久化文件管理（系统工具 75）=====
-# 管理 $MF_STATE_DIR 下的 20 项状态文件，遵循 N06–N09 / N30 / N72
+# 管理 $MF_STATE_DIR 下的 22 项状态文件，遵循 N06–N09 / N30 / N72
 # MF_STATE_FILES_META 五段格式: 名称|期望权限|字段格式|用途|脱敏规则
 # 脱敏规则: none 明文 / field:N 按 | 分段掩码第 N 段 / password= 掩码该前缀行
 #           dir:deny 目录禁止明文查看 / head:N 仅显示前 N 行 / key:K 掩码指定键值
@@ -41105,7 +41105,9 @@ MF_STATE_FILES_META=(
     "known_hosts|600|known_hosts 格式|独立主机密钥库|head:30"
     "smbcredentials/|700|凭据目录|SMB 持久凭据目录|dir:deny"
     "smb_cred_<IP>|600|username=/password=|单台 SMB 临时凭据|password="
-    "nginx-ssl.conf|600|KEY=VALUE（MF_SSL_* / MF_PROXY_*）|Nginx 反代上次证书、端口与后端网段|none"
+    "nginx/nginx-ssl.conf|600|KEY=VALUE（MF_SSL_* / MF_PROXY_*）|Nginx 反代上次证书、端口与后端网段|none"
+    "nginx/nginx-port.conf|600|KEY=VALUE（服务名=后端端口）|Nginx 反代后端端口记忆（优先于内置预设）|none"
+    "nginx/|700|状态子目录|Nginx 反代持久化配置目录|dir:deny"
 )
 
 mf_state_files_stat() {
@@ -41166,7 +41168,7 @@ mf_state_files_describe() {
     return 0
 }
 
-# 返回选中项编号（1..20），由调用方按 MF_STATE_FILES_META 解析全部字段
+# 返回选中项编号（1..22），由调用方按 MF_STATE_FILES_META 解析全部字段
 mf_state_files_pick() {
     mf_state_init || return 1
     local entry name want fmt desc mask i=0 choice
@@ -41390,8 +41392,8 @@ mf_state_files_clean_tmp() {
     local f confirm n=0
     while IFS= read -r -d '' f; do
         tmp_files+=("$f")
-    done < <(find "$MF_STATE_DIR" -maxdepth 1 -type f \
-        \( -name '.paths.*' -o -name '.gh_candidates.*' -o -name '.gh_proxy.*' -o -name 'nginx-ssl.conf.*' \) -print0 2>/dev/null)
+    done < <(find "$MF_STATE_DIR" -maxdepth 2 -type f \
+        \( -name '.paths.*' -o -name '.gh_candidates.*' -o -name '.gh_proxy.*' -o -name 'nginx-ssl.conf.*' -o -name 'nginx-port.conf.*' \) -print0 2>/dev/null)
     if (( ${#tmp_files[@]} == 0 )); then
         log_ok "未发现临时残留文件"
         return 0
@@ -41430,8 +41432,8 @@ mf_state_files_menu() {
             [[ "$name" == "smb_cred_<IP>" ]] && continue
             [[ -e "$MF_STATE_DIR/$name" ]] && (( present += 1 ))
         done
-        tmp_count=$(find "$MF_STATE_DIR" -maxdepth 1 -type f \
-            \( -name '.paths.*' -o -name '.gh_candidates.*' -o -name '.gh_proxy.*' -o -name 'nginx-ssl.conf.*' \) 2>/dev/null | wc -l)
+        tmp_count=$(find "$MF_STATE_DIR" -maxdepth 2 -type f \
+            \( -name '.paths.*' -o -name '.gh_candidates.*' -o -name '.gh_proxy.*' -o -name 'nginx-ssl.conf.*' -o -name 'nginx-port.conf.*' \) 2>/dev/null | wc -l)
         echo -e "${gl_bai}状态目录: ${gl_lv}${MF_STATE_DIR}${gl_bai}"
         echo -e "${gl_bai}已登记文件: ${gl_lv}${present}${gl_bai}/${gl_lv}$(( ${#MF_STATE_FILES_META[@]} - 1 ))${gl_bai}    ${gl_bai}临时残留: ${gl_hui}${tmp_count}${gl_bai}"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -41442,7 +41444,7 @@ mf_state_files_menu() {
         echo -e "${gl_bufan}5.${gl_bai} 清理临时残留文件"
         echo -e "${gl_bufan}6.${gl_bai} 打包备份状态目录"
         echo -e "${gl_bufan}7.${gl_bai} 从备份包恢复（覆盖现有配置，高危）"
-        echo -e "${gl_bufan}8.${gl_bai} 查看 20 项状态文件说明与格式"
+        echo -e "${gl_bufan}8.${gl_bai} 查看 22 项状态文件说明与格式"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.${gl_bai} 返回系统工具    ${gl_hong}00.${gl_bai} 退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -41517,7 +41519,7 @@ mf_state_files_menu() {
             ;;
         8)
             echo -e ""
-            echo -e "${gl_huang}>>> 20 项状态文件说明与格式${gl_bai}"
+            echo -e "${gl_huang}>>> 22 项状态文件说明与格式${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             mf_state_files_describe
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -59687,9 +59689,77 @@ mf_ssl_scan_cert_pairs() {
     done
 }
 
-# 21/22 上次选择持久化（证书、外网端口、后端网段/IP）：root 下默认 /root/.mobufan/nginx-ssl.conf（统一状态层 mf_state）
+# 21/22 上次选择持久化（证书、外网端口、后端网段/IP）：root 下默认 /root/.mobufan/nginx/nginx-ssl.conf（统一状态层 mf_state）
+# 兼容旧路径 /root/.mobufan/nginx-ssl.conf：首次访问时自动迁移到新路径
 mf_nginx_ssl_conf_path() {
-    printf '%s' "${MF_NGINX_SSL_CONF:-$(mf_state_dir)/nginx-ssl.conf}"
+    local new_conf old_conf
+    if [[ -n "${MF_NGINX_SSL_CONF:-}" ]]; then
+        printf '%s' "$MF_NGINX_SSL_CONF"
+        return 0
+    fi
+    new_conf="$(mf_state_dir)/nginx/nginx-ssl.conf"
+    old_conf="$(mf_state_dir)/nginx-ssl.conf"
+    if [[ ! -e "$new_conf" && -f "$old_conf" ]]; then
+        mkdir -p "$(dirname "$new_conf")" 2>/dev/null && chmod 700 "$(dirname "$new_conf")" 2>/dev/null
+        if mv -f "$old_conf" "$new_conf" 2>/dev/null; then
+            chmod 600 "$new_conf" 2>/dev/null || true
+        fi
+    fi
+    printf '%s' "$new_conf"
+}
+
+# 21/22 后端端口记忆：root 下默认 /root/.mobufan/nginx/nginx-port.conf，优先级高于内置预设表
+mf_nginx_port_conf_path() {
+    printf '%s' "${MF_NGINX_PORT_CONF:-$(mf_state_dir)/nginx/nginx-port.conf}"
+}
+
+# 读取单个服务已记忆的后端端口；命中输出端口，未命中返回 1
+mf_nginx_port_conf_get() {
+    local svc="$1" conf line k v
+    conf=$(mf_nginx_port_conf_path)
+    [[ -f "$conf" ]] || return 1
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        line="${line//$'\r'/}"
+        [[ "$line" =~ ^[[:space:]]*([A-Za-z0-9_-]+)=([0-9]+)$ ]] || continue
+        k="${BASH_REMATCH[1]}"; v="${BASH_REMATCH[2]}"
+        [[ "$k" == "$svc" ]] || continue
+        (( 10#$v >= 1 && 10#$v <= 65535 )) || return 1
+        printf '%s' "$v"
+        return 0
+    done < "$conf"
+    return 1
+}
+
+# 写入服务后端端口记忆（原子写、600 权限、目录 700）
+mf_nginx_port_conf_set() {
+    local svc="$1" port="$2" conf tmp dir line k v
+    local -A data=()
+    [[ "$svc" =~ ^[A-Za-z0-9_-]+$ ]] || { log_error "无效的服务名：$svc"; return 1; }
+    [[ "$port" =~ ^[0-9]+$ ]] && (( 10#$port >= 1 && 10#$port <= 65535 )) || { log_error "无效的端口：$port"; return 1; }
+    conf=$(mf_nginx_port_conf_path)
+    dir=$(dirname "$conf")
+    mkdir -p "$dir" || { log_error "创建状态目录失败：$dir"; return 1; }
+    chmod 700 "$dir" 2>/dev/null || true
+    if [[ -f "$conf" ]]; then
+        while IFS= read -r line || [[ -n "$line" ]]; do
+            line="${line//$'\r'/}"
+            [[ "$line" =~ ^[[:space:]]*([A-Za-z0-9_-]+)=([0-9]+)$ ]] || continue
+            k="${BASH_REMATCH[1]}"; v="${BASH_REMATCH[2]}"
+            (( 10#$v >= 1 && 10#$v <= 65535 )) || continue
+            data["$k"]="$v"
+        done < "$conf"
+    fi
+    data["$svc"]="$port"
+    tmp=$(mktemp "${conf}.XXXXXX") || { log_error "创建临时状态文件失败"; return 1; }
+    {
+        while IFS= read -r k; do
+            printf '%s=%s\n' "$k" "${data[$k]}"
+        done < <(printf '%s\n' "${!data[@]}" | sort)
+        :
+    } > "$tmp" || { rm -f "$tmp"; log_error "写入端口状态文件失败"; return 1; }
+    chmod 600 "$tmp"
+    mv -f "$tmp" "$conf" || { rm -f "$tmp"; log_error "保存端口状态文件失败"; return 1; }
+    return 0
 }
 
 mf_nginx_ssl_conf_get() {
@@ -59833,8 +59903,12 @@ mf_nginx_proxy_preset_port() {
         [uptime-kuma]=3001 [chinesesubfinder]=19035 [nginx-file]=18080
         [vert]=8880 [beszel]=8298
     )
-    local svc="${1,,}"
+    local svc="${1,,}" saved_port
     svc="${svc// /}"
+    if saved_port=$(mf_nginx_port_conf_get "$svc"); then
+        printf '%s' "$saved_port"
+        return 0
+    fi
     printf '%s' "${preset_ports[$svc]:-8888}"
 }
 
@@ -60117,6 +60191,7 @@ mf_nginx_proxy_wizard() {
     read -r -e -p "$(echo -e "${gl_bai}请输入后端端口（默认 ${gl_huang}${default_port}${gl_bai}）: ")" backend_port || return 130
     backend_port="${backend_port:-$default_port}"
     [[ "$backend_port" =~ ^[0-9]+$ ]] && (( backend_port >= 1 && backend_port <= 65535 )) || { log_error "后端端口不合法：$backend_port"; return 1; }
+    mf_nginx_port_conf_set "$svc_name" "$backend_port" || log_warn "未能记住后端端口（不影响本次配置）"
 
     if [[ "$mode" == "static" ]]; then
         mf_nginx_proxy_static_assets "$svc_name" "$base_domain" || return 1
