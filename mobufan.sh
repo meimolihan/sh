@@ -1,5 +1,5 @@
 #!/bin/bash
-sh_v="2.8.2"
+sh_v="2.9.0"
 
 # ===== 统一退出码常量（E01）=====
 readonly MF_EXIT_OK=0
@@ -12667,24 +12667,45 @@ check_swap() {
 }
 
 ldnmp_v() {
-    local nginx_version
-    nginx_version=$(nginx -v 2>&1 | mf_grep_pcre 'nginx/\K[0-9]+\.[0-9]+\.[0-9]+')
-    echo -n -e "nginx : ${gl_huang}v$nginx_version${gl_bai}"
-
-    local dbrootpasswd
-    dbrootpasswd=$(mf_grep_pcre 'password=\K.*' /root/.my.cnf 2>/dev/null)
-    local mysql_version
-    mysql_version=$(MYSQL_PWD="$dbrootpasswd" mysql -u root -e 'SELECT VERSION();' 2>/dev/null | tail -n 1)
-    echo -n -e "            mysql : ${gl_huang}v$mysql_version${gl_bai}"
-
-    local php_version
-    php_version=$(php -v 2>/dev/null | mf_grep_pcre 'PHP \K[0-9]+\.[0-9]+\.[0-9]+')
-    echo -n -e "            php : ${gl_huang}v$php_version${gl_bai}"
-
-    local redis_version
-    redis_version=$(redis-server -v 2>&1 | mf_grep_pcre 'v=?\K[0-9]+\.[0-9]+')
-    echo -e "            redis : ${gl_huang}v$redis_version${gl_bai}"
-
+    local nginx_txt mysql_txt php_txt redis_txt v dbrootpasswd
+    if command -v nginx &>/dev/null; then
+        v=$(nginx -v 2>&1 | mf_grep_pcre 'nginx/\K[0-9]+\.[0-9]+\.[0-9]+')
+        nginx_txt="${gl_huang}v${v:-?}${gl_bai}"
+    elif command -v docker &>/dev/null && docker ps --format '{{.Names}}' 2>/dev/null | grep -qx nginx; then
+        v=$(docker exec nginx nginx -v 2>&1 | mf_grep_pcre 'nginx/\K[0-9]+\.[0-9]+\.[0-9]+')
+        nginx_txt="${gl_lv}docker v${v:-?}${gl_bai}"
+    else
+        nginx_txt="${gl_hui}未安装${gl_bai}"
+    fi
+    if command -v mysql &>/dev/null; then
+        dbrootpasswd=$(mf_grep_pcre 'password=\K.*' /root/.my.cnf 2>/dev/null)
+        v=$(MYSQL_PWD="$dbrootpasswd" mysql -u root -e 'SELECT VERSION();' 2>/dev/null | tail -n 1)
+        mysql_txt="${gl_huang}v${v:-?}${gl_bai}"
+    elif command -v docker &>/dev/null && docker ps --format '{{.Names}}' 2>/dev/null | grep -qx mysql; then
+        mysql_txt="${gl_lv}docker${gl_bai}"
+    else
+        mysql_txt="${gl_hui}未安装${gl_bai}"
+    fi
+    if command -v php &>/dev/null; then
+        v=$(php -v 2>/dev/null | mf_grep_pcre 'PHP \K[0-9]+\.[0-9]+\.[0-9]+')
+        php_txt="${gl_huang}v${v:-?}${gl_bai}"
+    elif command -v docker &>/dev/null && docker ps --format '{{.Names}}' 2>/dev/null | grep -qx php; then
+        php_txt="${gl_lv}docker${gl_bai}"
+    else
+        php_txt="${gl_hui}未安装${gl_bai}"
+    fi
+    if command -v redis-server &>/dev/null; then
+        v=$(redis-server -v 2>&1 | mf_grep_pcre 'v=?\K[0-9]+\.[0-9]+')
+        redis_txt="${gl_huang}v${v:-?}${gl_bai}"
+    elif command -v docker &>/dev/null && docker ps --format '{{.Names}}' 2>/dev/null | grep -qx redis; then
+        redis_txt="${gl_lv}docker${gl_bai}"
+    else
+        redis_txt="${gl_hui}未安装${gl_bai}"
+    fi
+    echo -n -e "nginx : ${nginx_txt}"
+    echo -n -e "            mysql : ${mysql_txt}"
+    echo -n -e "            php : ${php_txt}"
+    echo -e "            redis : ${redis_txt}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     echo ""
 }
@@ -16365,21 +16386,32 @@ ldnmp_web_status() {
             local domain
             domain=$(grep -m1 -oP 'server_name\s+\K[^;]+' "$conf" | awk '{print $1}')
             [ -z "$domain" ] && domain=$(basename "$conf" .conf)
-            local cert_file="/etc/nginx/keyfile/mobufan.eu.org.pem"
-            local expire_date="未配置证书"
-            if [ -f "$cert_file" ]; then
-                expire_date=$(openssl x509 -noout -enddate -in "$cert_file" 2>/dev/null | awk -F'=' '{print $2}')
-                expire_date=$(date -d "$expire_date" '+%Y-%m-%d' 2>/dev/null || echo "格式错误")
+            local cert_file="" expire_date="未配置证书" days=""
+            cert_file=$(grep -m1 -oE 'ssl_certificate[[:space:]]+[^;]+' "$conf" 2>/dev/null |
+                sed -E 's/ssl_certificate[[:space:]]+//' | awk '{print $1}')
+            if [[ -n "$cert_file" && -f "$cert_file" ]]; then
+                if days=$(mf_ssl_days_left "$cert_file"); then
+                    expire_date="剩余 ${days} 天"
+                else
+                    expire_date="无法解析"
+                fi
+            elif [[ -n "$cert_file" ]]; then
+                expire_date="${gl_hong}证书文件缺失${gl_bai}"
             fi
             printf "%-30s%s\n" "$domain" "$expire_date"
         done
 
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo ""
-        echo -e "${gl_bufan}数据库: ${db_output}"
-        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        MYSQL_PWD="$dbrootpasswd" mysql -u root -e 'SHOW DATABASES;' 2>/dev/null |
-            grep -Ev 'Database|information_schema|mysql|performance_schema|sys'
+        if command -v mysql &>/dev/null; then
+            echo -e "${gl_bufan}数据库: ${db_output}"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            MYSQL_PWD="$dbrootpasswd" mysql -u root -e 'SHOW DATABASES;' 2>/dev/null |
+                grep -Ev 'Database|information_schema|mysql|performance_schema|sys'
+        else
+            echo -e "${gl_bai}数据库：${gl_hui}未安装 MySQL，数据库相关项不可用${gl_bai}"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        fi
 
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo ""
@@ -16410,11 +16442,9 @@ ldnmp_web_status() {
             # 在任何写入前备份，作为失败回滚点（apply 内部备份的是已改配置，属假回滚）
             nginx_ops_backup "site-add-pre" || continue
             local site_pre_backup="$NGINX_OPS_LAST_BACKUP"
-            certbot certonly --webroot -w /var/www/html -d "$yuming" --agree-tos --non-interactive --email admin@"$yuming"
+            certbot certonly --webroot -w "$(mf_ldnmp_webroot)" -d "$yuming" --agree-tos --non-interactive --email admin@"$yuming"
             /usr/bin/install -m 644 "/etc/letsencrypt/live/$yuming/fullchain.pem" "/etc/nginx/keyfile/${yuming}_cert.pem"
             /usr/bin/install -m 600 "/etc/letsencrypt/live/$yuming/privkey.pem" "/etc/nginx/keyfile/${yuming}_key.pem"
-            install_ssltls
-            certs_status
             nginx_ops_apply systemd reload site-mgmt "$site_pre_backup" || echo -e "${gl_hong}配置生效失败，请查看上方回滚结果${gl_bai}"
             ;;
         2)
@@ -16429,10 +16459,9 @@ ldnmp_web_status() {
             # 在任何写入前备份，作为失败回滚点
             nginx_ops_backup "site-migrate-pre" || continue
             local site_pre_backup="$NGINX_OPS_LAST_BACKUP"
-            certbot certonly --webroot -w /var/www/html -d "$yuming" --agree-tos --non-interactive --email admin@"$yuming"
+            certbot certonly --webroot -w "$(mf_ldnmp_webroot)" -d "$yuming" --agree-tos --non-interactive --email admin@"$yuming"
             /usr/bin/install -m 644 "/etc/letsencrypt/live/$yuming/fullchain.pem" "/etc/nginx/keyfile/${yuming}_cert.pem"
             /usr/bin/install -m 600 "/etc/letsencrypt/live/$yuming/privkey.pem" "/etc/nginx/keyfile/${yuming}_key.pem"
-            certs_status
 
             add_db
             local odd_dbname="${oddyuming//[^A-Za-z0-9]/_}"
@@ -16478,7 +16507,7 @@ ldnmp_web_status() {
             # 在任何写入前备份，作为失败回滚点
             nginx_ops_backup "site-alias-pre" || continue
             local site_pre_backup="$NGINX_OPS_LAST_BACKUP"
-            certbot certonly --webroot -w /var/www/html -d "$yuming" --agree-tos --non-interactive --email admin@"$yuming"
+            certbot certonly --webroot -w "$(mf_ldnmp_webroot)" -d "$yuming" --agree-tos --non-interactive --email admin@"$yuming"
             /usr/bin/install -m 644 "/etc/letsencrypt/live/$yuming/fullchain.pem" "/etc/nginx/keyfile/${yuming}_cert.pem"
             /usr/bin/install -m 600 "/etc/letsencrypt/live/$yuming/privkey.pem" "/etc/nginx/keyfile/${yuming}_key.pem"
 
@@ -24665,25 +24694,32 @@ docker_tato() {
 }
 
 ldnmp_tato() {
-    local conf_count=0
-    [[ -d /etc/nginx/conf.d ]] && conf_count=$(ls /etc/nginx/conf.d/*.conf 2>/dev/null | wc -l)
-    [[ -d /etc/nginx/sites-enabled ]] && conf_count=$((conf_count + $(ls /etc/nginx/sites-enabled/*.conf 2>/dev/null | wc -l)))
-
-    local db_count=0
+    mf_ldnmp_env
+    local mode_txt site_txt db_txt cert_txt port line1 line2 nginx_v
+    case "$MF_LDNMP_MODE" in
+    docker) mode_txt="${gl_lv}docker LNMP${gl_bai}" ;;
+    mixed) mode_txt="${gl_huang}原生 nginx + docker LNMP${gl_bai}" ;;
+    *) mode_txt="${gl_lv}原生 nginx${gl_bai}" ;;
+    esac
+    if command -v nginx &>/dev/null; then
+        nginx_v=$(nginx -v 2>&1 | mf_grep_pcre 'nginx/\K[0-9]+\.[0-9]+\.[0-9]+')
+        [[ -n "$nginx_v" ]] && mode_txt="${mode_txt}${gl_hui} ${nginx_v}${gl_bai}"
+    fi
+    site_txt="${gl_lv}${MF_LDNMP_CONF_COUNT}${gl_bai}${gl_hui}（conf.d ${MF_LDNMP_CONF_COUNT} · enabled ${MF_LDNMP_ENABLED_COUNT}）${gl_bai}"
     if command -v mysql &>/dev/null; then
-        local dbrootpasswd
-        dbrootpasswd=$(mf_grep_pcre 'password=\K.*' /root/.my.cnf 2>/dev/null)
-        db_count=$(MYSQL_PWD="$dbrootpasswd" mysql -u root -e 'SHOW DATABASES;' 2>/dev/null |
-            grep -Ev 'Database|information_schema|mysql|performance_schema|sys' | wc -l)
+        db_txt="${gl_lv}${MF_LDNMP_DB_COUNT}${gl_bai}"
+    elif command -v docker &>/dev/null && docker ps --format '{{.Names}}' 2>/dev/null | grep -qx mysql; then
+        db_txt="${gl_lv}docker${gl_bai}"
+    else
+        db_txt="${gl_hui}未装 MySQL${gl_bai}"
     fi
-
-    if systemctl is-active nginx >/dev/null 2>&1; then
-        command printf '%b————————————————————————————————————————————————%b\n' "$gl_bufan" "$gl_bai" >&1
-        command printf '%b环境：%b已安装%b  站点：%b%d%b  数据库：%b%d%b\n' \
-            "$gl_bai" "$gl_lv" "$gl_bai" \
-            "$gl_lv" "$conf_count" "$gl_bai" \
-            "$gl_lv" "$db_count" "$gl_bai" >&1
-    fi
+    cert_txt="${gl_lv}$((MF_LDNMP_CB_COUNT + MF_LDNMP_ACME_COUNT))${gl_bai}${gl_hui}（certbot ${MF_LDNMP_CB_COUNT} · acme.sh ${MF_LDNMP_ACME_COUNT}）${gl_bai}"
+    port=$(mf_ldnmp_port)
+    line1="${gl_bai}环境：${mode_txt}  ${gl_bai}站点：${site_txt}  ${gl_bai}数据库：${db_txt}"
+    line2="${gl_bai}证书：${cert_txt}  ${gl_bai}监听端口：${gl_huang}${port}${gl_bai}"
+    command printf '%b————————————————————————————————————————————————%b\n' "$gl_bufan" "$gl_bai"
+    command printf '%b\n' "$line1"
+    command printf '%b\n' "$line2"
 }
 
 fix_phpfpm_conf() {
@@ -29242,6 +29278,535 @@ linux_panel_compose() {
 }
 
 
+# ===== LDNMP 建站：原生 nginx 适配层（v2.9.0）=====
+# 说明：原菜单沿用 docker LNMP（nginx/php/mysql/redis 四容器 + /home/web）。
+# 本层让建站类操作在「原生 nginx + 现有证书库」上可用，docker 专属项统一走安全闸。
+# 可用环境变量覆盖：MF_LDNMP_PORT（默认取 conf.d 现有端口）、MF_LDNMP_WEBROOT（默认 /etc/nginx/html）
+# 路径参数化（便于测试与服务端不同布局覆盖，默认与生产一致）
+MF_LDNMP_CONF_DIR="${MF_LDNMP_CONF_DIR:-${MF_NGINX_CONFD:-/etc/nginx/conf.d}}"
+MF_LDNMP_KEYFILE="${MF_LDNMP_KEYFILE:-/etc/nginx/keyfile}"
+MF_LDNMP_LE_DIR="${MF_LDNMP_LE_DIR:-/etc/letsencrypt/live}"
+MF_LDNMP_NGINX_CONF="${MF_LDNMP_NGINX_CONF:-/etc/nginx/nginx.conf}"
+MF_LDNMP_STREAM_DIR="${MF_LDNMP_STREAM_DIR:-/etc/nginx/stream.d}"
+MF_LDNMP_WEBROOT="${MF_LDNMP_WEBROOT:-/etc/nginx/html}"
+
+
+# 计数小工具：mf_ldnmp_count <glob>
+mf_ldnmp_count() {
+    local pat="${1:-}" n=0 f
+    for f in $pat; do
+        [[ -e "$f" ]] && n=$((n + 1))
+    done
+    printf '%s' "$n"
+}
+
+# 环境探测：写入 MF_LDNMP_MODE(native/docker/mixed) 与各项计数，不输出
+mf_ldnmp_env() {
+    local docker_lnmp=0 native_nginx=0
+    if command -v docker &>/dev/null; then
+        docker ps --format '{{.Names}}' 2>/dev/null | grep -qxE 'nginx|php|mysql|redis' && docker_lnmp=1
+    fi
+    if command -v nginx &>/dev/null || systemctl is-active --quiet nginx 2>/dev/null; then
+        native_nginx=1
+    fi
+    if ((docker_lnmp == 1 && native_nginx == 1)); then
+        MF_LDNMP_MODE="mixed"
+    elif ((docker_lnmp == 1)); then
+        MF_LDNMP_MODE="docker"
+    else
+        MF_LDNMP_MODE="native"
+    fi
+    MF_LDNMP_CONF_COUNT=$(mf_ldnmp_count "$MF_LDNMP_CONF_DIR/*.conf")
+    MF_LDNMP_ENABLED_COUNT=$(mf_ldnmp_count "/etc/nginx/sites-enabled/*.conf")
+    MF_LDNMP_CB_COUNT=$(mf_ldnmp_count "$MF_LDNMP_LE_DIR/*/fullchain.pem")
+    MF_LDNMP_ACME_COUNT=0
+    local ac
+    for ac in "$HOME"/.acme.sh/*/*.cer; do
+        [[ -f "$ac" ]] || continue
+        case "$(basename "$ac")" in ca.cer | fullchain.cer) continue ;; esac
+        MF_LDNMP_ACME_COUNT=$((MF_LDNMP_ACME_COUNT + 1))
+    done
+    MF_LDNMP_DB_COUNT=0
+    if command -v mysql &>/dev/null; then
+        local pw
+        pw=$(mf_grep_pcre 'password=\K.*' /root/.my.cnf 2>/dev/null)
+        MF_LDNMP_DB_COUNT=$(MYSQL_PWD="$pw" mysql -u root -e 'SHOW DATABASES;' 2>/dev/null |
+            grep -Ev 'Database|information_schema|mysql|performance_schema|sys' | wc -l)
+    fi
+    return 0
+}
+
+# 安全闸：docker LNMP 专属功能在原生环境里先讲清后果再问一次（默认 N）
+mf_ldnmp_gate() {
+    local name="${1:-该功能}"
+    mf_ldnmp_env
+    if [[ "$MF_LDNMP_MODE" == "docker" || "$MF_LDNMP_MODE" == "mixed" ]]; then
+        return 0
+    fi
+    echo -e ""
+    echo -e "${gl_huang}环境不匹配：当前是原生 nginx（没有 docker LNMP 的 nginx/php/mysql/redis 容器）${gl_bai}"
+    echo -e "${gl_bai}「$name」依赖 docker LNMP 组件，在本机无法正常完成。${gl_bai}"
+    case "$name" in
+    *安装LDNMP环境* | *卸载* | *更新*)
+        echo -e "${gl_hong}继续会下载远端模板并覆盖 $MF_LDNMP_NGINX_CONF，现有 ${MF_LDNMP_CONF_COUNT} 个站点会立即失效。${gl_bai}"
+        ;;
+    *还原*)
+        echo -e "${gl_hong}继续会先 rm -rf /etc/nginx 再从备份包还原并重装 docker LNMP，现有 ${MF_LDNMP_CONF_COUNT} 个站点配置会被清空。${gl_bai}"
+        ;;
+    *备份*)
+        echo -e "${gl_hui}备份目标是 /home/web，本机不存在该目录（原生 nginx 的站点在 /etc/nginx）。${gl_bai}"
+        ;;
+    esac
+    echo -e "${gl_hui}原生可用替代：30 自定义静态站点 · 24 反代域名 · 23 反代 IP+端口 · 22 站点重定向 · 28 负载均衡${gl_bai}"
+    local ans=""
+    read -r -e -p "$(echo -e "${gl_bai}仍要继续吗？(${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}，默认 N): ")" ans
+    if [[ "$ans" == [Yy] ]]; then
+        log_warn "已确认继续「$name」，风险自负"
+        return 0
+    fi
+    log_warn "已取消「$name」"
+    return 1
+}
+
+# 站点监听端口：优先 MF_LDNMP_PORT，其次取 conf.d 里出现最多的非 80 端口，最后 443
+mf_ldnmp_port() {
+    local p="${MF_LDNMP_PORT:-}"
+    if [[ -z "$p" ]]; then
+        p=$(grep -hE '^[[:space:]]*listen[[:space:]]+[0-9]+' $MF_LDNMP_CONF_DIR/*.conf 2>/dev/null |
+            sed -E 's/.*listen[[:space:]]+([0-9]+).*/\1/' | grep -vx '80' |
+            sort | uniq -c | sort -rn | head -n1 | awk '{print $2}')
+    fi
+    [[ "$p" =~ ^[0-9]+$ ]] || p=443
+    printf '%s' "$p"
+}
+
+# 站点网页根目录
+mf_ldnmp_webroot() {
+    printf '%s' "${MF_LDNMP_WEBROOT:-/etc/nginx/html}"
+}
+
+# 按域名匹配现有证书：输出 "证书路径|私钥路径|来源"，命中不了返回 1
+# 先精确匹配 SAN，再匹配通配（*.example.com 覆盖 a.example.com）
+mf_ldnmp_cert_match() {
+    local domain="${1:-}"
+    [[ -n "$domain" ]] || return 1
+    local -a pairs=()
+    local f key entry san d best="" best_src=""
+    for f in $MF_LDNMP_KEYFILE/*_cert.pem; do
+        [[ -f "$f" ]] || continue
+        key="${f%_cert.pem}_key.pem"
+        [[ -f "$key" ]] && pairs+=("$f|$key|keyfile")
+    done
+    for f in $MF_LDNMP_LE_DIR/*/fullchain.pem; do
+        [[ -f "$f" ]] || continue
+        key="$(dirname "$f")/privkey.pem"
+        [[ -f "$key" ]] && pairs+=("$f|$key|certbot")
+    done
+    for f in "$HOME"/.acme.sh/*/*.cer; do
+        [[ -f "$f" ]] || continue
+        case "$(basename "$f")" in ca.cer | fullchain.cer) continue ;; esac
+        key="${f%.cer}.key"
+        [[ -f "$key" ]] && pairs+=("$f|$key|acme.sh")
+    done
+    ((${#pairs[@]})) || return 1
+
+    for entry in "${pairs[@]}"; do
+        san=$(mf_cert_san "${entry%%|*}")
+        for d in $san; do
+            if [[ "$d" == "$domain" ]]; then
+                printf '%s' "$entry"
+                return 0
+            fi
+        done
+    done
+    for entry in "${pairs[@]}"; do
+        san=$(mf_cert_san "${entry%%|*}")
+        for d in $san; do
+            [[ "$d" == \*.* ]] || continue
+            if [[ "$domain" == *."${d#\*.}" ]]; then
+                printf '%s' "$entry"
+                return 0
+            fi
+        done
+    done
+    return 1
+}
+
+# 找镜像后缀：把 conf.d 里的域名后缀按出现次数排序，返回除自身后缀外最多的那一个
+mf_ldnmp_mirror_of() {
+    local domain="${1:-}" label suffix s f sn cand="" best=0
+    label="${domain%%.*}"
+    suffix="${domain#"$label".}"
+    [[ -n "$label" && "$suffix" != "$domain" ]] || return 1
+    local -A cnt=()
+    for f in $MF_LDNMP_CONF_DIR/*.conf; do
+        [[ -f "$f" ]] || continue
+        sn=$(grep -m1 -oE 'server_name[[:space:]]+[^;]+' "$f" 2>/dev/null |
+            sed -E 's/server_name[[:space:]]+//' | awk '{print $1}')
+        [[ -n "$sn" ]] || continue
+        s="${sn#*.}"
+        [[ "$s" == "$sn" ]] && continue
+        cnt[$s]=$((${cnt[$s]:-0} + 1))
+    done
+    for s in "${!cnt[@]}"; do
+        [[ "$s" == "$suffix" ]] && continue
+        if ((${cnt[$s]} > best)); then
+            best=${cnt[$s]}
+            cand="$label.$s"
+        fi
+    done
+    ((best >= 2)) || return 1
+    printf '%s' "$cand"
+}
+
+# 渲染站点配置正文：mf_ldnmp_site_body <kind> <domain> [目标/上游]
+mf_ldnmp_site_body() {
+    local kind="${1:-}" domain="${2:-}" target="${3:-}" webroot
+    webroot=$(mf_ldnmp_webroot)
+    case "$kind" in
+    proxy)
+        printf '    location / {\n        proxy_pass http://%s;\n' "$target"
+        cat <<'PROXYHDR'
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header X-Forwarded-Port $server_port;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $http_connection;
+        proxy_set_header Range $http_range;
+        proxy_set_header If-Range $http_if_range;
+        proxy_connect_timeout 30s;
+        proxy_send_timeout 300s;
+        proxy_read_timeout 300s;
+        proxy_buffering on;
+        proxy_buffer_size 16k;
+        proxy_buffers 8 32k;
+        proxy_busy_buffers_size 64k;
+        proxy_max_temp_file_size 1024m;
+        proxy_http_version 1.1;
+        proxy_redirect off;
+        proxy_cache_bypass $http_upgrade;
+        add_header X-Content-Type-Options nosniff;
+        add_header X-Frame-Options SAMEORIGIN;
+        add_header X-XSS-Protection "1; mode=block";
+        add_header Referrer-Policy "strict-origin-when-cross-origin";
+        proxy_hide_header X-Powered-By;
+        proxy_hide_header Server;
+    }
+PROXYHDR
+        ;;
+    proxy-https)
+        printf '    location / {\n        proxy_pass %s;\n        proxy_ssl_server_name on;\n' "$target"
+        cat <<'PROXYHDR2'
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $http_connection;
+        proxy_connect_timeout 30s;
+        proxy_send_timeout 300s;
+        proxy_read_timeout 300s;
+        proxy_http_version 1.1;
+        proxy_redirect off;
+        add_header X-Content-Type-Options nosniff;
+        add_header X-Frame-Options SAMEORIGIN;
+        proxy_hide_header X-Powered-By;
+        proxy_hide_header Server;
+    }
+PROXYHDR2
+        ;;
+    static)
+        local sroot="${target:-$webroot/$domain}"
+        printf '    root %s;\n    index index.html index.htm;\n' "$sroot"
+        cat <<'STATIC'
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+    # 静态资源缓存
+    location ~* \.(js|css|png|jpg|jpeg|gif|svg|ico|woff2?)$ {
+        expires 7d;
+        add_header Cache-Control "public";
+    }
+STATIC
+        ;;
+    redirect)
+        printf '    return 301 https://%s$request_uri;\n' "$target"
+        ;;
+    *)
+        return 1
+        ;;
+    esac
+}
+
+# 统一建站器：mf_ldnmp_site_new <kind> [domain] [arg1] [arg2]，返回 0 成功 / 非 0 中止
+mf_ldnmp_site_new() {
+    local kind="${1:-}" domain="${2:-}" arg1="${3:-}" arg2="${4:-}"
+    local port cert key src body upstream declared="" conf backup ok_code webname cert_line mcert_line
+    local webroot
+    webroot=$(mf_ldnmp_webroot)
+    mf_ldnmp_env
+    clear
+    case "$kind" in
+    proxy) webname="反向代理-IP+端口" ;;
+    proxy-domain) webname="反向代理-域名" ;;
+    balance) webname="反向代理-负载均衡" ;;
+    static) webname="静态站点" ;;
+    redirect) webname="站点重定向" ;;
+    *) log_error "未知站点类型：$kind"; return 1 ;;
+    esac
+    echo -e "${gl_zi}>>> 新建 $webname（原生 nginx）${gl_bai}"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+
+    if [[ "$MF_LDNMP_MODE" == "docker" ]]; then
+        log_error "本机只有 docker LNMP，没有原生 nginx 的 conf.d，本建站器需要原生 nginx"
+        break_end
+        return 1
+    fi
+    if ! command -v nginx &>/dev/null; then
+        log_error "未检测到 nginx，请先执行 21 仅安装 nginx"
+        break_end
+        return 1
+    fi
+
+    if [[ -z "$domain" ]]; then
+        add_yuming || return 1
+        domain="$yuming"
+    fi
+    [[ -n "$domain" ]] || return 1
+
+    conf="$MF_LDNMP_CONF_DIR/${domain}.conf"
+    if [[ -f "$conf" ]]; then
+        local ans=""
+        read -r -e -p "$(echo -e "${gl_huang}已存在 $conf${gl_bai}，覆盖吗？(${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}，默认 N): ")" ans
+        [[ "$ans" == [Yy] ]] || { log_warn "已取消"; return 1; }
+    fi
+
+    port=$(mf_ldnmp_port)
+    local p_ans=""
+    read -r -e -p "$(echo -e "${gl_bai}监听端口 [${gl_huang}$port${gl_bai}]（回车沿用）: ")" p_ans
+    [[ "$p_ans" =~ ^[0-9]+$ ]] && port="$p_ans"
+
+    case "$kind" in
+    proxy)
+        [[ -n "$arg1" ]] || read -r -e -p "请输入反代 IP: " arg1
+        [[ -n "$arg2" ]] || read -r -e -p "请输入反代端口: " arg2
+        [[ -n "$arg1" && "$arg2" =~ ^[0-9]+$ ]] || { log_error "IP 或端口为空/不合法"; return 1; }
+        body=$(mf_ldnmp_site_body proxy "$domain" "$arg1:$arg2")
+        ;;
+    proxy-domain)
+        local fdef
+        fdef=$(mf_pref_get NGINX_FANDAI_DOMAIN "")
+        [[ -n "$arg1" ]] || read -r -e -p "$(echo -e "${gl_bai}反代域名（可带 https://）${fdef:+[${gl_huang}$fdef${gl_bai}]}: ")" arg1
+        arg1="${arg1:-$fdef}"
+        [[ -n "$arg1" ]] || { log_error "反代域名为空"; return 1; }
+        mf_pref_set NGINX_FANDAI_DOMAIN "$arg1" >/dev/null 2>&1
+        case "$arg1" in
+        https://*) body=$(mf_ldnmp_site_body proxy-https "$domain" "${arg1%/}") ;;
+        http://*) body=$(mf_ldnmp_site_body proxy "$domain" "${arg1#http://}") ;;
+        *:443) body=$(mf_ldnmp_site_body proxy-https "$domain" "https://${arg1}") ;;
+        *) body=$(mf_ldnmp_site_body proxy "$domain" "${arg1%/}") ;;
+        esac
+        ;;
+    balance)
+        [[ -n "$arg1" ]] || read -r -e -p "请输入多个反代 IP:端口，用空格隔开: " arg1
+        [[ -n "$arg1" ]] || { log_error "上游列表为空"; return 1; }
+        local uname
+        uname=$(printf '%s' "$domain" | tr -c 'A-Za-z0-9' '_')
+        declared="upstream ldnmp_$uname {\n"
+        local s
+        for s in $arg1; do
+            declared+="    server $s;\n"
+        done
+        declared+="}\n\n"
+        body=$(mf_ldnmp_site_body proxy "$domain" "ldnmp_$uname")
+        ;;
+    static)
+        mkdir -p "$webroot/$domain" 2>/dev/null
+        local zurl="" rdef="$webroot/$domain" rin=""
+        read -r -e -p "$(echo -e "${gl_bai}源码 zip 下载链接（回车跳过，稍后手动上传到 ${gl_hui}$webroot/$domain${gl_bai}）: ")" zurl
+        if [[ -n "$zurl" ]]; then
+            if (cd "$webroot/$domain" && wget -q "$zurl" -O s.zip && unzip -oq s.zip && rm -f s.zip); then
+                log_ok "源码已下载并解压到 $webroot/$domain"
+            else
+                log_warn "源码下载/解压失败，可稍后手动上传"
+            fi
+        fi
+        read -r -e -p "$(echo -e "${gl_bai}站点根目录 [${gl_huang}$rdef${gl_bai}]: ")" rin
+        body=$(mf_ldnmp_site_body static "$domain" "${rin:-$rdef}")
+        ;;
+    redirect)
+        [[ -n "$arg1" ]] || read -r -e -p "请输入跳转目标域名: " arg1
+        [[ -n "$arg1" ]] || { log_error "跳转目标为空"; return 1; }
+        body=$(mf_ldnmp_site_body redirect "$domain" "$arg1")
+        ;;
+    esac
+    [[ -n "$body" ]] || { log_error "生成配置正文失败"; return 1; }
+
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    if cert_line=$(mf_ldnmp_cert_match "$domain"); then
+        cert="${cert_line%%|*}"
+        key="${cert_line#*|}"
+        src="${key#*|}"
+        key="${key%%|*}"
+        log_ok "证书命中：$src · $(basename "$cert") · 剩余 $(mf_ssl_days_left "$cert" 2>/dev/null || echo '?') 天"
+    else
+        cert=""
+        local ans_cert=""
+        log_warn "现有证书库里没有覆盖 $domain 的证书"
+        echo -e "${gl_hui}可先用 17 Certbot / 18 ACME 申请，或继续建一个 HTTP 站点（不带 ssl）${gl_bai}"
+        read -r -e -p "$(echo -e "${gl_bai}继续建 HTTP 站点吗？(${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}，默认 N): ")" ans_cert
+        [[ "$ans_cert" == [Yy] ]] || { log_warn "已取消"; return 1; }
+    fi
+
+    backup=""
+    if ! nginx_ops_backup "ldnmp-site-$domain"; then
+        log_error "备份现有配置失败，已中止（不写入任何改动）"
+        return 1
+    fi
+    backup="$NGINX_OPS_LAST_BACKUP"
+
+    {
+        echo "# ===== $domain 由 mobufan.sh LDNMP 建站生成（$(date '+%Y-%m-%d %H:%M:%S')）====="
+        [[ -n "$declared" ]] && printf '%b' "$declared"
+        echo "server {"
+        if [[ -n "$cert" ]]; then
+            echo "    listen $port ssl;"
+            echo "    listen [::]:$port ssl;"
+            echo "    http2 on;"
+        else
+            echo "    listen $port;"
+            echo "    listen [::]:$port;"
+        fi
+        echo ""
+        echo "    server_name $domain;"
+        if [[ -n "$cert" ]]; then
+            echo "    ssl_certificate     $cert;"
+            echo "    ssl_certificate_key $key;"
+        fi
+        echo "    client_max_body_size 1024G;"
+        echo ""
+        printf '%s\n' "$body"
+        echo ""
+        echo "    # 错误页"
+        echo "    error_page 404 500 502 503 504 /50x.html;"
+        echo "    location = /50x.html {"
+        echo "        root $webroot;"
+        echo "    }"
+        echo "}"
+    } >"$conf"
+
+    if ! nginx_ops_apply systemd reload "ldnmp-site-$domain" "$backup"; then
+        log_error "配置校验/生效失败，已回滚到建站前配置"
+        break_end
+        return 1
+    fi
+
+    local scheme="https"
+    [[ -n "$cert" ]] || scheme="http"
+    ok_code=$(curl -k -s -o /dev/null -w '%{http_code}' --max-time 8 -H "Host: $domain" "$scheme://127.0.0.1:$port/" 2>/dev/null)
+    local code_cn="${gl_lv}${ok_code:-000}${gl_bai}"
+    case "$ok_code" in
+    000 | 5??) code_cn="${gl_huang}${ok_code:-000}（后端未就绪或未启动）${gl_bai}" ;;
+    esac
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    log_ok "站点已创建：$conf"
+    echo -e "${gl_bai}访问地址：${gl_huang}$scheme://$domain:$port/${gl_bai}"
+    echo -e "${gl_bai}本机探测：$code_cn${gl_bai}"
+    [[ -n "$cert" ]] && echo -e "${gl_bai}证书：${gl_hui}$cert${gl_bai}" || echo -e "${gl_bai}证书：${gl_hui}未启用（HTTP 站点）${gl_bai}"
+
+    # 镜像域名：可选（按现有站点的域名后缀分布自动推荐）
+    local mirror=""
+    if mirror=$(mf_ldnmp_mirror_of "$domain"); then
+        local ans_m=""
+        read -r -e -p "$(echo -e "${gl_bai}同时生成镜像站点 ${gl_huang}$mirror${gl_bai} 吗？(${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}，默认 N): ")" ans_m
+        if [[ "$ans_m" == [Yy] ]]; then
+            local mcert mkey msrc
+            if mcert_line=$(mf_ldnmp_cert_match "$mirror"); then
+                mcert="${mcert_line%%|*}"
+                mkey="${mcert_line#*|}"
+                msrc="${mkey#*|}"
+                mkey="${mkey%%|*}"
+                {
+                    echo "# ===== $mirror 镜像自 $domain（$(date '+%Y-%m-%d %H:%M:%S')）====="
+                    [[ -n "$declared" ]] && printf '%b' "$declared"
+                    echo "server {"
+                    echo "    listen $port ssl;"
+                    echo "    listen [::]:$port ssl;"
+                    echo "    http2 on;"
+                    echo ""
+                    echo "    server_name $mirror;"
+                    echo "    ssl_certificate     $mcert;"
+                    echo "    ssl_certificate_key $mkey;"
+                    echo "    client_max_body_size 1024G;"
+                    echo ""
+                    printf '%s\n' "$body"
+                    echo ""
+                    echo "    # 错误页"
+                    echo "    error_page 404 500 502 503 504 /50x.html;"
+                    echo "    location = /50x.html {"
+                    echo "        root $webroot;"
+                    echo "    }"
+                    echo "}"
+                } >"$MF_LDNMP_CONF_DIR/${mirror}.conf"
+                nginx_ops_backup "ldnmp-mirror-$mirror" >/dev/null 2>&1
+                if nginx_ops_apply systemd reload "ldnmp-mirror-$mirror" "$NGINX_OPS_LAST_BACKUP"; then
+                    log_ok "镜像站点已创建：$MF_LDNMP_CONF_DIR/${mirror}.conf（证书 $msrc）"
+                    echo -e "${gl_bai}访问地址：${gl_huang}https://$mirror:$port/${gl_bai}"
+                else
+                    rm -f "$MF_LDNMP_CONF_DIR/${mirror}.conf"
+                    log_warn "镜像站点校验失败，已删除该文件"
+                fi
+            else
+                log_warn "镜像证书未命中（$mirror），可先用 18 ACME 申请泛域名"
+            fi
+        fi
+    fi
+
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    break_end
+    return 0
+}
+
+# 29 Stream：确保 nginx.conf 有 stream{} 与 stream.d include（改动前必须确认）
+mf_ldnmp_stream_enable() {
+    local conf=$MF_LDNMP_NGINX_CONF
+    [[ -f "$conf" ]] || { log_error "未找到 $conf"; return 1; }
+    if grep -qE '^[[:space:]]*stream[[:space:]]*\{' "$conf"; then
+        log_ok "nginx.conf 已有 stream{} 块"
+        return 0
+    fi
+    mf_ldnmp_env
+    echo -e ""
+    echo -e "${gl_huang}当前 nginx.conf 没有 stream{} 块，四层转发无法使用${gl_bai}"
+    echo -e "${gl_bai}将要改动：${gl_hui}$conf${gl_bai}"
+    echo -e "${gl_bai}  追加：stream { include $MF_LDNMP_STREAM_DIR/*.conf; }${gl_bai}"
+    echo -e "${gl_bai}  并创建：$MF_LDNMP_STREAM_DIR/${gl_bai}"
+    echo -e "${gl_hui}影响：现有 ${MF_LDNMP_CONF_COUNT} 个站点不受影响（stream 只管四层），但 nginx.conf 会被修改一次${gl_bai}"
+    local ans=""
+    read -r -e -p "$(echo -e "${gl_bai}确认修改 nginx.conf 吗？(${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}，默认 N): ")" ans
+    if [[ "$ans" != [Yy] ]]; then
+        log_warn "已取消，stream 面板仍不可用"
+        return 1
+    fi
+    nginx_ops_backup "stream-enable" || return 1
+    local bk="$NGINX_OPS_LAST_BACKUP"
+    mkdir -p "$MF_LDNMP_STREAM_DIR"
+    {
+        printf '\n# ===== 四层代理（mobufan.sh 29 Stream，%s 添加）=====\n' "$(date '+%Y-%m-%d %H:%M:%S')"
+        printf 'stream {\n    include %s/*.conf;\n}\n' "$MF_LDNMP_STREAM_DIR"
+    } >>"$conf"
+    if ! nginx_ops_apply systemd reload "stream-enable" "$bk"; then
+        log_error "追加 stream{} 后校验失败，已回滚 nginx.conf"
+        return 1
+    fi
+    log_ok "已追加 stream{} 并创建 $MF_LDNMP_STREAM_DIR"
+    return 0
+}
+
 linux_ldnmp() {
     while true; do
         clear
@@ -29272,13 +29837,19 @@ linux_ldnmp() {
 
         case $sub_choice in
         1)
+            mf_ldnmp_gate "安装LDNMP环境" || continue
+
             ldnmp_install_status_one
             ldnmp_install_all
             ;;
         2)
+            mf_ldnmp_gate "安装WordPress" || continue
+
             ldnmp_wp
             ;;
         3)
+            mf_ldnmp_gate "安装Discuz论坛" || continue
+
             clear
             webname="Discuz论坛"
             echo "开始部署 $webname"
@@ -29310,6 +29881,8 @@ linux_ldnmp() {
             echo "表前缀: discuz_"
             ;;
         4)
+            mf_ldnmp_gate "安装可道云桌面" || continue
+
             clear
             webname="可道云桌面"
             echo "开始部署 $webname"
@@ -29342,6 +29915,8 @@ linux_ldnmp() {
 
             ;;
         5)
+            mf_ldnmp_gate "安装苹果CMS影视站" || continue
+
             clear
             webname="苹果CMS"
             echo "开始部署 $webname"
@@ -29380,6 +29955,8 @@ linux_ldnmp() {
 
             ;;
         6)
+            mf_ldnmp_gate "安装独角数卡" || continue
+
             clear
             webname="独脚数卡"
             echo "开始部署 $webname"
@@ -29424,6 +30001,8 @@ linux_ldnmp() {
 
             ;;
         7)
+            mf_ldnmp_gate "安装flarum论坛" || continue
+
             clear
             webname="flarum论坛"
             echo "开始部署 $webname"
@@ -29472,6 +30051,8 @@ linux_ldnmp() {
             ;;
 
         8)
+            mf_ldnmp_gate "安装typecho博客" || continue
+
             clear
             webname="typecho"
             echo "开始部署 $webname"
@@ -29506,6 +30087,8 @@ linux_ldnmp() {
             ;;
 
         9)
+            mf_ldnmp_gate "安装LinkStack共享链接" || continue
+
             clear
             webname="LinkStack"
             echo "开始部署 $webname"
@@ -29540,6 +30123,8 @@ linux_ldnmp() {
             ;;
 
         20)
+            mf_ldnmp_gate "自定义动态站点" || continue
+
             clear
             webname="PHP动态站点"
             echo "开始部署 $webname"
@@ -29673,191 +30258,88 @@ linux_ldnmp() {
             ;;
 
         22)
-            clear
-            webname="站点重定向"
-            echo "开始部署 $webname"
-            add_yuming
-            read -r -e -p "请输入跳转域名: " reverseproxy
-            nginx_install_status
-            install_ssltls
-            certs_status
-
-            wget -O "/etc/nginx/conf.d/$yuming.conf" "${gh_proxy}raw.githubusercontent.com/kejilion/nginx/main/rewrite.conf"
-            sed -i "s/yuming.com/$yuming/g" "/etc/nginx/conf.d/$yuming.conf"
-            sed -i "s/baidu.com/$reverseproxy/g" "/etc/nginx/conf.d/$yuming.conf"
-            nginx_http_on
-
-            mf_nginx_reload
-
-            nginx_web_on
-
+            mf_ldnmp_site_new redirect
             ;;
 
         23)
-            ldnmp_Proxy
-            find_container_by_host_port "$port"
-            if [ -z "$docker_name" ]; then
-                close_port "$port"
-                echo "已阻止IP+端口访问该服务"
-            else
-                ip_address
-                block_container_port "$docker_name" "$ipv4_address"
-            fi
-
+            mf_ldnmp_site_new proxy
             ;;
 
         24)
-            clear
-            webname="反向代理-域名"
-            echo "开始部署 $webname"
-            add_yuming
-            echo -e "域名格式: ${gl_huang}google.com${gl_bai}"
-            local fandai_def
-            fandai_def=$(mf_pref_get NGINX_FANDAI_DOMAIN "")
-            read -r -e -p "请输入你的反代域名${fandai_def:+[$fandai_def]}: " fandai_yuming
-            [ "$fandai_yuming" = "0" ] && continue
-            fandai_yuming="${fandai_yuming:-$fandai_def}"
-            [ -n "$fandai_yuming" ] && mf_pref_set NGINX_FANDAI_DOMAIN "$fandai_yuming" >/dev/null 2>&1
-            nginx_install_status
-            install_ssltls
-            certs_status
-
-            wget -O "/etc/nginx/conf.d/$yuming.conf" "${gh_proxy}raw.githubusercontent.com/kejilion/nginx/main/reverse-proxy-domain.conf"
-            sed -i "s/yuming.com/$yuming/g" "/etc/nginx/conf.d/$yuming.conf"
-            sed -i "s|fandaicom|$fandai_yuming|g" "/etc/nginx/conf.d/$yuming.conf"
-            nginx_http_on
-
-            mf_nginx_reload
-
-            nginx_web_on
-
+            mf_ldnmp_site_new proxy-domain
             ;;
 
         25)
             clear
+            if ! command -v docker &>/dev/null; then
+                log_error "未安装 docker，Bitwarden 需要容器运行"
+                break_end
+                continue
+            fi
             webname="Bitwarden"
-            echo "开始部署 $webname"
+            echo -e "${gl_zi}>>> 部署 Bitwarden（Vaultwarden）${gl_bai}"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             add_yuming
-            nginx_install_status
-            install_ssltls
-            certs_status
-
-            docker run -d \
-                --name bitwarden \
-                --restart=$(mf_runtime_restart) \
+            docker run -d --name bitwarden --restart=$(mf_runtime_restart) \
                 -p 3280:80 \
                 -v "/etc/nginx/html/$yuming/bitwarden/data:/data" \
-                vaultwarden/server
-            duankou=3280
-            reverse_proxy
-
-            nginx_web_on
-
+                vaultwarden/server || { log_error "容器启动失败，请查看 docker logs bitwarden"; break_end; continue; }
+            log_ok "容器已启动：127.0.0.1:3280"
+            mf_ldnmp_site_new proxy "$yuming" 127.0.0.1 3280
             ;;
 
         26)
             clear
+            if ! command -v docker &>/dev/null; then
+                log_error "未安装 docker，Halo 需要容器运行"
+                break_end
+                continue
+            fi
             webname="halo"
-            echo "开始部署 $webname"
+            echo -e "${gl_zi}>>> 部署 Halo 博客${gl_bai}"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             add_yuming
-            nginx_install_status
-            install_ssltls
-            certs_status
-
-            docker run -d --name halo --restart=$(mf_runtime_restart) -p 8010:8090 -v "/etc/nginx/html/$yuming/.halo2:/root/.halo2" halohub/halo:2
-            duankou=8010
-            reverse_proxy
-
-            nginx_web_on
-
+            docker run -d --name halo --restart=$(mf_runtime_restart) -p 8010:8090 \
+                -v "/etc/nginx/html/$yuming/.halo2:/root/.halo2" halohub/halo:2 || { log_error "容器启动失败，请查看 docker logs halo"; break_end; continue; }
+            log_ok "容器已启动：127.0.0.1:8010"
+            mf_ldnmp_site_new proxy "$yuming" 127.0.0.1 8010
             ;;
 
         27)
             clear
             webname="AI绘画提示词生成器"
-            echo "开始部署 $webname"
+            echo -e "${gl_zi}>>> 部署 AI绘画提示词生成器${gl_bai}"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             add_yuming
-            nginx_install_status
-            install_ssltls
-            certs_status
-
-            wget -O "/etc/nginx/conf.d/$yuming.conf" "${gh_proxy}raw.githubusercontent.com/kejilion/nginx/main/html.conf"
-            sed -i "s/yuming.com/$yuming/g" "/etc/nginx/conf.d/$yuming.conf"
-            nginx_http_on
-
-            cd /etc/nginx/html || return
-            mkdir "$yuming"
-            cd "$yuming" || return
-
-            wget "${gh_proxy}github.com/kejilion/Website_source_code/raw/refs/heads/main/ai_prompt_generator.zip"
-            unzip "$(ls -t *.zip | head -n 1)"
-            rm -f "$(ls -t *.zip | head -n 1)"
-
-            docker exec "$(mf_nginx_container)" chmod -R nginx:nginx /var/www/html
-            mf_nginx_reload
-
-            nginx_web_on
-
+            local wroot
+            wroot=$(mf_ldnmp_webroot)
+            mkdir -p "$wroot/$yuming"
+            if (cd "$wroot/$yuming" && wget -q -O ai.zip "${gh_proxy}github.com/kejilion/Website_source_code/raw/refs/heads/main/ai_prompt_generator.zip" && unzip -oq ai.zip && rm -f ai.zip); then
+                log_ok "源码已解压到 $wroot/$yuming"
+            else
+                log_warn "源码下载失败，可稍后手动上传到 $wroot/$yuming"
+            fi
+            mf_ldnmp_site_new static "$yuming"
             ;;
 
         28)
-            ldnmp_Proxy_backend
+            mf_ldnmp_site_new balance
             ;;
 
         29)
+            mf_ldnmp_stream_enable || continue
             stream_panel
             ;;
 
         30)
-            clear
-            webname="静态站点"
-            echo "开始部署 $webname"
-            add_yuming
-            repeat_add_yuming
-            nginx_install_status
-            install_ssltls
-            certs_status
-
-            wget -O "/etc/nginx/conf.d/$yuming.conf" "${gh_proxy}raw.githubusercontent.com/kejilion/nginx/main/html.conf"
-            sed -i "s/yuming.com/$yuming/g" "/etc/nginx/conf.d/$yuming.conf"
-            nginx_http_on
-
-            cd /etc/nginx/html || return
-            mkdir "$yuming"
-            cd "$yuming" || return
-
-            clear
-            echo -e "[${gl_huang}1/2${gl_bai}] 上传静态源码"
-            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            echo "目前只允许上传zip格式的源码包，请将源码包放到/etc/nginx/html/${yuming}目录下"
-            read -r -e -p "也可以输入下载链接，远程下载源码包，直接回车将跳过远程下载： " url_download
-
-            if [ -n "$url_download" ]; then
-                wget "$url_download"
-            fi
-
-            unzip "$(ls -t *.zip | head -n 1)"
-            rm -f "$(ls -t *.zip | head -n 1)"
-
-            clear
-            echo -e "[${gl_huang}2/2${gl_bai}] index.html所在路径"
-            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            find "$(realpath .)" -name "index.html" -print | xargs -I {} dirname {}
-
-            read -r -e -p "请输入index.html的路径，类似（/etc/nginx/html/$yuming/index/）： " index_lujing
-
-            sed -i "s#root /var/www/html/$yuming/#root $index_lujing#g" "/etc/nginx/conf.d/$yuming.conf"
-            sed -i "s#/etc/nginx/#/var/www/#g" "/etc/nginx/conf.d/$yuming.conf"
-
-            docker exec "$(mf_nginx_container)" chmod -R nginx:nginx /var/www/html
-            mf_nginx_reload
-
-            nginx_web_on
+            mf_ldnmp_site_new static
             ;;
         31)
             ldnmp_web_status
             ;;
         32)
+            mf_ldnmp_gate "备份全站数据" || continue
+
             clear
 
             local backup_filename
@@ -29907,6 +30389,8 @@ linux_ldnmp() {
             ;;
 
         33)
+            mf_ldnmp_gate "定时远程备份" || continue
+
             clear
             useip=""
             usepasswd=""
@@ -29965,6 +30449,8 @@ linux_ldnmp() {
             ;;
 
         34)
+            mf_ldnmp_gate "还原全站数据" || continue
+
             root_use
             echo "可用的站点备份"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -30004,12 +30490,18 @@ linux_ldnmp() {
             ;;
 
         35)
+            mf_ldnmp_gate "防护LDNMP环境" || continue
+
             web_security
             ;;
         36)
+            mf_ldnmp_gate "优化LDNMP环境" || continue
+
             web_optimization
             ;;
         37)
+            mf_ldnmp_gate "更新LDNMP环境" || continue
+
             root_use
             while true; do
                 clear
@@ -30133,6 +30625,8 @@ linux_ldnmp() {
             done
             ;;
         38)
+            mf_ldnmp_gate "卸载LDNMP环境" || continue
+
             root_use
             read -r -e -p "$(echo -e "${gl_hong}强烈建议：${gl_bai}先备份全部网站数据，再卸载LDNMP环境。确定删除所有网站数据吗？(${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" choice
             case "$choice" in
@@ -42513,7 +43007,7 @@ linux_Settings() {
         echo -e "${gl_bufan}69. ${gl_bai}CPU详细信息显示     ${gl_bufan}70. ${gl_bai}PCI设备信息显示"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_bufan}71. ${gl_bai}展示所有系统信息    ${gl_bufan}72. ${gl_bai}磁盘测试工具"
-        echo -e "${gl_bufan}73. ${gl_bai}备份目录与份数  ${gl_bufan}74. ${gl_bai}管理GitHub加速链接"
+        echo -e "${gl_bufan}73. ${gl_bai}备份目录与份数      ${gl_bufan}74. ${gl_bai}管理GitHub加速链接"
         echo -e "${gl_bufan}75. ${gl_bai}数据持久化文件管理  ${gl_bufan}76. ${gl_bai}Linux状态通知"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回主菜单          ${gl_hong}00. ${gl_bai}退出脚本"
