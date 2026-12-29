@@ -1,5 +1,5 @@
 #!/bin/bash
-sh_v="2.7.8"
+sh_v="2.7.9"
 
 # ===== 统一退出码常量（E01）=====
 readonly MF_EXIT_OK=0
@@ -60649,6 +60649,38 @@ mf_acme_cert_count() {
     echo "$c"
 }
 
+# 证书展示名：优先通配符 SAN；同时含裸域时标注 (+裸域)；退化到 CN / 目录名
+mf_ssl_display_name() {
+    local cert="$1" fallback="${2:-}" sans wild="" plain="" apex=""
+    command -v openssl &>/dev/null || { printf '%s' "$fallback"; return 0; }
+    [[ -f "$cert" ]] || { printf '%s' "$fallback"; return 0; }
+    sans=$(openssl x509 -noout -ext subjectAltName -in "$cert" 2>/dev/null | tr ',' '\n' | grep -oE 'DNS:[[:alnum:].*-]+' | sed 's/^DNS://') || true
+    if [[ -n "$sans" ]]; then
+        wild=$(printf '%s\n' "$sans" | grep -m1 '^\*\.' 2>/dev/null) || true
+        plain=$(printf '%s\n' "$sans" | grep -m1 -v '^\*\.' 2>/dev/null) || true
+        if [[ -n "$wild" ]]; then
+            apex="${wild#\*.}"
+            if [[ "$plain" == "$apex" ]]; then
+                printf '%s (+裸域)' "$wild"
+            else
+                printf '%s' "$wild"
+            fi
+            return 0
+        fi
+        if [[ -n "$plain" ]]; then
+            printf '%s' "$plain"
+            return 0
+        fi
+    fi
+    apex=$(openssl x509 -noout -subject -nameopt RFC2253 -in "$cert" 2>/dev/null | sed -n 's/.*CN=\([^,]*\).*/\1/p') || true
+    if [[ -n "$apex" ]]; then
+        printf '%s' "$apex"
+    else
+        printf '%s' "$fallback"
+    fi
+    return 0
+}
+
 # 全量证书简报：名称 + 剩余天数，最多 N 行，超出折叠
 mf_ssl_certs_brief() {
     local max="${1:-6}"
@@ -60658,7 +60690,7 @@ mf_ssl_certs_brief() {
     for dir in "$le_dir"/*; do
         [[ -d "$dir" && -f "$dir/fullchain.pem" ]] || continue
         cert="$dir/fullchain.pem"
-        name=$(basename "$dir")
+        name=$(mf_ssl_display_name "$cert" "$(basename "$dir")")
         total=$((total + 1))
         if days=$(mf_ssl_days_left "$cert"); then
             if (( days <= 15 )); then
@@ -60679,7 +60711,7 @@ mf_ssl_certs_brief() {
         esac
         cert="$dir/fullchain.cer"
         [[ -f "$cert" ]] || continue
-        name="${name%_ecc}"
+        name=$(mf_ssl_display_name "$cert" "${name%_ecc}")
         total=$((total + 1))
         if days=$(mf_ssl_days_left "$cert"); then
             if (( days <= 15 )); then
@@ -61307,7 +61339,7 @@ mf_acme_cert_list_days() {
         cert="${paths%%|*}"
         [[ -f "$cert" ]] || continue
         found=1
-        disp="${name%_ecc}"
+        disp=$(mf_ssl_display_name "$cert" "${name%_ecc}")
         end_iso=$(date -d "$(openssl x509 -enddate -noout -in "$cert" 2>/dev/null | cut -d= -f2)" +%Y-%m-%d 2>/dev/null)
         if days=$(mf_ssl_days_left "$cert"); then
             if (( days < 0 )); then
