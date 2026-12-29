@@ -61095,9 +61095,10 @@ mf_certbot_menu() {
     local choice
     while true; do
         clear
+        mf_certbot_status
         echo -e ""
         echo -e "${gl_zi}>>> Certbot 证书申请${gl_bai}"
-        mf_certbot_status
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}【安装与凭据】${gl_bai}"
         echo -e "${gl_bufan}1.  ${gl_bai}安装Certbot及DNS插件   ${gl_bufan}2.  ${gl_bai}配置Cloudflare API凭据"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -61105,9 +61106,9 @@ mf_certbot_menu() {
         echo -e "${gl_bufan}3.  ${gl_bai}API自动申请证书        ${gl_bufan}4.  ${gl_bai}手动DNS验证申请"
         echo -e "${gl_bufan}5.  ${gl_bai}查看证书与到期时间     ${gl_bufan}6.  ${gl_bai}测试/强制续签"
         echo -e "${gl_bufan}7.  ${gl_bai}配置自动续签与重载     ${gl_bufan}8.  ${gl_bai}删除证书 / 查看日志"
-        echo -e "${gl_bufan}9.  ${gl_bai}管理已申请证书目录   ${gl_bufan}10. ${gl_bai}安装证书到Nginx"
+        echo -e "${gl_bufan}9.  ${gl_bai}管理已申请证书目录     ${gl_bufan}10. ${gl_bai}安装证书到Nginx"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        echo -e "${gl_huang}0.  ${gl_bai}返回Web管理           ${gl_hong}00. ${gl_bai}退出脚本"
+        echo -e "${gl_huang}0.  ${gl_bai}返回Web管理            ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" choice || return 130
         case "$choice" in
