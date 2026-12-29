@@ -61180,12 +61180,22 @@ mf_acme_install() {
         log_error "下载 acme.sh 安装脚本失败"
         return 1
     fi
-    sh "$tmp" -s "email=$email" || { rm -f "$tmp"; log_error "acme.sh 安装失败"; return 1; }
+    # get.acme.sh 只认第一个位置参数 email=xxx（内部转成 --email xxx），
+    # 不能再带 sh -s，否则会被当参数拼成 ---s，安装器报 Unknown parameter
+    if ! sh "$tmp" "email=$email"; then
+        rm -f "$tmp"
+        log_error "acme.sh 安装失败（安装脚本返回非零）"
+        echo -e "${gl_huang}可手动执行：curl -L https://get.acme.sh | sh -s email=$email${gl_bai}"
+        return 1
+    fi
     rm -f "$tmp"
     if acme_bin=$(mf_acme_bin); then
         log_ok "acme.sh 安装完成：$("$acme_bin" --version 2>/dev/null | head -n1)"
+        chmod 700 "$HOME/.acme.sh" 2>/dev/null || true
     else
         log_error "安装后未找到 ~/.acme.sh/acme.sh"
+        echo -e "${gl_huang}手动重试：curl -L https://get.acme.sh | sh -s email=$email${gl_bai}"
+        echo -e "${gl_bai}国内网络镜像：curl -L https://gitee.com/neilpang/acme.sh/raw/master/acme.sh -o /tmp/acme.sh && sh /tmp/acme.sh --install-online -m $email${gl_bai}"
         return 1
     fi
 }
