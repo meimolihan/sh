@@ -61338,19 +61338,20 @@ mf_acme_menu() {
     local choice
     while true; do
         clear
+        mf_acme_status
         echo -e ""
         echo -e "${gl_zi}>>> ACME 证书申请 (acme.sh)${gl_bai}"
-        mf_acme_status
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}【安装与凭据】${gl_bai}"
-        echo -e "${gl_bufan}1.  ${gl_bai}安装acme.sh            ${gl_bufan}2.  ${gl_bai}配置Cloudflare DNS API"
+        echo -e "${gl_bufan}1.  ${gl_bai}安装acme.sh         ${gl_bufan}2.  ${gl_bai}配置Cloudflare DNS API"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}【签发与部署】${gl_bai}"
-        echo -e "${gl_bufan}3.  ${gl_bai}Webroot模式签发        ${gl_bufan}4.  ${gl_bai}DNS API签发(泛域名)"
-        echo -e "${gl_bufan}5.  ${gl_bai}安装证书到Nginx路径     ${gl_bufan}6.  ${gl_bai}查看已管理证书"
-        echo -e "${gl_bufan}7.  ${gl_bai}续期证书               ${gl_bufan}8.  ${gl_bai}设置CA / 删除证书"
+        echo -e "${gl_bufan}3.  ${gl_bai}Webroot模式签发     ${gl_bufan}4.  ${gl_bai}DNS API签发(泛域名)"
+        echo -e "${gl_bufan}5.  ${gl_bai}安装证书到Nginx路径 ${gl_bufan}6.  ${gl_bai}查看已管理证书"
+        echo -e "${gl_bufan}7.  ${gl_bai}续期证书            ${gl_bufan}8.  ${gl_bai}设置CA / 删除证书"
         echo -e "${gl_bufan}9.  ${gl_bai}管理已申请证书目录"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        echo -e "${gl_huang}0.  ${gl_bai}返回Web管理           ${gl_hong}00. ${gl_bai}退出脚本"
+        echo -e "${gl_huang}0.  ${gl_bai}返回Web管理         ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" choice || return 130
         case "$choice" in
