@@ -1,5 +1,5 @@
 #!/bin/bash
-sh_v="2.9.0"
+sh_v="2.10.0"
 
 # ===== 统一退出码常量（E01）=====
 readonly MF_EXIT_OK=0
@@ -42486,7 +42486,7 @@ mf_gh_proxy_menu() {
 }
 
 # ===== 数据持久化文件管理（系统工具 75）=====
-# 管理 $MF_STATE_DIR 下的 29 项状态文件，遵循 N06–N09 / N30 / N72
+# 管理 $MF_STATE_DIR 下的状态文件（数量以 MF_STATE_FILES_META 为准），遵循 N06–N09 / N30 / N72
 # MF_STATE_FILES_META 五段格式: 名称|期望权限|字段格式|用途|脱敏规则
 # 脱敏规则: none 明文 / field:N 按 | 分段掩码第 N 段 / password= 掩码该前缀行
 #           dir:deny 目录禁止明文查看 / head:N 仅显示前 N 行 / key:K 掩码指定键值
@@ -42514,6 +42514,10 @@ MF_STATE_FILES_META=(
     "nginx/nginx-port.conf|600|KEY=VALUE（服务名=后端端口）|Nginx 反代后端端口记忆（优先于内置预设）|none"
     "nginx/nginx-compose.conf|600|KEY=VALUE（MF_DOMAIN_PAIRS 多组：域名+端口，用分号分隔；MF_COMPOSE_ROLE 本机角色；MF_SSL_* 基础域名/端口；服务名=基础域名+端口）|Compose 公网基础域名多组、角色与项目映射|none"
     "nginx/|700|状态子目录|Nginx 反代持久化配置目录|dir:deny"
+    "git/|700|配置子目录|Git 仓库根目录配置目录|dir:deny"
+    "git/gitee.conf|600|KEY=VALUE（GIT_ROOT）|Gitee 仓库根目录|none"
+    "git/github.conf|600|KEY=VALUE（GIT_ROOT）|GitHub 仓库根目录|none"
+    "git/git_compose.conf|600|KEY=VALUE（GIT_ROOT）|Compose 项目根目录（7/8/22 共用）|none"
     "apps/|700|应用状态根目录|编号与端口记录的上级目录|dir:deny"
     "apps/appno.txt|600|每行一个应用编号|应用市场安装记录（原 /home/docker/appno.txt）|none"
     "apps/ports/|700|容器名=对外端口|Docker Run 应用端口记录目录（原 /home/docker/*_port.conf）|none"
@@ -42582,6 +42586,7 @@ mf_state_files_describe() {
     echo -e "${gl_bai}  nginx-compose.conf 中 ${gl_lv}MF_DOMAIN_PAIRS${gl_bai} 为多组公网访问配置，格式 ${gl_lv}域名|端口;域名|端口${gl_bai}（分号分隔，最多 8 组）${gl_bai}"
     echo -e "${gl_bai}  ${gl_lv}MF_COMPOSE_ROLE${gl_bai} 为本机角色：${gl_lv}nginx${gl_bai}=反代落地机，${gl_lv}remote${gl_bai}=仅运行容器（只记录域名映射）${gl_bai}"
     echo -e "${gl_bai}  ${gl_lv}服务名=基础域名|端口${gl_bai} 为项目级专属记录，命中时优先于全局多组配置${gl_bai}"
+    echo -e "${gl_bai}  ${gl_lv}git/gitee.conf${gl_bai}、${gl_lv}git/github.conf${gl_bai}、${gl_lv}git/git_compose.conf${gl_bai} 只存一行 ${gl_lv}GIT_ROOT=/绝对路径${gl_bai}；${gl_bai}首次进入对应 Git 菜单时询问并落盘，之后直接进入，缺目录时自动补建${gl_bai}"
     return 0
 }
 
@@ -42861,13 +42866,14 @@ mf_state_files_menu() {
         echo -e "${gl_bufan}5.${gl_bai} 清理临时残留文件"
         echo -e "${gl_bufan}6.${gl_bai} 打包备份状态目录"
         echo -e "${gl_bufan}7.${gl_bai} 从备份包恢复（覆盖现有配置，高危）"
-        echo -e "${gl_bufan}8.${gl_bai} 查看 29 项状态文件说明与格式"
+        echo -e "${gl_bufan}8.${gl_bai} 查看 ${#MF_STATE_FILES_META[@]} 项状态文件说明与格式"
         echo -e "${gl_bufan}9.${gl_bai} 默认运行参数（时区/UID/重启策略）"
+        echo -e "${gl_lv}10.${gl_bai} Git 仓库根目录（Gitee / GitHub / Compose）"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.${gl_bai} 返回系统工具    ${gl_hong}00.${gl_bai} 退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
-        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择 (${gl_huang}0${gl_bai}-${gl_lv}9${gl_bai}): ")" choice || return 130
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择 (${gl_huang}0${gl_bai}-${gl_lv}10${gl_bai}): ")" choice || return 130
         [[ "$choice" == "00" || "$choice" == "000" || "$choice" == "0000" ]] && exit_script
         case "$choice" in
         1)
@@ -42943,7 +42949,7 @@ mf_state_files_menu() {
             ;;
         8)
             echo -e ""
-            echo -e "${gl_huang}>>> 29 项状态文件说明与格式${gl_bai}"
+            echo -e "${gl_huang}>>> ${#MF_STATE_FILES_META[@]} 项状态文件说明与格式${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             mf_state_files_describe
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -42951,6 +42957,10 @@ mf_state_files_menu() {
             ;;
         9)
             mf_runtime_defaults_menu
+            ;;
+        10)
+            # 0 返回直接回到本菜单重绘，不执行 break_end 二次确认
+            mf_git_root_menu
             ;;
         0) cancel_return "系统工具"; return 0 ;;
         *) handle_invalid_input ;;
@@ -64001,11 +64011,292 @@ git_safe_pull() {
     fi
 }
 
+# ===== Git 仓库根目录持久化（v2.10.0 / 方案 B）=====
+# 三个根目录分别写入 $MF_STATE_DIR/git/*.conf，格式仅一行：GIT_ROOT=/绝对路径
+#   15 Gitee仓库管理                          → git/gitee.conf
+#   16 GitHub仓库管理                         → git/github.conf
+#   7 推送所有compose仓库 / 8 拉取所有compose仓库 / 22 个人Docker项目管理 → git/git_compose.conf
+MF_GIT_CONF_DIR="$MF_STATE_DIR/git"
+MF_GIT_ROOT_RESULT=""
+
+# 类型 → 配置文件路径
+mf_git_root_conf() {
+    case "$1" in
+    gitee) printf '%s/gitee.conf' "$MF_GIT_CONF_DIR" ;;
+    github) printf '%s/github.conf' "$MF_GIT_CONF_DIR" ;;
+    compose) printf '%s/git_compose.conf' "$MF_GIT_CONF_DIR" ;;
+    *) return 2 ;;
+    esac
+}
+
+# 类型 → 中文名称
+mf_git_root_cn() {
+    case "$1" in
+    gitee) printf 'Gitee 仓库根目录' ;;
+    github) printf 'GitHub 仓库根目录' ;;
+    compose) printf 'Compose 项目根目录' ;;
+    *) printf 'Git 仓库根目录' ;;
+    esac
+}
+
+# 类型 → 首次使用时的默认目录（沿用原硬编码值）
+mf_git_root_default() {
+    case "$1" in
+    gitee) printf '/vol1/1000/Gitee' ;;
+    github) printf '/vol1/1000/GitHub' ;;
+    compose) printf '%s' "${MF_COMPOSE_ROOT_DEFAULT:-/vol1/1000/compose}" ;;
+    *) printf '' ;;
+    esac
+}
+
+# 读取已保存的根目录；未配置输出空串
+mf_git_root_get() {
+    local kind="$1" conf="" val=""
+    conf=$(mf_git_root_conf "$kind") || return 2
+    if [[ -r "$conf" ]]; then
+        val=$(awk -F= '$1 == "GIT_ROOT" { sub(/^[^=]*=/, ""); print; exit }' "$conf" 2>/dev/null)
+        val="${val%\"}"; val="${val#\"}"
+        val="${val%\'}"; val="${val#\'}"
+        while [[ "$val" == */ && "$val" != "/" ]]; do val="${val%/}"; done
+    fi
+    printf '%s' "$val"
+    return 0
+}
+
+# 写入根目录（原子落盘 + 600）
+mf_git_root_set() {
+    local kind="$1" value="$2" conf="" dir="" tmp=""
+    conf=$(mf_git_root_conf "$kind") || { log_error "未知的 Git 根目录类型: $kind"; return 2; }
+    [[ -n "$value" ]] || { log_error "根目录不能为空"; return 2; }
+    [[ "$value" == /* ]] || { log_error "必须是绝对路径: $value"; return 2; }
+    dir="${conf%/*}"
+    mkdir -p "$dir" 2>/dev/null || { log_error "无法创建配置目录: $dir"; return 1; }
+    chmod 700 "$dir" 2>/dev/null
+    tmp=$(mktemp "${conf}.XXXXXX") || { log_error "无法创建临时配置文件"; return 1; }
+    {
+        printf '# mobufan.sh v%s %s\n' "$sh_v" "$(mf_git_root_cn "$kind")"
+        printf '# 格式: GIT_ROOT=/绝对路径（删除本文件或清空即视为未配置）\n'
+        printf 'GIT_ROOT=%s\n' "$value"
+    } >"$tmp" 2>/dev/null || { rm -f "$tmp"; log_error "写入配置失败: $conf"; return 1; }
+    if mv -f "$tmp" "$conf" 2>/dev/null; then
+        chmod 600 "$conf" 2>/dev/null
+        return 0
+    fi
+    rm -f "$tmp"
+    log_error "保存配置失败: $conf"
+    return 1
+}
+
+# 清空某一项配置（删除配置文件）
+mf_git_root_unset() {
+    local kind="$1" conf=""
+    conf=$(mf_git_root_conf "$kind") || return 2
+    rm -f -- "$conf" 2>/dev/null
+    return 0
+}
+
+# 已配置根目录摘要，供 Git 管理页头显示；全部未配置时输出空串
+mf_git_roots_summary() {
+    local kind val label out=""
+    for kind in gitee github compose; do
+        val=$(mf_git_root_get "$kind")
+        [[ -n "$val" ]] || continue
+        case "$kind" in
+        gitee) label="Gitee" ;;
+        github) label="GitHub" ;;
+        compose) label="Compose" ;;
+        esac
+        [[ -n "$out" ]] && out="${out}  |  "
+        out="${out}${label}=${val}"
+    done
+    printf '%s' "$out"
+    return 0
+}
+
+# 取得可用根目录（已配置且目录存在则零询问直接返回）
+# 用法: mf_git_root_ensure <gitee|github|compose> [1=强制重新设置]
+# 结果写入全局 MF_GIT_ROOT_RESULT；返回 0 成功 / 1 失败 / 2 类型错误 / 3 用户取消 / 130 EOF
+mf_git_root_ensure() {
+    local kind="$1" force="${2:-0}" conf="" cn="" def="" cur="" input="" ans="" cur_bad=0
+    conf=$(mf_git_root_conf "$kind") || return 2
+    cn=$(mf_git_root_cn "$kind")
+    def=$(mf_git_root_default "$kind")
+    cur=$(mf_git_root_get "$kind")
+    [[ -n "$cur" && ! -d "$cur" ]] && cur_bad=1
+
+    # 已配置且目录存在：直接使用，不再询问
+    if [[ -n "$cur" ]] && (( cur_bad == 0 )) && [[ "$force" != "1" ]]; then
+        MF_GIT_ROOT_RESULT="$cur"
+        return 0
+    fi
+
+    # 非交互模式：已配置就用，否则用默认目录（存在才落盘），全程不提问
+    if ! mf_is_interactive; then
+        if [[ -n "$cur" ]] && (( cur_bad == 0 )); then
+            MF_GIT_ROOT_RESULT="$cur"
+            return 0
+        fi
+        [[ -d "$def" ]] || { log_error "$cn 未配置且默认目录不存在: $def"; return 1; }
+        mf_git_root_set "$kind" "$def" || return 1
+        MF_GIT_ROOT_RESULT="$def"
+        return 0
+    fi
+
+    while :; do
+        clear
+        echo -e "${gl_zi}>>> 设置${cn}${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        echo -e "${gl_bai}配置文件: ${gl_huang}${conf}${gl_bai}"
+        if [[ -n "$cur" ]]; then
+            if (( cur_bad == 1 )); then
+                echo -e "${gl_bai}当前配置: ${gl_hong}${cur}${gl_bai}  ${gl_hong}[目录不存在]${gl_bai}"
+            else
+                echo -e "${gl_bai}当前配置: ${gl_lv}${cur}${gl_bai}"
+            fi
+            echo -e "${gl_bai}默认目录: ${gl_huang}${def}${gl_bai}"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            echo -e "${gl_bai}回车沿用当前配置，或输入新的绝对路径${gl_bai}"
+            read -r -e -p "$(echo -e "${gl_bai}仓库根目录 (${gl_huang}0${gl_bai} 取消 / ${gl_hong}q${gl_bai} 退出): ")" input || return 130
+            [[ -z "$input" ]] && input="$cur"
+        else
+            echo -e "${gl_bai}首次使用需指定目录，配置会写入上面的文件，下次进入不再询问${gl_bai}"
+            echo -e "${gl_bai}默认目录: ${gl_huang}${def}${gl_bai}"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            read -r -e -p "$(echo -e "${gl_bai}仓库根目录 (回车使用默认 / ${gl_huang}0${gl_bai} 取消 / ${gl_hong}q${gl_bai} 退出): ")" input || return 130
+            [[ -z "$input" ]] && input="$def"
+        fi
+        case "$input" in
+        00 | 000 | 0000) exit_script ;;
+        0) log_warn "已取消"; return 3 ;;
+        q | Q | quit | exit) return 3 ;;
+        esac
+        [[ "$input" == "~"* ]] && input="${HOME}${input#\~}"
+        while [[ "$input" == */ && "$input" != "/" ]]; do input="${input%/}"; done
+        if [[ "$input" != /* ]]; then
+            log_error "请输入绝对路径（以 / 开头）"
+            sleep 1
+            continue
+        fi
+        if [[ ! -d "$input" ]]; then
+            echo -e "${gl_huang}目录不存在: ${input}${gl_bai}"
+            read -r -e -p "$(echo -e "${gl_bai}是否创建？(${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}，默认y): ")" ans || return 130
+            if [[ -z "$ans" || "$ans" =~ ^[Yy]$ ]]; then
+                if ! mkdir -p "$input" 2>/dev/null; then
+                    log_error "创建目录失败: $input"
+                    sleep 1
+                    continue
+                fi
+                log_ok "已创建目录: $input"
+            else
+                continue
+            fi
+        fi
+        if mf_git_root_set "$kind" "$input"; then
+            log_ok "已保存${cn}: ${input}（${conf}）"
+            MF_GIT_ROOT_RESULT="$input"
+            return 0
+        fi
+        log_error "保存失败，请重试"
+        sleep 1
+    done
+}
+
+# 75 数据持久化文件管理 → 10. Git 仓库根目录（可视查看 / 修改 / 清空 / 补建目录）
+mf_git_root_menu() {
+    mf_state_init || return 1
+    local choice kind val conf i input ans created=0 kind_arg
+    local -a kinds=(gitee github compose)
+    while :; do
+        echo -e ""
+        echo -e "${gl_huang}>>> Git 仓库根目录${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        echo -e "${gl_bai}配置目录: ${gl_huang}${MF_GIT_CONF_DIR}${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        i=0
+        for kind in "${kinds[@]}"; do
+            (( i += 1 ))
+            val=$(mf_git_root_get "$kind")
+            conf=$(mf_git_root_conf "$kind")
+            if [[ -z "$val" ]]; then
+                echo -e "  ${gl_bufan}${i}.${gl_bai} $(mf_git_root_cn "$kind")  ${gl_hui}未配置${gl_bai}  ${gl_hui}${conf}${gl_bai}"
+            elif [[ -d "$val" ]]; then
+                echo -e "  ${gl_bufan}${i}.${gl_bai} $(mf_git_root_cn "$kind")  ${gl_lv}${val}${gl_bai}  ${gl_lv}[存在]${gl_bai}"
+            else
+                echo -e "  ${gl_bufan}${i}.${gl_bai} $(mf_git_root_cn "$kind")  ${gl_hong}${val}${gl_bai}  ${gl_hong}[目录缺失]${gl_bai}"
+            fi
+        done
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        echo -e "${gl_lv}1.${gl_bai} 改 Gitee 根目录    ${gl_bufan}2.${gl_bai} 改 GitHub 根目录    ${gl_bufan}3.${gl_bai} 改 Compose 根目录"
+        echo -e "${gl_bufan}4.${gl_bai} 清空某项配置       ${gl_bufan}5.${gl_bai} 补建缺失目录         ${gl_huang}0.${gl_bai} 返回"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" choice || return 130
+        [[ "$choice" == "00" || "$choice" == "000" || "$choice" == "0000" ]] && exit_script
+        case "$choice" in
+        1 | 2 | 3)
+            case "$choice" in
+            1) kind_arg="gitee" ;;
+            2) kind_arg="github" ;;
+            3) kind_arg="compose" ;;
+            esac
+            mf_git_root_ensure "$kind_arg" 1
+            continue
+            ;;
+        4)
+            echo -e "${gl_bai}清空哪一项？${gl_bufan}1${gl_bai}=Gitee  ${gl_bufan}2${gl_bai}=GitHub  ${gl_bufan}3${gl_bai}=Compose  ${gl_huang}0${gl_bai}=取消${gl_bai}"
+            read -r -e -p "$(echo -e "${gl_bai}请输入: ")" input || return 130
+            [[ "$input" == "00" || "$input" == "000" || "$input" == "0000" ]] && exit_script
+            [[ -z "$input" || "$input" == "0" ]] && { log_info "已取消"; continue; }
+            case "$input" in
+            1) kind_arg="gitee" ;;
+            2) kind_arg="github" ;;
+            3) kind_arg="compose" ;;
+            *) handle_invalid_input; continue ;;
+            esac
+            if [[ -z "$(mf_git_root_get "$kind_arg")" ]]; then
+                log_warn "该项本就未配置"
+                continue
+            fi
+            read -r -e -p "$(echo -e "${gl_bai}确认清空 $(mf_git_root_cn "$kind_arg") 配置？(${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" ans || return 130
+            if [[ "$ans" =~ ^[Yy]$ ]]; then
+                if mf_git_root_unset "$kind_arg"; then
+                    log_ok "已清空: $(mf_git_root_conf "$kind_arg")"
+                else
+                    log_error "清空失败"
+                fi
+            elif [[ -z "$ans" || "$ans" =~ ^[Nn]$ ]]; then
+                log_info "已取消"
+            else
+                handle_y_n
+            fi
+            ;;
+        5)
+            created=0
+            for kind in "${kinds[@]}"; do
+                val=$(mf_git_root_get "$kind")
+                [[ -n "$val" ]] || continue
+                [[ -d "$val" ]] && continue
+                if mkdir -p "$val" 2>/dev/null; then
+                    chmod 700 "$val" 2>/dev/null
+                    log_ok "已创建: $val"
+                    (( created += 1 ))
+                else
+                    log_error "创建失败: $val"
+                fi
+            done
+            (( created )) || log_info "没有需要补建的目录"
+            ;;
+        0) return 3 ;;
+        *) handle_invalid_input ;;
+        esac
+    done
+}
+
 #  Git 个人 Docker 项目管理
 # show_git_project_menu /vol1/1000/compose "个人Docker项目管理"
 show_git_project_menu() {
     local base_path="${1:-$(pwd)}"
     local title="$2"
+    local conf_path="$3"
 
     check_directory_empty "$base_path" "$title" "true" || return 1
 
@@ -64015,6 +64306,7 @@ show_git_project_menu() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_bai}当前工作目录: ${gl_huang}$(pwd)${gl_bai}"
         echo -e "${gl_bai}内网 IP 地址: ${gl_huang}$(get_internal_ip)${gl_bai}"
+        [[ -n "$conf_path" ]] && echo -e "${gl_bai}配置文件目录: ${gl_huang}${conf_path}${gl_bai}"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
         local projects
@@ -65108,6 +65400,7 @@ func_git_remote() {
 # 函数：显示 Git脚本
 linux_git_menu() {
     local fast_jump="$1" # 接收第一个参数
+    local git_root="" git_conf="" git_kind="" roots_summary=""
     while true; do
         clear
         if [[ -z "$fast_jump" ]]; then
@@ -65125,6 +65418,8 @@ linux_git_menu() {
             else
                 echo -e "当前项目状态：${gl_hong}不是 Git 仓库${gl_bai}"
             fi
+            roots_summary=$(mf_git_roots_summary)
+            [[ -n "$roots_summary" ]] && echo -e "已配置根目录：${gl_huang}${roots_summary}${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             echo -e "${gl_bufan}1.  ${gl_bai}进入指定目录         ${gl_bufan}2.  ${gl_bai}返回上一级目录"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -65162,18 +65457,33 @@ linux_git_menu() {
         4 | pull | 拉取) git_safe_pull "$@" ;;                              # 拉取当前项目更新
         5) push_all_repos "." "日常更新" "HD-Icons hd-Icons" ;;             # 推送当前所有仓库
         6) pull_all_repos "." ".排除文件" ;;                                # 拉取当前所有仓库
-        7) push_all_repos "/vol1/1000/compose" "日常更新" "HD-Icons" ;;    # 推送所有compose仓库更改
-        8) pull_all_repos "/vol1/1000/compose" ".排除文件" ;;              # 拉取所有compose仓库更新
+        7)
+            mf_git_root_ensure compose || continue
+            push_all_repos "$MF_GIT_ROOT_RESULT" "日常更新" "HD-Icons"
+            ;;                                                              # 推送所有compose仓库更改
+        8)
+            mf_git_root_ensure compose || continue
+            pull_all_repos "$MF_GIT_ROOT_RESULT" ".排除文件"
+            ;;                                                              # 拉取所有compose仓库更新
         11 | gitee-ssh) configure_gitee_ssh || continue ;;                 # Gitee配置SSH
         12 | github-ssh) configure_github_ssh || continue ;;              # GitHub配置SSH
         13 | gitee-new) init_gitee_new_repo || continue ;;                # Gitee新仓库初始化
         14 | github-new) init_github_new_repo || continue ;;              # GitHub新仓库初始化
-        15) show_git_project_menu /vol1/1000/Gitee "Gitee仓库管理" || continue ;;  # Gitee仓库管理
-        16) show_git_project_menu /vol1/1000/GitHub "GitHub仓库管理" || continue ;;  # GitHub仓库管理
+        15)
+            mf_git_root_ensure gitee || continue
+            show_git_project_menu "$MF_GIT_ROOT_RESULT" "Gitee仓库管理" "$(mf_git_root_conf gitee)" || continue
+            ;;                                                              # Gitee仓库管理
+        16)
+            mf_git_root_ensure github || continue
+            show_git_project_menu "$MF_GIT_ROOT_RESULT" "GitHub仓库管理" "$(mf_git_root_conf github)" || continue
+            ;;                                                              # GitHub仓库管理
         17) configure_git_ssh || continue ;;                              # 修改为ssh连接
         18) configure_git_https || continue ;;                            # 修改为https连接
         21) update_git_tag "$@" || continue ;;                             # 更改当前仓库标签
-        22) show_git_project_menu /vol1/1000/compose "个人Docker项目管理" || continue ;;  # 个人Docker项目管理
+        22)
+            mf_git_root_ensure compose || continue
+            show_git_project_menu "$MF_GIT_ROOT_RESULT" "个人Docker项目管理" "$(mf_git_root_conf compose)" || continue
+            ;;                                                              # 个人Docker项目管理
         23) clone_repository || continue ;;                               # Git克隆仓库
         24) clone_compose_repositories || continue ;;                     # 克隆compose仓库
         25) fix_git_safe_directories ;;                                   # 修复Git安全目录权限
