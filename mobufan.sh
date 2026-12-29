@@ -1,5 +1,5 @@
 #!/bin/bash
-sh_v="2.4.4"
+sh_v="2.6.1"
 
 # ===== 统一退出码常量（E01）=====
 readonly MF_EXIT_OK=0
@@ -41081,7 +41081,7 @@ mf_gh_proxy_menu() {
 }
 
 # ===== 数据持久化文件管理（系统工具 75）=====
-# 管理 $MF_STATE_DIR 下的 22 项状态文件，遵循 N06–N09 / N30 / N72
+# 管理 $MF_STATE_DIR 下的 23 项状态文件，遵循 N06–N09 / N30 / N72
 # MF_STATE_FILES_META 五段格式: 名称|期望权限|字段格式|用途|脱敏规则
 # 脱敏规则: none 明文 / field:N 按 | 分段掩码第 N 段 / password= 掩码该前缀行
 #           dir:deny 目录禁止明文查看 / head:N 仅显示前 N 行 / key:K 掩码指定键值
@@ -41107,6 +41107,7 @@ MF_STATE_FILES_META=(
     "smb_cred_<IP>|600|username=/password=|单台 SMB 临时凭据|password="
     "nginx/nginx-ssl.conf|600|KEY=VALUE（MF_SSL_* / MF_PROXY_*）|Nginx 反代上次证书、端口与后端网段|none"
     "nginx/nginx-port.conf|600|KEY=VALUE（服务名=后端端口）|Nginx 反代后端端口记忆（优先于内置预设）|none"
+    "nginx/nginx-compose.conf|600|KEY=VALUE（MF_DOMAIN_PAIRS 多组：域名+端口，用分号分隔；MF_COMPOSE_ROLE 本机角色；MF_SSL_* 基础域名/端口；服务名=基础域名+端口）|Compose 公网基础域名多组、角色与项目映射|none"
     "nginx/|700|状态子目录|Nginx 反代持久化配置目录|dir:deny"
 )
 
@@ -41165,10 +41166,15 @@ mf_state_files_describe() {
                 "$gl_lv" "$name" "$want" "$fmt" "$desc" "$mask" "$reset"
         done
     } | column_if_available
+    echo -e ""
+    echo -e "${gl_huang}补充说明：${gl_bai}"
+    echo -e "${gl_bai}  nginx-compose.conf 中 ${gl_lv}MF_DOMAIN_PAIRS${gl_bai} 为多组公网访问配置，格式 ${gl_lv}域名|端口;域名|端口${gl_bai}（分号分隔，最多 8 组）${gl_bai}"
+    echo -e "${gl_bai}  ${gl_lv}MF_COMPOSE_ROLE${gl_bai} 为本机角色：${gl_lv}nginx${gl_bai}=反代落地机，${gl_lv}remote${gl_bai}=仅运行容器（只记录域名映射）${gl_bai}"
+    echo -e "${gl_bai}  ${gl_lv}服务名=基础域名|端口${gl_bai} 为项目级专属记录，命中时优先于全局多组配置${gl_bai}"
     return 0
 }
 
-# 返回选中项编号（1..22），由调用方按 MF_STATE_FILES_META 解析全部字段
+# 返回选中项编号（1..23），由调用方按 MF_STATE_FILES_META 解析全部字段
 mf_state_files_pick() {
     mf_state_init || return 1
     local entry name want fmt desc mask i=0 choice
@@ -41393,7 +41399,7 @@ mf_state_files_clean_tmp() {
     while IFS= read -r -d '' f; do
         tmp_files+=("$f")
     done < <(find "$MF_STATE_DIR" -maxdepth 2 -type f \
-        \( -name '.paths.*' -o -name '.gh_candidates.*' -o -name '.gh_proxy.*' -o -name 'nginx-ssl.conf.*' -o -name 'nginx-port.conf.*' \) -print0 2>/dev/null)
+        \( -name '.paths.*' -o -name '.gh_candidates.*' -o -name '.gh_proxy.*' -o -name 'nginx-ssl.conf.*' -o -name 'nginx-port.conf.*' -o -name 'nginx-compose.conf.*' -o -name 'compose-domain.conf.*' \) -print0 2>/dev/null)
     if (( ${#tmp_files[@]} == 0 )); then
         log_ok "未发现临时残留文件"
         return 0
@@ -41433,7 +41439,7 @@ mf_state_files_menu() {
             [[ -e "$MF_STATE_DIR/$name" ]] && (( present += 1 ))
         done
         tmp_count=$(find "$MF_STATE_DIR" -maxdepth 2 -type f \
-            \( -name '.paths.*' -o -name '.gh_candidates.*' -o -name '.gh_proxy.*' -o -name 'nginx-ssl.conf.*' -o -name 'nginx-port.conf.*' \) 2>/dev/null | wc -l)
+            \( -name '.paths.*' -o -name '.gh_candidates.*' -o -name '.gh_proxy.*' -o -name 'nginx-ssl.conf.*' -o -name 'nginx-port.conf.*' -o -name 'nginx-compose.conf.*' -o -name 'compose-domain.conf.*' \) 2>/dev/null | wc -l)
         echo -e "${gl_bai}状态目录: ${gl_lv}${MF_STATE_DIR}${gl_bai}"
         echo -e "${gl_bai}已登记文件: ${gl_lv}${present}${gl_bai}/${gl_lv}$(( ${#MF_STATE_FILES_META[@]} - 1 ))${gl_bai}    ${gl_bai}临时残留: ${gl_hui}${tmp_count}${gl_bai}"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -41444,7 +41450,7 @@ mf_state_files_menu() {
         echo -e "${gl_bufan}5.${gl_bai} 清理临时残留文件"
         echo -e "${gl_bufan}6.${gl_bai} 打包备份状态目录"
         echo -e "${gl_bufan}7.${gl_bai} 从备份包恢复（覆盖现有配置，高危）"
-        echo -e "${gl_bufan}8.${gl_bai} 查看 22 项状态文件说明与格式"
+        echo -e "${gl_bufan}8.${gl_bai} 查看 23 项状态文件说明与格式"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.${gl_bai} 返回系统工具    ${gl_hong}00.${gl_bai} 退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -41519,7 +41525,7 @@ mf_state_files_menu() {
             ;;
         8)
             echo -e ""
-            echo -e "${gl_huang}>>> 22 项状态文件说明与格式${gl_bai}"
+            echo -e "${gl_huang}>>> 23 项状态文件说明与格式${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             mf_state_files_describe
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -49073,6 +49079,620 @@ show_inner_url() {
     echo -e "${gl_bai}服务访问链接：${gl_lv}http://${ip}:${port}${gl_bai}"
 }
 
+# 解析 compose 文件首个 HOST:PORT 映射，输出：内网IP 端口（与 show_inner_url 同源）
+mf_compose_inner_url_parts() {
+    local yml="${1:-docker-compose.yml}" port="" ip=""
+    [[ -f "$yml" ]] || return 1
+    port=$(awk '
+    match($0, /-[[:space:]]*"?([0-9]+):[0-9]+/) {
+      split(substr($0, RSTART, RLENGTH), a, /:/);
+      gsub(/[^0-9]/, "", a[1]);
+      print a[1]; exit
+    }' "$yml" 2>/dev/null)
+    [[ -n "$port" ]] || return 1
+    ip=$(get_internal_ip)
+    [[ -n "$ip" ]] || ip=$(hostname -I 2>/dev/null | awk '{print $1}')
+    [[ -n "$ip" ]] || return 1
+    printf '%s %s' "$ip" "$port"
+    return 0
+}
+
+# 查找 Compose 项目对应的 Nginx 反代配置，输出：配置文件路径 域名 监听端口
+mf_compose_find_domain_conf() {
+    local svc="$1" f="" domain="" port=""
+    [[ -n "$svc" && -d /etc/nginx/conf.d ]] || return 1
+    for f in "/etc/nginx/conf.d/${svc}.conf" "/etc/nginx/conf.d/${svc}."*.conf; do
+        [[ -f "$f" ]] || continue
+        domain=$(grep -m1 -E '^[[:space:]]*server_name[[:space:]]+[^;]+;' "$f" 2>/dev/null | awk '{print $2}' | tr -d ';')
+        [[ -n "$domain" ]] || continue
+        port=$(grep -m1 -E '^[[:space:]]*listen[[:space:]]+[0-9]+[[:space:]]+ssl' "$f" 2>/dev/null | awk '{print $2}')
+        printf '%s %s %s' "$f" "$domain" "${port:-443}"
+        return 0
+    done
+    return 1
+}
+
+# 非 Nginx 服务器场景的 Compose 公网配置：$(mf_state_dir)/nginx/nginx-compose.conf
+# 全局默认键：MF_SSL_BASE_DOMAIN / MF_PROXY_LISTEN_PORT
+# 项目覆盖键：服务名=基础域名|外网端口（如 pansou=example.com|888）
+# 优先级：本机 Nginx 实际 conf > nginx-ssl.conf（全局） > nginx-compose.conf 项目记录 > nginx-compose.conf 全局默认
+mf_compose_conf_path() {
+    local new_conf old_conf
+    if [[ -n "${MF_COMPOSE_CONF:-}" ]]; then
+        printf '%s' "$MF_COMPOSE_CONF"
+        return 0
+    fi
+    new_conf="$(mf_state_dir)/nginx/nginx-compose.conf"
+    old_conf="$(mf_state_dir)/nginx/compose-domain.conf"
+    if [[ ! -e "$new_conf" && -f "$old_conf" ]]; then
+        mkdir -p "$(dirname "$new_conf")" 2>/dev/null && chmod 700 "$(dirname "$new_conf")" 2>/dev/null
+        if mv -f "$old_conf" "$new_conf" 2>/dev/null; then
+            chmod 600 "$new_conf" 2>/dev/null || true
+        fi
+    fi
+    printf '%s' "$new_conf"
+}
+
+mf_compose_conf_get() {
+    local key="$1" conf line k v
+    conf=$(mf_compose_conf_path)
+    [[ -f "$conf" ]] || return 1
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        line="${line//$'\r'/}"
+        [[ "$line" =~ ^[[:space:]]*([A-Za-z0-9_-]+)=(.*)$ ]] || continue
+        k="${BASH_REMATCH[1]}"; v="${BASH_REMATCH[2]}"
+        [[ "$k" == "$key" ]] || continue
+        printf '%s' "$v"
+        return 0
+    done < "$conf"
+    return 1
+}
+
+mf_compose_conf_set() {
+    local key="$1" val="$2" conf tmp dir line k
+    local -A data=()
+    [[ "$key" =~ ^[A-Za-z0-9_-]+$ ]] || { log_error "无效的配置键：$key"; return 1; }
+    [[ "$val" != *=* && "$val" != *$'\n'* ]] || { log_error "无效的配置值：$val"; return 1; }
+    conf=$(mf_compose_conf_path)
+    dir=$(dirname "$conf")
+    mkdir -p "$dir" || { log_error "创建状态目录失败：$dir"; return 1; }
+    chmod 700 "$dir" 2>/dev/null || true
+    if [[ -f "$conf" ]]; then
+        while IFS= read -r line || [[ -n "$line" ]]; do
+            line="${line//$'\r'/}"
+            [[ "$line" =~ ^[[:space:]]*([A-Za-z0-9_-]+)=(.*)$ ]] || continue
+            data["${BASH_REMATCH[1]}"]="${BASH_REMATCH[2]}"
+        done < "$conf"
+    fi
+    data["$key"]="$val"
+    tmp=$(mktemp "${conf}.XXXXXX") || { log_error "创建临时状态文件失败"; return 1; }
+    {
+        while IFS= read -r k; do
+            printf '%s=%s\n' "$k" "${data[$k]}"
+        done < <(printf '%s\n' "${!data[@]}" | sort)
+        :
+    } > "$tmp" || { rm -f "$tmp"; log_error "写入 Compose 公网状态文件失败"; return 1; }
+    chmod 600 "$tmp"
+    mv -f "$tmp" "$conf" || { rm -f "$tmp"; log_error "保存 Compose 公网状态文件失败"; return 1; }
+    return 0
+}
+
+mf_compose_conf_del() {
+    local key="$1" conf tmp line k
+    conf=$(mf_compose_conf_path)
+    [[ -f "$conf" ]] || return 1
+    tmp=$(mktemp "${conf}.XXXXXX") || { log_error "创建临时状态文件失败"; return 1; }
+    {
+        while IFS= read -r line || [[ -n "$line" ]]; do
+            line="${line//$'\r'/}"
+            [[ "$line" =~ ^[[:space:]]*([A-Za-z0-9_-]+)= ]] || continue
+            k="${BASH_REMATCH[1]}"
+            [[ "$k" == "$key" ]] && continue
+            printf '%s\n' "$line"
+        done < "$conf"
+        :
+    } > "$tmp" || { rm -f "$tmp"; log_error "写入状态文件失败"; return 1; }
+    chmod 600 "$tmp"
+    mv -f "$tmp" "$conf" || { rm -f "$tmp"; log_error "保存状态文件失败"; return 1; }
+    return 0
+}
+
+# 项目级域名记录封装：读取/写入/删除 服务名=基础域名|外网端口
+mf_compose_domain_record_get() {
+    local val=""
+    val=$(mf_compose_conf_get "$1") || return 1
+    [[ "$val" =~ ^([^|]+)\|([0-9]+)$ ]] || return 1
+    printf '%s %s' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
+}
+
+# 多组公网访问配置：存储于 nginx-compose.conf 的 MF_DOMAIN_PAIRS
+# 格式：域名1|端口1;域名2|端口2（分号分隔，最多 8 组）
+mf_compose_pairs_get() {
+    local val=""
+    val=$(mf_compose_conf_get MF_DOMAIN_PAIRS 2>/dev/null) || val=""
+    # 兼容 2.5.0 之前的单值键：首次读取时自动并入多组列表
+    if [[ -z "$val" ]]; then
+        local legacy_base="" legacy_port=""
+        legacy_base=$(mf_compose_conf_get MF_SSL_BASE_DOMAIN 2>/dev/null) || legacy_base=""
+        legacy_port=$(mf_compose_conf_get MF_PROXY_LISTEN_PORT 2>/dev/null) || legacy_port=""
+        if [[ -n "$legacy_base" ]]; then
+            [[ "$legacy_port" =~ ^[0-9]+$ ]] && (( 10#$legacy_port >= 1 && 10#$legacy_port <= 65535 )) || legacy_port="443"
+            mf_compose_conf_set MF_DOMAIN_PAIRS "${legacy_base}|${legacy_port}" >/dev/null 2>&1
+            val="${legacy_base}|${legacy_port}"
+        fi
+    fi
+    [[ -n "$val" ]] || return 1
+    printf '%s' "$val"
+}
+
+# 解析多组配置为「域名 端口」逐行输出
+mf_compose_pairs_list() {
+    local raw="" item domain port
+    raw=$(mf_compose_pairs_get) || return 1
+    local IFS=';'
+    for item in $raw; do
+        [[ -n "$item" ]] || continue
+        domain="${item%%|*}"
+        port="${item##*|}"
+        [[ "$domain" == "$item" ]] && port="443"
+        [[ "$port" =~ ^[0-9]+$ ]] || continue
+        printf '%s %s\n' "$domain" "$port"
+    done
+    return 0
+}
+
+# 追加一组「基础域名|外网端口」，返回 0 成功；重复组自动忽略
+mf_compose_pairs_add() {
+    local domain="$1" port="$2" raw="" item
+    [[ "$domain" =~ ^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$ ]] || { log_error "基础域名格式不合法：$domain"; return 1; }
+    [[ "$port" =~ ^[0-9]+$ ]] && (( 10#$port >= 1 && 10#$port <= 65535 )) || { log_error "外网访问端口不合法：$port"; return 1; }
+    raw=$(mf_compose_pairs_get) || raw=""
+    local IFS=';'
+    for item in $raw; do
+        [[ -n "$item" ]] || continue
+        if [[ "$item" == "${domain}|${port}" ]]; then
+            log_warn "该组已存在，已忽略：${domain}|${port}"
+            return 0
+        fi
+    done
+    local count=0
+    for item in $raw; do
+        [[ -n "$item" ]] && count=$((count + 1))
+    done
+    if (( count >= 8 )); then
+        log_error "最多支持 8 组公网访问配置，当前已有 ${count} 组"
+        return 1
+    fi
+    if [[ -n "$raw" ]]; then
+        raw="${raw};${domain}|${port}"
+    else
+        raw="${domain}|${port}"
+    fi
+    mf_compose_conf_set MF_DOMAIN_PAIRS "$raw"
+}
+
+# 删除指定序号的组（序号从 1 开始），返回 0 成功
+mf_compose_pairs_del() {
+    local idx="$1" raw="" item count=0 new_raw="" i=0
+    raw=$(mf_compose_pairs_get) || { log_warn "尚未配置任何公网访问组"; return 1; }
+    local IFS=';'
+    for item in $raw; do
+        [[ -n "$item" ]] || continue
+        count=$((count + 1))
+    done
+    if ! [[ "$idx" =~ ^[0-9]+$ ]] || (( 10#$idx < 1 || 10#$idx > count )); then
+        log_error "序号无效（当前共 ${count} 组）"
+        return 1
+    fi
+    i=0
+    for item in $raw; do
+        [[ -n "$item" ]] || continue
+        i=$((i + 1))
+        (( i == 10#$idx )) && continue
+        if [[ -n "$new_raw" ]]; then
+            new_raw="${new_raw};${item}"
+        else
+            new_raw="$item"
+        fi
+    done
+    if [[ -z "$new_raw" ]]; then
+        mf_compose_conf_del MF_DOMAIN_PAIRS
+    else
+        mf_compose_conf_set MF_DOMAIN_PAIRS "$new_raw"
+    fi
+}
+
+mf_compose_domain_record_set() {
+    local svc="$1" domain="$2" port="$3"
+    [[ "$svc" =~ ^[A-Za-z0-9_-]+$ ]] || { log_error "无效的服务名：$svc"; return 1; }
+    [[ "$domain" =~ ^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$ ]] || { log_error "基础域名格式不合法：$domain"; return 1; }
+    [[ "$port" =~ ^[0-9]+$ ]] && (( 10#$port >= 1 && 10#$port <= 65535 )) || { log_error "外网访问端口不合法：$port"; return 1; }
+    mf_compose_conf_set "$svc" "${domain}|${port}"
+}
+
+mf_compose_domain_record_del() {
+    mf_compose_conf_del "$1"
+}
+
+# 解析全局基础域名与外网端口：nginx-ssl.conf 级别更高，其次 nginx-compose.conf；端口缺省 443
+mf_compose_effective_domain_port() {
+    local base="" port=""
+    base=$(mf_nginx_ssl_conf_get MF_SSL_BASE_DOMAIN)
+    [[ -z "$base" ]] && base=$(mf_compose_conf_get MF_SSL_BASE_DOMAIN)
+    port=$(mf_nginx_ssl_conf_get MF_PROXY_LISTEN_PORT)
+    [[ -z "$port" ]] && port=$(mf_compose_conf_get MF_PROXY_LISTEN_PORT)
+    [[ "$port" =~ ^[0-9]+$ ]] && (( 10#$port >= 1 && 10#$port <= 65535 )) || port=""
+    printf '%s %s' "$base" "$port"
+}
+# 统一生成公网访问链接：本机 Nginx 实际 conf > 项目记录 > 全局多组基础域名/端口
+# 单条时输出单行；多组时逐行输出（每行一个链接）
+mf_compose_public_urls() {
+    local svc="$1" found="" domain="" port="" rec="" eff="" url="" line=""
+    if found=$(mf_compose_find_domain_conf "$svc"); then
+        read -r _ domain port <<< "$found"
+        url="https://${domain}"
+        [[ "$port" != "443" ]] && url="${url}:${port}"
+        printf '%s\n' "$url"
+        return 0
+    fi
+    if rec=$(mf_compose_domain_record_get "$svc"); then
+        read -r domain port <<< "$rec"
+        url="https://${svc}.${domain}"
+        [[ "$port" != "443" ]] && url="${url}:${port}"
+        printf '%s\n' "$url"
+        return 0
+    fi
+    # nginx-ssl.conf 单组排最前（级别更高），其余多组依次追加
+    local emitted=0
+    eff=$(mf_compose_effective_domain_port)
+    read -r domain port <<< "$eff"
+    if [[ -n "$domain" ]]; then
+        url="https://${svc}.${domain}"
+        port="${port:-443}"
+        [[ "$port" != "443" ]] && url="${url}:${port}"
+        printf '%s\n' "$url"
+        emitted=1
+    fi
+    while read -r domain port; do
+        [[ -n "$domain" ]] || continue
+        # 跳过与首组重复的项
+        if (( emitted == 1 )) && [[ "$domain" == "${eff%% *}" ]] && [[ "$port" == "${eff##* }" ]]; then
+            continue
+        fi
+        url="https://${svc}.${domain}"
+        [[ "$port" != "443" ]] && url="${url}:${port}"
+        printf '%s\n' "$url"
+        emitted=1
+    done < <(mf_compose_pairs_list 2>/dev/null)
+    (( emitted == 1 )) && return 0
+    return 1
+}
+
+# 兼容旧调用：返回第一条公网链接
+mf_compose_public_url() {
+    local line=""
+    line=$(mf_compose_public_urls "$1" 2>/dev/null) || return 1
+    [[ -n "$line" ]] || return 1
+    printf '%s' "${line%%$'\n'*}"
+}
+
+# 判断本机是否为 Compose 项目的反代落地机：装了 nginx 不等于就是反代机
+# 判据一：/etc/nginx/conf.d 下已有本项目的反代配置
+# 判据二：nginx-ssl.conf 记录过本机证书（说明本机跑过反代向导）
+mf_compose_is_proxy_host() {
+    local svc="${1:-}" cert=""
+    command -v nginx &>/dev/null || return 1
+    if [[ -n "$svc" ]] && mf_compose_find_domain_conf "$svc" >/dev/null 2>&1; then
+        return 0
+    fi
+    cert=$(mf_nginx_ssl_conf_get MF_SSL_CERT 2>/dev/null) || cert=""
+    [[ -n "$cert" ]] && return 0
+    return 1
+}
+
+# 本机角色：nginx=本机作为反代落地机；remote=本机仅运行容器，域名/端口只做本地记录
+# 已显式写入 MF_COMPOSE_ROLE 时以其为准，否则按 mf_compose_is_proxy_host 自动判定
+mf_compose_role_get() {
+    local role=""
+    role=$(mf_compose_conf_get MF_COMPOSE_ROLE 2>/dev/null) || role=""
+    case "$role" in
+        nginx|remote) printf '%s' "$role"; return 0 ;;
+    esac
+    if mf_compose_is_proxy_host "${1:-}"; then
+        printf 'nginx'
+    else
+        printf 'remote'
+    fi
+}
+
+mf_compose_role_set() {
+    local role="$1"
+    case "$role" in
+        nginx|remote) ;;
+        *) log_error "无效的本机角色：$role"; return 1 ;;
+    esac
+    mf_compose_conf_set MF_COMPOSE_ROLE "$role"
+}
+
+# 本机角色是否已被显式指定（未指定时才在进入 Compose 菜单时自动提示一次）
+mf_compose_role_is_explicit() {
+    local role=""
+    role=$(mf_compose_conf_get MF_COMPOSE_ROLE 2>/dev/null) || role=""
+    case "$role" in
+        nginx|remote) return 0 ;;
+    esac
+    return 1
+}
+
+# 是否已配置全局公网基础域名（nginx-ssl.conf 优先，其次 nginx-compose.conf 多组）
+mf_compose_has_base_domain() {
+    local base=""
+    base=$(mf_nginx_ssl_conf_get MF_SSL_BASE_DOMAIN 2>/dev/null) || base=""
+    [[ -n "$base" ]] && return 0
+    base=$(mf_compose_conf_get MF_SSL_BASE_DOMAIN 2>/dev/null) || base=""
+    [[ -n "$base" ]] && return 0
+    mf_compose_pairs_list >/dev/null 2>&1 && return 0
+    return 1
+}
+
+# 进入 Compose 项目菜单时配置公网基础域名 / 外网端口 / 本机角色（可管理多组）
+# 持久化到 nginx-compose.conf；优先级：nginx-ssl.conf > nginx-compose.conf
+mf_compose_setup_menu_domain() {
+    local svc="${1:-}" role="" choice="" input="" domain="" port="" idx="" line=""
+    while true; do
+        role=$(mf_compose_role_get "$svc")
+        echo -e ""
+        echo -e "${gl_huang}>>> 公网访问配置（基础域名 / 外网端口 / 本机角色）${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        if [[ "$role" == "nginx" ]]; then
+            echo -e "${gl_bai}本机角色：${gl_lv}反代落地机${gl_bai}（21 添加域名访问会在本机生成 Nginx 反代配置）"
+        else
+            echo -e "${gl_bai}本机角色：${gl_lv}仅运行容器${gl_bai}（21 只记录域名与端口映射，反代由其它机器/路由器完成）"
+        fi
+        echo -e "${gl_huang}已配置的公网访问组：${gl_bai}"
+        local shown=0
+        while read -r domain port; do
+            [[ -n "$domain" ]] || continue
+            shown=$((shown + 1))
+            echo -e "  ${gl_hui}[${shown}]${gl_bai} ${gl_lv}https://${svc}.${domain}${gl_bai}${port:+:${gl_bai}${port}${gl_bai}}"
+        done < <(mf_compose_pairs_list 2>/dev/null)
+        (( shown == 0 )) && echo -e "  ${gl_hui}（暂无，回车完成即可使用默认 443）${gl_bai}"
+        local ssl_base="" ssl_port=""
+        ssl_base=$(mf_nginx_ssl_conf_get MF_SSL_BASE_DOMAIN 2>/dev/null) || ssl_base=""
+        ssl_port=$(mf_nginx_ssl_conf_get MF_PROXY_LISTEN_PORT 2>/dev/null) || ssl_port=""
+        if [[ -n "$ssl_base" ]]; then
+            echo -e "${gl_hui}nginx-ssl.conf 已指定（级别更高，排最前）：${ssl_base}${ssl_port:+:${ssl_port}}${gl_bai}"
+        fi
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        echo -e "${gl_bufan}1.${gl_bai} 添加基础域名与端口      ${gl_bufan}2.${gl_bai} 删除指定组"
+        echo -e "${gl_bufan}3.${gl_bai} 清空全部组             ${gl_bufan}4.${gl_bai} 设置本机角色"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        echo -e "${gl_huang}0.${gl_bai} 完成返回"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" choice || return 130
+        case "$choice" in
+            1)
+                echo -e ""
+                read -r -e -p "$(echo -e "${gl_bai}请输入基础域名（如 ${gl_huang}example.com${gl_bai}）: ")" domain || return 130
+                [[ -z "$domain" ]] && { log_warn "未输入基础域名，已跳过"; continue; }
+                domain="${domain// /}"
+                domain="${domain#https://}"; domain="${domain#http://}"
+                domain="${domain%%/*}"; domain="${domain%%:*}"
+                read -r -e -p "$(echo -e "${gl_bai}请输入外网访问端口（默认 ${gl_huang}443${gl_bai}）: ")" port || return 130
+                port="${port:-443}"
+                if mf_compose_pairs_add "$domain" "$port"; then
+                    log_ok "已添加：https://${svc}.${domain}${port:+:${port}}"
+                fi
+                echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+                ;;
+            2)
+                if ! mf_compose_pairs_list >/dev/null 2>&1; then
+                    log_warn "尚未配置任何组"
+                    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+                    continue
+                fi
+                read -r -e -p "$(echo -e "${gl_bai}请输入要删除的组序号（${gl_huang}0${gl_bai}返回）: ")" idx || return 130
+                [[ "$idx" == "0" ]] && continue
+                if mf_compose_pairs_del "$idx"; then
+                    log_ok "已删除第 ${idx} 组"
+                fi
+                echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+                ;;
+            3)
+                if mf_compose_conf_get MF_DOMAIN_PAIRS >/dev/null 2>&1; then
+                    read -r -e -p "$(echo -e "${gl_bai}确认清空全部公网访问组？ (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" input || return 130
+                    if [[ "$input" =~ ^[Yy]$ ]]; then
+                        mf_compose_conf_del MF_DOMAIN_PAIRS
+                        log_ok "已清空全部公网访问组"
+                    else
+                        log_info "已取消清空"
+                    fi
+                else
+                    log_warn "尚未配置任何组"
+                fi
+                echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+                ;;
+            4)
+                echo -e ""
+                read -r -e -p "$(echo -e "${gl_bai}请选择本机角色（${gl_lv}1${gl_bai}=反代落地机  ${gl_huang}2${gl_bai}=仅运行容器，回车沿用 ${gl_lv}${role}${gl_bai}）: ")" input || return 130
+                case "$input" in
+                    1) mf_compose_role_set nginx && log_ok "本机角色：反代落地机" ;;
+                    2) mf_compose_role_set remote && log_ok "本机角色：仅运行容器" ;;
+                    "") log_info "本机角色未变更：$role" ;;
+                    *) log_warn "角色输入无效，保持：$role" ;;
+                esac
+                echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+                ;;
+            0)
+                return 0
+                ;;
+            00|000|0000)
+                exit_script
+                ;;
+            *)
+                handle_invalid_input
+                ;;
+        esac
+    done
+}
+
+# 21 添加域名访问：预填项目名与内网后端地址后调用反代向导(纯转发)
+mf_compose_add_domain() {
+    local svc="$1" parsed="" inner_ip="" inner_port=""
+    if parsed=$(mf_compose_inner_url_parts "docker-compose.yml"); then
+        read -r inner_ip inner_port <<< "$parsed"
+    fi
+    MF_PROXY_PRESET_PREFIX="$svc"
+    [[ -n "$inner_ip" ]] && MF_PROXY_PRESET_BACKEND_IP="$inner_ip"
+    [[ -n "$inner_port" ]] && MF_PROXY_PRESET_BACKEND_PORT="$inner_port"
+    echo -e ""
+    echo -e "${gl_bai}域名前缀默认值：${gl_lv}${svc}${gl_bai}（回车沿用，可手动修改）"
+    [[ -n "$inner_ip" && -n "$inner_port" ]] && echo -e "${gl_bai}后端地址默认值：${gl_lv}http://${inner_ip}:${inner_port}${gl_bai}"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    mf_nginx_proxy_wizard domain
+}
+
+# 21 添加域名访问（非 Nginx 服务器）：只定义基础域名与外网访问端口，自动拼接并记录公网链接
+mf_compose_add_domain_light() {
+    local svc="$1" rec="" eff="" eff_base="" eff_port="" saved_base="" saved_port="" input="" base_domain="" port="" url="" ssl_base="" ssl_port=""
+    if rec=$(mf_compose_domain_record_get "$svc"); then
+        read -r saved_base saved_port <<< "$rec"
+    fi
+    eff=$(mf_compose_effective_domain_port)
+    read -r eff_base eff_port <<< "$eff"
+    [[ -z "$saved_base" ]] && saved_base="$eff_base"
+    [[ -z "$saved_port" ]] && saved_port="$eff_port"
+    ssl_base=$(mf_nginx_ssl_conf_get MF_SSL_BASE_DOMAIN)
+    ssl_port=$(mf_nginx_ssl_conf_get MF_PROXY_LISTEN_PORT)
+    [[ "$saved_port" =~ ^[0-9]+$ ]] && (( 10#$saved_port >= 1 && 10#$saved_port <= 65535 )) || saved_port="443"
+
+    echo -e ""
+    echo -e "${gl_huang}>>> 添加域名访问（仅记录公网域名映射）${gl_bai}"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    echo -e "${gl_hui}当前机器不承担反代，不在本机生成 Nginx 配置；只定义基础域名与外网访问端口${gl_bai}"
+    [[ -n "$saved_base" ]] && echo -e "${gl_bai}上次基础域名：${gl_lv}${saved_base}${gl_bai}（回车沿用）"
+    read -r -e -p "$(echo -e "${gl_bai}请输入基础域名（如 ${gl_huang}example.com${gl_bai}，自动拼接 ${gl_huang}${svc}.基础域名${gl_bai}，${gl_huang}0${gl_bai}返回）: ")" input || return 130
+    [[ "$input" == "0" ]] && return 3
+    [[ "$input" == "00" || "$input" == "000" || "$input" == "0000" ]] && { exit_script; return 130; }
+    base_domain="${input:-$saved_base}"
+    base_domain="${base_domain// /}"
+    base_domain="${base_domain#https://}"
+    base_domain="${base_domain#http://}"
+    base_domain="${base_domain%%/*}"
+    base_domain="${base_domain%%:*}"
+    [[ "$base_domain" =~ ^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$ ]] || { log_error "基础域名格式不合法：${input:-$saved_base}"; return 1; }
+
+    read -r -e -p "$(echo -e "${gl_bai}请输入外网访问端口（默认 ${gl_huang}${saved_port}${gl_bai}，回车沿用，${gl_huang}0${gl_bai}返回）: ")" input || return 130
+    [[ "$input" == "0" ]] && return 3
+    [[ "$input" == "00" || "$input" == "000" || "$input" == "0000" ]] && { exit_script; return 130; }
+    port="${input:-$saved_port}"
+    [[ "$port" =~ ^[0-9]+$ ]] && (( 10#$port >= 1 && 10#$port <= 65535 )) || { log_error "外网访问端口不合法：$port"; return 1; }
+
+    mf_compose_domain_record_set "$svc" "$base_domain" "$port" || return 1
+    if [[ -z "$ssl_base" ]]; then
+        mf_compose_conf_set MF_SSL_BASE_DOMAIN "$base_domain" || log_warn "未能记住基础域名（不影响本次记录）"
+    fi
+    if [[ -z "$ssl_port" ]]; then
+        mf_compose_conf_set MF_PROXY_LISTEN_PORT "$port" || log_warn "未能记住外网端口（不影响本次记录）"
+    fi
+    mf_compose_pairs_add "$base_domain" "$port" >/dev/null 2>&1 || true
+    url="https://${svc}.${base_domain}"
+    [[ "$port" != "443" ]] && url="${url}:${port}"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    log_ok "已记录公网访问链接：${url}"
+    echo -e "${gl_hui}映射记录：${gl_huang}$(mf_compose_conf_path)${gl_bai}"
+    if [[ -n "$ssl_base" || -n "$ssl_port" ]]; then
+        echo -e "${gl_hui}全局默认由 nginx-ssl.conf 指定（级别更高），本次仅写入该项目记录${gl_bai}"
+    fi
+    echo -e "${gl_hui}请在 Nginx 服务器或路由器上按此域名与端口配置反代/转发${gl_bai}"
+    return 0
+}
+
+# 22 删除域名访问：默认选中当前项目反代配置或域名记录，回车即删，兼容手动输入路径
+mf_compose_del_domain() {
+    local svc="$1" found="" conf="" domain="" port="" input="" rec="" rec_base="" rec_port="" url="" eff="" eff_base="" eff_port=""
+    echo -e ""
+    echo -e "${gl_huang}>>> 删除域名访问${gl_bai}"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    if found=$(mf_compose_find_domain_conf "$svc"); then
+        read -r conf domain port <<< "$found"
+        echo -e "${gl_bai}当前项目反代域名：${gl_lv}${domain}${gl_bai}"
+        echo -e "${gl_bai}默认配置文件：${gl_huang}${conf}${gl_bai}"
+        read -r -e -p "$(echo -e "${gl_bai}回车删除该配置，或输入其他配置文件路径（${gl_huang}0${gl_bai}返回）: ")" input || return 130
+    elif rec=$(mf_compose_domain_record_get "$svc"); then
+        read -r rec_base rec_port <<< "$rec"
+        url="https://${svc}.${rec_base}"
+        [[ "$rec_port" != "443" ]] && url="${url}:${rec_port}"
+        echo -e "${gl_bai}当前项目公网域名：${gl_lv}${url}${gl_bai}"
+        echo -e "${gl_hui}当前机器不承担反代，回车删除该域名映射记录${gl_bai}"
+        read -r -e -p "$(echo -e "${gl_bai}回车删除该记录，或输入其他配置文件路径（${gl_huang}0${gl_bai}返回）: ")" input || return 130
+        [[ "$input" == "0" ]] && return 3
+        [[ "$input" == "00" || "$input" == "000" || "$input" == "0000" ]] && { exit_script; return 130; }
+        if [[ -z "$input" ]]; then
+            mf_compose_domain_record_del "$svc" || { log_error "删除域名记录失败"; return 1; }
+            log_ok "已删除域名访问记录：$url"
+            return 0
+        fi
+    else
+        eff=$(mf_compose_effective_domain_port)
+        read -r eff_base eff_port <<< "$eff"
+        if [[ -n "$eff_base" ]]; then
+            echo -e "${gl_bai}当前公网链接由全局基础域名拼接：${gl_lv}https://${svc}.${eff_base}:${eff_port:-443}${gl_bai}"
+            echo -e "${gl_hui}来源优先级：nginx-ssl.conf > nginx-compose.conf；如需清除请手动编辑对应文件${gl_bai}"
+        fi
+        log_warn "未找到项目 ${svc} 对应的反代配置或单独域名记录"
+        read -r -e -p "$(echo -e "${gl_bai}请输入要删除的配置文件路径（${gl_huang}0${gl_bai}返回）: ")" input || return 130
+    fi
+    [[ "$input" == "0" ]] && return 3
+    [[ "$input" == "00" || "$input" == "000" || "$input" == "0000" ]] && { exit_script; return 130; }
+    input="${input:-$conf}"
+    [[ -n "$input" && -f "$input" ]] || { log_error "配置文件不存在：$input"; return 1; }
+    rm -f "$input" || { log_error "删除失败：$input"; return 1; }
+    log_ok "已删除配置文件：$input"
+    mf_compose_domain_record_del "$svc" 2>/dev/null || true
+    if command -v nginx &>/dev/null; then
+        if nginx -t &>/dev/null; then
+            mf_service_ctl nginx reload || log_warn "Nginx 重载失败，请手动执行 nginx -s reload"
+        else
+            log_warn "Nginx 语法检测未通过，请手动排查"
+        fi
+    fi
+    return 0
+}
+
+# 23/24 允许或阻止 IP+端口访问：默认带入当前项目的内网端口与 IP
+mf_compose_port_access() {
+    local svc="$1" action="$2" parsed="" inner_ip="" inner_port="" input_port="" input_ip="" tip=""
+    if parsed=$(mf_compose_inner_url_parts "docker-compose.yml"); then
+        read -r inner_ip inner_port <<< "$parsed"
+    fi
+    echo -e ""
+    if [[ "$action" == "allow" ]]; then
+        echo -e "${gl_huang}>>> 允许IP+端口访问${gl_bai}"
+    else
+        echo -e "${gl_huang}>>> 阻止IP+端口访问${gl_bai}"
+    fi
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    tip="请输入端口号（${gl_huang}0${gl_bai}返回）: "
+    if [[ -n "$inner_port" ]]; then
+        echo -e "${gl_bai}默认端口：${gl_lv}${inner_port}${gl_bai}（回车沿用，可手动修改）"
+        tip="请输入端口号（默认 ${gl_huang}${inner_port}${gl_bai}，${gl_huang}0${gl_bai}返回）: "
+    fi
+    read -r -e -p "$(echo -e "${gl_bai}${tip}")" input_port || return 130
+    [[ "$input_port" == "0" ]] && return 3
+    [[ "$input_port" == "00" || "$input_port" == "000" || "$input_port" == "0000" ]] && { exit_script; return 130; }
+    input_port="${input_port:-$inner_port}"
+    [[ "$input_port" =~ ^[0-9]+$ ]] && (( input_port >= 1 && input_port <= 65535 )) || { log_error "端口号不合法：$input_port"; return 1; }
+    input_ip="${inner_ip:-$(get_internal_ip)}"
+    [[ -n "$input_ip" ]] || { log_error "未获取到本机内网 IP"; return 1; }
+    if [[ "$action" == "allow" ]]; then
+        clear_host_port_rules "$input_port" "$input_ip"
+    else
+        block_host_port "$input_port" "$input_ip"
+    fi
+    return 0
+}
+
 show_compose_status() {
     local input="${1:-${COMPOSE_FILE:-}}" file="" cmd=()
     local on="" off=""
@@ -49140,10 +49760,18 @@ show_compose_status() {
 
 # 函数：显示Compose命令菜单
 show_compose_commands_menu() {
-    local current_dir
+    local current_dir="" public_url="" public_found="" rc=0 setup_done=0
     current_dir="$(pwd)"
     while true; do
         clear
+        if [[ "$setup_done" -eq 0 ]]; then
+            setup_done=1
+            # 仅首次进入且本机不承担反代时提示一次；之后统一用 25 号菜单项修改
+            if ! mf_compose_role_is_explicit && ! mf_compose_has_base_domain \
+                && [[ "$(mf_compose_role_get "$(basename "$PWD")")" != "nginx" ]]; then
+                mf_compose_setup_menu_domain "$(basename "$PWD")"
+            fi
+        fi
         echo -e ""
         local current_dir_name
         current_dir_name=$(basename "$PWD")
@@ -49168,7 +49796,25 @@ show_compose_commands_menu() {
 
         show_inner_url # 访问链接
 
-        echo -e "${gl_bai}公网访问链接：${gl_lv}https://$current_dir_name.mobufan.eu.org:666${gl_bai}"
+        public_url=""
+        if public_found=$(mf_compose_public_urls "$current_dir_name"); then
+            public_url="$public_found"
+        fi
+        if [[ -n "$public_url" ]]; then
+            local url_count
+            url_count=$(printf '%s\n' "$public_url" | grep -c .)
+            if [[ "$url_count" -gt 1 ]]; then
+                echo -e "${gl_bai}公网访问链接：${gl_bai}"
+                printf '%s\n' "$public_url" | while IFS= read -r one_url; do
+                    [[ -n "$one_url" ]] || continue
+                    echo -e "  ${gl_lv}${one_url}${gl_bai}"
+                done
+            else
+                echo -e "${gl_bai}公网访问链接：${gl_lv}${public_url}${gl_bai}"
+            fi
+        else
+            echo -e "${gl_bai}公网访问链接：${gl_bai}"
+        fi
 
         check_container_status() {
             if docker inspect "$1" &>/dev/null; then
@@ -49195,8 +49841,12 @@ show_compose_commands_menu() {
         echo -e "${gl_bufan}11. ${gl_bai}查看${container_color}$current_dir_name${gl_bai}服务状态  ${gl_bufan}12. ${gl_bai}查看${container_color}$current_dir_name${gl_bai}镜像详情"
         echo -e "${gl_bufan}13. ${gl_bai}查看${container_color}$current_dir_name${gl_bai}资源占用  ${gl_bufan}14. ${gl_bai}拉取${container_color}$current_dir_name${gl_bai}镜像文件"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        echo -e "${gl_bufan}23. ${gl_bai}开放${container_color}$current_dir_name${gl_bai}访问端口  ${gl_bufan}24. ${gl_bai}重构${container_color}$current_dir_name${gl_bai}后并启动"
-        echo -e "${gl_bufan}25. ${gl_bai}进入${container_color}$current_dir_name${gl_bai}服务终端  ${gl_bufan}26. ${gl_bai}修改${container_color}$current_dir_name${gl_bai}重启策略"
+        echo -e "${gl_bufan}15. ${gl_bai}开放${container_color}$current_dir_name${gl_bai}访问端口  ${gl_bufan}16. ${gl_bai}重构${container_color}$current_dir_name${gl_bai}后并启动"
+        echo -e "${gl_bufan}17. ${gl_bai}进入${container_color}$current_dir_name${gl_bai}服务终端  ${gl_bufan}18. ${gl_bai}修改${container_color}$current_dir_name${gl_bai}重启策略"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        echo -e "${gl_bufan}21. ${gl_bai}添加${container_color}$current_dir_name${gl_bai}域名访问  ${gl_bufan}22. ${gl_bai}删除${container_color}$current_dir_name${gl_bai}域名访问"
+        echo -e "${gl_bufan}23. ${gl_bai}允许${container_color}$current_dir_name${gl_bai}端口访问  ${gl_bufan}24. ${gl_bai}阻止${container_color}$current_dir_name${gl_bai}端口访问"
+        echo -e "${gl_bufan}25. ${gl_bai}配置${container_color}$current_dir_name${gl_bai}域名端口"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}88. ${gl_huang}停止${container_color}$current_dir_name${gl_huang}后并清理${gl_bai}  ${gl_hong}99. ${gl_hong}停止${container_color}$current_dir_name${gl_hong}彻底清理${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回${container_color}$current_dir_name${gl_bai}上级菜单  ${gl_hong}00. ${gl_bai}立即${container_color}$current_dir_name${gl_bai}退出脚本"
@@ -49324,7 +49974,7 @@ show_compose_commands_menu() {
             break_end
             ;;
 
-        23)
+        15)
             echo -e ""
             echo -e "${gl_zi}>>> 开放$current_dir_name访问端口 ${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -49361,7 +50011,7 @@ show_compose_commands_menu() {
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
             ;;
-        24)
+        16)
             echo -e ""
             echo -e "${gl_bai}正在重新构建 ${gl_huang}$current_dir_name${gl_bai} 并启动服务 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -49369,7 +50019,7 @@ show_compose_commands_menu() {
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
             ;;
-        25)
+        17)
             local TARGET_SERVICE="$MAIN_SERVICE"
             if [[ -f "docker-compose.yml" ]]; then
                 local compose_file="docker-compose.yml"
@@ -49454,7 +50104,7 @@ show_compose_commands_menu() {
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
             ;;
-        26)
+        18)
             local TARGET_SERVICE="$MAIN_SERVICE"
             if [[ -f "docker-compose.yml" ]]; then
                 local compose_file="docker-compose.yml"
@@ -49642,6 +50292,41 @@ show_compose_commands_menu() {
                 echo -e "${gl_bai}下次启动容器时会应用新的重启策略${gl_bai}"
             fi
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            break_end
+            ;;
+        21)
+            if [[ "$(mf_compose_role_get "$current_dir_name")" == "nginx" ]]; then
+                mf_compose_add_domain "$current_dir_name"
+            else
+                mf_compose_add_domain_light "$current_dir_name"
+            fi
+            mf_nginx_proxy_finish || continue
+            ;;
+        22)
+            mf_compose_del_domain "$current_dir_name"
+            rc=$?
+            [[ "$rc" -eq 3 || "$rc" -eq 130 ]] && continue
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            break_end
+            ;;
+        23)
+            mf_compose_port_access "$current_dir_name" allow
+            rc=$?
+            [[ "$rc" -eq 3 || "$rc" -eq 130 ]] && continue
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            break_end
+            ;;
+        24)
+            mf_compose_port_access "$current_dir_name" block
+            rc=$?
+            [[ "$rc" -eq 3 || "$rc" -eq 130 ]] && continue
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            break_end
+            ;;
+        25)
+            mf_compose_setup_menu_domain "$current_dir_name"
+            rc=$?
+            [[ "$rc" -eq 3 || "$rc" -eq 130 ]] && continue
             break_end
             ;;
         88)
@@ -58808,13 +59493,13 @@ linux_nginx_menu() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
         echo -e "${gl_huang}【服务控制】${gl_bai}"
-        echo -e "${gl_bufan}1.  ${gl_bai}停止Nginx           ${gl_bufan}2.  ${gl_bai}启动Nginx"
-        echo -e "${gl_bufan}3.  ${gl_bai}测试Nginx并重启     ${gl_bufan}4.  ${gl_bai}查看Nginx运行状态"
+        echo -e "${gl_bufan}1.  ${gl_bai}停止Nginx服务       ${gl_bufan}2.  ${gl_bai}启动Nginx服务"
+        echo -e "${gl_bufan}3.  ${gl_bai}测试Nginx并重启     ${gl_bufan}4.  ${gl_bai}查看Nginx状态"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
         echo -e "${gl_huang}【端口与目录】${gl_bai}"
-        echo -e "${gl_bufan}5.  ${gl_bai}查看80端口占用      ${gl_bufan}6.  ${gl_bai}搜索监听80端口的配置"
-        echo -e "${gl_bufan}7.  ${gl_bai}管理 conf.d 配置    ${gl_bufan}8.  ${gl_bai}管理 html 站点"
+        echo -e "${gl_bufan}5.  ${gl_bai}查看80端口占用      ${gl_bufan}6.  ${gl_bai}搜索80端口配置"
+        echo -e "${gl_bufan}7.  ${gl_bai}管理conf.d配置      ${gl_bufan}8.  ${gl_bai}管理html站点"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
         echo -e "${gl_huang}【诊断与配置】${gl_bai}"
@@ -58830,8 +59515,8 @@ linux_nginx_menu() {
 
         echo -e "${gl_huang}【网关与建站】${gl_bai}"
         echo -e "${gl_bufan}19. ${gl_bai}切换网关            ${gl_bufan}20. ${gl_bai}查看所有nginx服务"
-        echo -e "${gl_hong}21. ${gl_bai}反代配置(域名)      ${gl_hong}22. ${gl_bai}反代配置(静态)"
-        echo -e "${gl_bufan}23. ${gl_bai}LDNMP 一键建站      ${gl_bufan}24. ${gl_bai}批量检查所有证书"
+        echo -e "${gl_hong}21. ${gl_bai}反代配置(纯转发)    ${gl_hong}22. ${gl_bai}反代配置(含说明/错误页)"
+        echo -e "${gl_bufan}23. ${gl_bai}LDNMP一键建站       ${gl_bufan}24. ${gl_bai}批量检查所有证书"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
         echo -e "${gl_lv}b.  ${gl_bai}手动备份配置        ${gl_hong}r.  ${gl_bai}一键回滚配置"
@@ -59803,11 +60488,37 @@ mf_nginx_ssl_conf_set() {
     return 0
 }
 
+# 手动输入证书与私钥路径；结果写入全局 MF_PROXY_CERT / MF_PROXY_KEY / MF_PROXY_BASE_DOMAIN 并记忆
+# 返回码：0 成功、3 主动取消、130 EOF、1 失败
+mf_ssl_pick_cert_manual() {
+    local cert="" key="" base=""
+    read -r -e -p "$(echo -e "${gl_bai}请输入证书文件完整路径（${gl_huang}回车/q${gl_bai}=取消）: ")" cert || return 130
+    [[ -z "$cert" || "$cert" == "q" || "$cert" == "Q" || "$cert" == "00" || "$cert" == "0" ]] && return 3
+    [[ -s "$cert" ]] || { log_error "证书文件不存在：$cert"; return 1; }
+    key=$(mf_ssl_infer_key_path "$cert") || key=""
+    if [[ -z "$key" ]]; then
+        read -r -e -p "$(echo -e "${gl_bai}请输入私钥文件完整路径（${gl_huang}回车/q${gl_bai}=取消）: ")" key || return 130
+        [[ -z "$key" || "$key" == "q" || "$key" == "Q" || "$key" == "00" ]] && return 3
+    fi
+    [[ -s "$key" ]] || { log_error "私钥文件不存在：$key"; return 1; }
+    base=$(mf_ssl_base_domain_from_cert "$cert") || { log_error "无法从证书解析域名，请确认证书有效"; return 1; }
+    MF_PROXY_CERT="$cert"
+    MF_PROXY_KEY="$key"
+    MF_PROXY_BASE_DOMAIN="$base"
+    mf_nginx_ssl_conf_set MF_SSL_CERT "$cert" || log_warn "未能记住证书选择（不影响本次配置）"
+    mf_nginx_ssl_conf_set MF_SSL_KEY "$key" || log_warn "未能记住私钥路径（不影响本次配置）"
+    mf_nginx_ssl_conf_set MF_SSL_BASE_DOMAIN "$base" || log_warn "未能记住证书域名（不影响本次配置）"
+    log_ok "已选证书域名：$base"
+    log_info "证书：$cert"
+    log_info "私钥：$key"
+    return 0
+}
+
 # 编号列出所有可用证书并让用户选择；结果写入全局 MF_PROXY_CERT / MF_PROXY_KEY / MF_PROXY_BASE_DOMAIN
 # 有上次记录时回车沿用，q/00 取消；返回码：0 成功、3 主动取消、130 EOF、1 失败
 mf_ssl_pick_cert_for_proxy() {
     local -a pairs=()
-    local line cert key base days idx=0 choice has_saved=0
+    local line cert key base days idx=0 choice has_saved=0 no_pairs=0
     local saved_cert saved_key saved_base
     saved_cert=$(mf_nginx_ssl_conf_get MF_SSL_CERT)
     saved_key=$(mf_nginx_ssl_conf_get MF_SSL_KEY)
@@ -59821,7 +60532,9 @@ mf_ssl_pick_cert_for_proxy() {
     done < <(mf_ssl_scan_cert_pairs)
 
     if [[ "${#pairs[@]}" -eq 0 ]]; then
-        log_warn "未扫描到可用证书，请手动输入证书路径"
+        no_pairs=1
+        log_warn "未扫描到可用证书，扫描目录：/etc/nginx/keyfile、/etc/letsencrypt/live、\$HOME/.acme.sh"
+        echo -e "${gl_hui}可手动输入证书路径，或先通过菜单 17/18 申请证书${gl_bai}"
     else
         echo -e ""
         echo -e "${gl_huang}>>> 选择证书（替换模板中的证书路径）${gl_bai}"
@@ -59842,9 +60555,18 @@ mf_ssl_pick_cert_for_proxy() {
         done
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     fi
+    # 无可用证书且无历史记录：直接进入手动路径输入，不再多问一次序号
+    if [[ "$no_pairs" -eq 1 && "$has_saved" -eq 0 ]]; then
+        mf_ssl_pick_cert_manual || return $?
+        return 0
+    fi
     if [[ "$has_saved" -eq 1 ]]; then
         echo -e "${gl_hui}上次选择：${gl_lv}${saved_base}${gl_hui}（${saved_cert}），回车直接沿用${gl_bai}"
-        read -r -e -p "$(echo -e "${gl_bai}请选择证书序号（${gl_lv}0${gl_bai}=手动输入路径，${gl_huang}回车${gl_bai}=沿用上次，${gl_hong}q${gl_bai}=取消）: ")" choice || return 130
+        if [[ "$no_pairs" -eq 1 ]]; then
+            read -r -e -p "$(echo -e "${gl_bai}请输入 ${gl_lv}0${gl_bai} 手动输入新证书路径（${gl_huang}回车${gl_bai}=沿用上次，${gl_hong}q${gl_bai}=取消）: ")" choice || return 130
+        else
+            read -r -e -p "$(echo -e "${gl_bai}请选择证书序号（${gl_lv}0${gl_bai}=手动输入路径，${gl_huang}回车${gl_bai}=沿用上次，${gl_hong}q${gl_bai}=取消）: ")" choice || return 130
+        fi
         if [[ -z "$choice" ]]; then
             MF_PROXY_CERT="$saved_cert"
             MF_PROXY_KEY="$saved_key"
@@ -59860,13 +60582,8 @@ mf_ssl_pick_cert_for_proxy() {
     fi
     [[ "$choice" == "q" || "$choice" == "Q" || "$choice" == "00" ]] && return 3
     if [[ "$choice" == "0" ]]; then
-        read -r -e -p "$(echo -e "${gl_bai}请输入证书文件完整路径: ")" cert || return 130
-        [[ -s "$cert" ]] || { log_error "证书文件不存在：$cert"; return 1; }
-        key=$(mf_ssl_infer_key_path "$cert") || key=""
-        if [[ -z "$key" ]]; then
-            read -r -e -p "$(echo -e "${gl_bai}请输入私钥文件完整路径: ")" key || return 130
-        fi
-        [[ -s "$key" ]] || { log_error "私钥文件不存在：$key"; return 1; }
+        mf_ssl_pick_cert_manual || return $?
+        return 0
     else
         [[ "$choice" =~ ^[0-9]+$ ]] || { log_error "无效的序号：$choice"; return 1; }
         (( choice >= 1 && choice <= ${#pairs[@]} )) || { log_error "序号超出范围（1-${#pairs[@]}）"; return 1; }
@@ -60092,6 +60809,7 @@ mf_nginx_proxy_ipv4_prefix_valid() {
 # 后端 IP 输入：记住网段前缀，后续可只输主机位自动拼接，同时兼容完整 IPv4 / 主机名
 # 结果写入全局 MF_PROXY_BACKEND_IP；返回码 0 成功、130 EOF、1 失败
 mf_nginx_proxy_backend_ip_input() {
+    local preset_ip="${1:-}"
     local saved_prefix saved_ip default_ip="10.10.10.251" default_prefix="10.10.10."
     local input="" new_prefix="" backend_ip=""
     saved_prefix=$(mf_nginx_ssl_conf_get MF_PROXY_BACKEND_PREFIX)
@@ -60101,6 +60819,12 @@ mf_nginx_proxy_backend_ip_input() {
         default_prefix="$saved_prefix"
         default_ip="${saved_ip:-${saved_prefix}251}"
         [[ "$default_ip" == "$saved_prefix"* ]] || default_ip="${saved_prefix}251"
+    fi
+    # 由 Compose 项目菜单传入的本机内网 IP 优先级最高，回车即沿用
+    local preset_subnet=""
+    if [[ -n "$preset_ip" ]] && preset_subnet=$(mf_nginx_proxy_ipv4_prefix "$preset_ip"); then
+        default_ip="$preset_ip"
+        default_prefix="$preset_subnet"
     fi
 
     if [[ -n "$saved_prefix" ]]; then
@@ -60143,7 +60867,10 @@ mf_nginx_proxy_backend_ip_input() {
 # 主动取消返回 3 / EOF 返回 130，菜单分支据此不触发 break_end
 mf_nginx_proxy_wizard() {
     local mode="$1" prefix="" domain="" listen_port="" backend_proto="" backend_ip="" backend_port="" svc_name=""
-    local base_domain="" default_port="" sub_dom="" pub_url="" saved_port=""
+    local base_domain="" default_port="" sub_dom="" pub_url="" saved_port="" prefix_tip=""
+    # 一次性预填钩子（由 Compose 项目菜单设置），入口即取回并清理，避免污染后续主菜单调用
+    local preset_prefix="${MF_PROXY_PRESET_PREFIX:-}" preset_ip="${MF_PROXY_PRESET_BACKEND_IP:-}" preset_port="${MF_PROXY_PRESET_BACKEND_PORT:-}"
+    unset MF_PROXY_PRESET_PREFIX MF_PROXY_PRESET_BACKEND_IP MF_PROXY_PRESET_BACKEND_PORT
     saved_port=$(mf_nginx_ssl_conf_get MF_PROXY_LISTEN_PORT)
     [[ "$saved_port" =~ ^[0-9]+$ ]] && (( saved_port >= 1 && saved_port <= 65535 )) || saved_port="443"
     root_use || return 1
@@ -60155,8 +60882,11 @@ mf_nginx_proxy_wizard() {
     echo -e "${gl_huang}>>> 域名前缀配置${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     echo -e "${gl_bai}证书基础域名：${gl_lv}${base_domain}${gl_bai}"
-    read -r -e -p "$(echo -e "${gl_bai}请输入域名前缀（如 ${gl_huang}ik${gl_bai} → ${gl_huang}ik.${base_domain}${gl_bai}；留空用基础域名，含点视为完整域名）: ")" prefix || return 130
+    prefix_tip="请输入域名前缀（如 ${gl_huang}ik${gl_bai} → ${gl_huang}ik.${base_domain}${gl_bai}；留空用基础域名，含点视为完整域名"
+    [[ -n "$preset_prefix" ]] && prefix_tip="${prefix_tip}，默认 ${gl_huang}${preset_prefix}${gl_bai}"
+    read -r -e -p "$(echo -e "${gl_bai}${prefix_tip}）: ")" prefix || return 130
     prefix="${prefix// /}"
+    prefix="${prefix:-$preset_prefix}"
     if [[ -z "$prefix" ]]; then
         domain="$base_domain"
         sub_dom="${base_domain%%.*}"
@@ -60185,9 +60915,12 @@ mf_nginx_proxy_wizard() {
         "") backend_proto="http" ;;
         *) log_error "后端协议不合法：$backend_proto（仅支持 http / https）"; return 1 ;;
     esac
-    mf_nginx_proxy_backend_ip_input || return $?
+    mf_nginx_proxy_backend_ip_input "$preset_ip" || return $?
     backend_ip="$MF_PROXY_BACKEND_IP"
     default_port=$(mf_nginx_proxy_preset_port "$svc_name")
+    if [[ -n "$preset_port" && "$preset_port" =~ ^[0-9]+$ ]] && (( preset_port >= 1 && preset_port <= 65535 )); then
+        default_port="$preset_port"
+    fi
     read -r -e -p "$(echo -e "${gl_bai}请输入后端端口（默认 ${gl_huang}${default_port}${gl_bai}）: ")" backend_port || return 130
     backend_port="${backend_port:-$default_port}"
     [[ "$backend_port" =~ ^[0-9]+$ ]] && (( backend_port >= 1 && backend_port <= 65535 )) || { log_error "后端端口不合法：$backend_port"; return 1; }
