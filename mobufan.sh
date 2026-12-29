@@ -1,5 +1,5 @@
 #!/bin/bash
-sh_v="2.6.5"
+sh_v="2.7.2"
 
 # ===== 统一退出码常量（E01）=====
 readonly MF_EXIT_OK=0
@@ -32,21 +32,138 @@ mf_state_list() {
     ls -la "$MF_STATE_DIR"
 }
 
+# 状态目录打包备份：mf_state_backup [--with-nginx] [备份包路径]
+# P10：新增 --with-nginx（一并打包 /etc/nginx/conf.d）与包内 manifest 清单
+
+# 状态目录打包备份：mf_state_backup [--with-nginx] [备份包路径]
+# --with-nginx 时把 /etc/nginx/conf.d 复制到包内 .backup_nginx/conf.d（单根结构，恢复不会误写家目录）
 mf_state_backup() {
-    local out="${1:-$HOME/.mobufan_state_backup_$(date +%Y%m%d_%H%M%S).tar.gz}"
+    local with_nginx=0 out="" arg
+    for arg in "$@"; do
+        case "$arg" in
+        --with-nginx | -n) with_nginx=1 ;;
+        "") ;;
+        *) out="$arg" ;;
+        esac
+    done
+    out="${out:-$HOME/.mobufan_state_backup_$(date +%Y%m%d_%H%M%S).tar.gz}"
     mf_state_init || return 1
     command -v tar &>/dev/null || { printf '%s\n' "缺少 tar 命令" >&2; return 127; }
-    tar -czf "$out" -C "$(dirname "$MF_STATE_DIR")" "$(basename "$MF_STATE_DIR")" || { printf '%s\n' "状态备份失败" >&2; return 1; }
+
+    local state_base state_parent stage manifest ok=0 nginx_packed=0
+    state_base=$(basename "$MF_STATE_DIR")
+    state_parent=$(dirname "$MF_STATE_DIR")
+    stage="$MF_STATE_DIR/.backup_nginx"
+    manifest="$MF_STATE_DIR/.backup_manifest.txt"
+
+    rm -rf "$stage" 2>/dev/null
+    if (( with_nginx )); then
+        if [[ -d /etc/nginx/conf.d ]]; then
+            if mkdir -p "$stage/conf.d" 2>/dev/null && cp -a /etc/nginx/conf.d/. "$stage/conf.d/" 2>/dev/null; then
+                nginx_packed=1
+            else
+                rm -rf "$stage" 2>/dev/null
+                printf '%s\n' "提示: /etc/nginx/conf.d 复制失败，仅备份状态目录" >&2
+            fi
+        else
+            printf '%s\n' "提示: /etc/nginx/conf.d 不存在，仅备份状态目录" >&2
+        fi
+    fi
+
+    {
+        printf '%s\n' "# mobufan 状态备份清单"
+        printf '备份时间: %s\n' "$(date '+%Y-%m-%d %H:%M:%S')"
+        printf '脚本版本: %s\n' "${sh_v:-unknown}"
+        printf '主机名: %s\n' "$(hostname 2>/dev/null || echo unknown)"
+        printf '状态目录: %s\n' "$MF_STATE_DIR"
+        if (( nginx_packed )); then
+            printf '%s\n' "# 包含 nginx conf.d: 是（包内 .backup_nginx/conf.d）"
+        else
+            printf '%s\n' "# 包含 nginx conf.d: 否"
+        fi
+        printf '%s\n' "# cache/ 不打包：避免旧机器 TTL 缓存（版本号 / CPU 型号）被误用"
+        printf '%s\n' "# 文件清单（大小  修改时间  相对路径）"
+        if [[ -d "$MF_STATE_DIR" ]]; then
+            (cd "$MF_STATE_DIR" && find . \( -path ./.backup_manifest.txt -o -path ./.backup_nginx \) -prune -o -type f -printf '%10s  %TY-%Tm-%Td %TH:%TM  %p\n' 2>/dev/null | sort -k4)
+        fi
+    } >"$manifest" 2>/dev/null
+
+    tar -czf "$out" -C "$state_parent" --exclude="$state_base/cache" "$state_base" 2>/dev/null && ok=1
+    rm -f "$manifest" 2>/dev/null
+    rm -rf "$stage" 2>/dev/null
+    (( ok == 1 )) || { printf '%s\n' "状态备份失败" >&2; return 1; }
     printf '%s\n' "状态已备份到: $out"
+    printf '%s\n' "包内清单: .backup_manifest.txt"
+    (( nginx_packed )) && printf '%s\n' "已包含 nginx conf.d（包内 .backup_nginx/conf.d）"
     return 0
 }
 
+
+# 从备份包恢复：结构校验 → 覆盖前自动快照 → 恢复 → 重建迁移/入口 → 路径自检
 mf_state_restore() {
-    local archive="$1" token="${2:-}"
+    local archive="$1" token="${2:-}" bad snapshot state_base n cr br nginx_out
     [[ -n "$archive" && -f "$archive" ]] || { printf '%s\n' "用法: mf_state_restore <备份包> [确认令牌]" >&2; return 2; }
     command -v tar &>/dev/null || { printf '%s\n' "缺少 tar 命令" >&2; return 127; }
+    state_base=$(basename "$MF_STATE_DIR")
+
+    bad=$(tar -tzf "$archive" 2>/dev/null | awk -v b="$state_base" 'index($0, b"/") != 1 { print; next } $0 ~ /^\// || $0 ~ /(^|\/)\.\.($|\/)/' | head -n 5)
+    if [[ -n "$bad" ]]; then
+        printf '%s\n' "备份包结构异常（存在状态目录之外的成员）：" >&2
+        printf '%s\n' "$bad" >&2
+        return 3
+    fi
+
     mf_confirm_danger "恢复 mf_state 状态目录（会覆盖现有配置）" "$MF_STATE_DIR" "$token" || return $?
-    tar -xzf "$archive" -C "$(dirname "$MF_STATE_DIR")" || { printf '%s\n' "状态恢复失败" >&2; return 1; }
+
+    if [[ -d "$MF_STATE_DIR" ]]; then
+        snapshot="$HOME/.mobufan_pre_restore_$(date +%Y%m%d_%H%M%S).tar.gz"
+        if tar -czf "$snapshot" -C "$(dirname "$MF_STATE_DIR")" --exclude="$state_base/cache" "$state_base" 2>/dev/null; then
+            printf '%s\n' "覆盖前已快照当前状态: $snapshot"
+        else
+            rm -f "$snapshot" 2>/dev/null
+            printf '%s\n' "警告: 覆盖前快照失败（继续恢复）" >&2
+        fi
+    fi
+
+    # 解到同级临时目录再整体替换，避免旧状态残留（合并式解包会留下已删除应用的记录）
+    local stage_dir
+    stage_dir="$(dirname "$MF_STATE_DIR")/.$(basename "$MF_STATE_DIR").restoring.$$"
+    rm -rf "$stage_dir" 2>/dev/null
+    mkdir -p "$stage_dir" 2>/dev/null || { printf '%s\n' "无法创建临时解包目录: $stage_dir" >&2; return 1; }
+    if ! tar -xzf "$archive" -C "$stage_dir" 2>/dev/null || [[ ! -d "$stage_dir/$state_base" ]]; then
+        rm -rf "$stage_dir" 2>/dev/null
+        printf '%s\n' "状态恢复失败（解包异常）" >&2
+        return 1
+    fi
+    rm -rf "$MF_STATE_DIR" 2>/dev/null
+    if ! mv -f "$stage_dir/$state_base" "$MF_STATE_DIR" 2>/dev/null; then
+        rm -rf "$stage_dir" 2>/dev/null
+        printf '%s\n' "状态恢复失败（替换目录失败），原快照见: ${snapshot:-无}" >&2
+        return 1
+    fi
+    rm -rf "$stage_dir" 2>/dev/null
+    chmod 700 "$MF_STATE_DIR" 2>/dev/null
+
+    _MF_APP_STATE_READY=0
+    mf_app_state_ready >/dev/null 2>&1
+    for n in CF-Under-Attack.sh Limiting_Shut_down.sh; do
+        [[ -f "$MF_HELPERS_DIR/$n" ]] && mf_helper_adopt "$n" >/dev/null 2>&1
+    done
+
+    if [[ -d "$MF_STATE_DIR/.backup_nginx/conf.d" ]]; then
+        nginx_out="$HOME/.mobufan_nginx_restore_$(date +%Y%m%d_%H%M%S)"
+        mv -f "$MF_STATE_DIR/.backup_nginx" "$nginx_out" 2>/dev/null
+        printf '%s\n' "包内含 nginx conf.d，已解出到: $nginx_out/conf.d"
+        printf '%s\n' "如需应用: cp -a \"$nginx_out/conf.d/.\" /etc/nginx/conf.d/ && nginx -s reload"
+    else
+        rm -rf "$MF_STATE_DIR/.backup_nginx" 2>/dev/null
+    fi
+
+    cr=$(mf_paths_get COMPOSE_ROOT "")
+    br=$(mf_paths_get BACKUP_ROOT "")
+    [[ -n "$cr" && ! -d "$cr" ]] && printf '%s\n' "提示: paths.conf 的 COMPOSE_ROOT=$cr 在本机不存在，请按需修正" >&2
+    [[ -n "$br" && ! -d "$br" ]] && printf '%s\n' "提示: paths.conf 的 BACKUP_ROOT=$br 在本机不存在，请按需修正" >&2
+
     printf '%s\n' "状态已从 $archive 恢复"
     return 0
 }
@@ -89,7 +206,13 @@ mf_state_menu() {
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             read -r -e -p "$(echo -e "${gl_bai}备份包路径 (回车使用默认): ")" out || return 130
             [[ "$out" == "0" ]] && { cancel_return; continue; }
-            mf_state_backup "${out:-}"
+            local with_nginx=""
+            read -r -e -p "$(echo -e "${gl_bai}同时打包 ${gl_huang}/etc/nginx/conf.d${gl_bai}? (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}，默认N): ")" with_nginx || return 130
+            if [[ "$with_nginx" =~ ^[Yy]$ ]]; then
+                mf_state_backup --with-nginx "${out:-}"
+            else
+                mf_state_backup "${out:-}"
+            fi
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
             ;;
@@ -2194,16 +2317,21 @@ get_memory_usage() {
 
 # 获取CPU型号
 get_cpu_model() {
+        local cached out
+        cached=$(mf_hw_cache_get cpu_model 86400 2>/dev/null) && [[ -n "$cached" ]] && { printf '%s' "$cached"; return 0; }
         if [ -f /proc/cpuinfo ]; then
+                local model
                 model=$(grep -m1 "model name" /proc/cpuinfo | cut -d':' -f2 | sed 's/^[ \t]*//')
                 if [ -n "$model" ]; then
-                        echo "$model" | head -c 40
+                        out=$(echo "$model" | head -c 40)
                 else
-                        echo "未知CPU"
+                        out="未知CPU"
                 fi
         else
-                echo "无法获取"
+                out="无法获取"
         fi
+        mf_hw_cache_set cpu_model "$out" >/dev/null 2>&1
+        printf '%s' "$out"
 }
 
 # 获取CPU核心数
@@ -13894,26 +14022,44 @@ fail2ban_auto_under_attack() {
     echo -e "到cf后台域名概要页面右下方获取${gl_huang}区域ID${gl_bai}"
     echo "https://dash.cloudflare.com/login"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-    read -r -e -p "输入CF的账号: " cfuser
+    local cf_user_def cf_key_def cf_zone_def
+    cf_user_def=$(mf_pref_get CF_USER "")
+    cf_key_def=$(mf_pref_get CF_API_KEY "")
+    cf_zone_def=$(mf_pref_get CF_ZONE_ID "")
+    if [ -n "$cf_user_def" ] && [ -n "$cf_key_def" ] && [ -n "$cf_zone_def" ]; then
+        echo -e "${gl_lv}已保存过 CF 参数（账号 ${gl_huang}$cf_user_def${gl_lv}），直接回车沿用${gl_bai}"
+    fi
+
+    read -r -e -p "输入CF的账号${cf_user_def:+[$cf_user_def]}: " cfuser
     [ "$cfuser" = "0" ] && return 1
+    cfuser="${cfuser:-$cf_user_def}"
     [ -z "$cfuser" ] && return 1
 
-    read -r -e -p "输入CF的Global API Key: " cftoken
+    read -r -e -p "输入CF的Global API Key${cf_key_def:+(已保存，回车沿用)}: " cftoken
     [ "$cftoken" = "0" ] && return 1
+    cftoken="${cftoken:-$cf_key_def}"
     [ -z "$cftoken" ] && return 1
 
-    read -r -e -p "输入CF中域名的区域ID: " cfzonID
+    read -r -e -p "输入CF中域名的区域ID${cf_zone_def:+[$cf_zone_def]}: " cfzonID
     [ "$cfzonID" = "0" ] && return 1
+    cfzonID="${cfzonID:-$cf_zone_def}"
     [ -z "$cfzonID" ] && return 1
+    mf_pref_set CF_USER "$cfuser" >/dev/null 2>&1
+    mf_pref_set CF_API_KEY "$cftoken" >/dev/null 2>&1
+    mf_pref_set CF_ZONE_ID "$cfzonID" >/dev/null 2>&1
 
     cd ~ || return
     mf_pkg_install jq bc
     check_crontab_installed
-    curl -sS -O "${gh_proxy}raw.githubusercontent.com/kejilion/sh/main/CF-Under-Attack.sh"
-    chmod +x CF-Under-Attack.sh
-    sed -i "s/AAAA/$cfuser/g" ~/CF-Under-Attack.sh
-    sed -i "s/BBBB/$cftoken/g" ~/CF-Under-Attack.sh
-    sed -i "s/CCCC/$cfzonID/g" ~/CF-Under-Attack.sh
+    # P09：实体放状态目录 helpers，家目录只留软链，cron 路径不变
+    mf_helper_adopt CF-Under-Attack.sh
+    if ! mf_helper_save CF-Under-Attack.sh "${gh_proxy}raw.githubusercontent.com/kejilion/sh/main/CF-Under-Attack.sh"; then
+        echo -e "${gl_hong}CF-Under-Attack.sh 下载失败，请检查 GitHub 加速链接${gl_bai}"
+        return 1
+    fi
+    sed -i "s/AAAA/$cfuser/g" "$(mf_helper_path CF-Under-Attack.sh)"
+    sed -i "s/BBBB/$cftoken/g" "$(mf_helper_path CF-Under-Attack.sh)"
+    sed -i "s/CCCC/$cfzonID/g" "$(mf_helper_path CF-Under-Attack.sh)"
 
     local cron_job="*/5 * * * * ~/CF-Under-Attack.sh"
 
@@ -15005,9 +15151,12 @@ setup_docker_dir() {
 }
 
 add_app_id() {
-    mkdir -p /home/docker
-    touch /home/docker/appno.txt
-    grep -qxF "${app_id}" /home/docker/appno.txt || echo "${app_id}" >>/home/docker/appno.txt
+    # 安装记录落盘到 $MF_STATE_DIR/apps/appno.txt（旧 /home/docker/appno.txt 由软链接兼容）
+    mf_app_registry_add "${app_id:-}"
+    # 顺手落盘对外端口：bash 动态作用域能读到调用方的 local docker_port
+    if [[ -n "${docker_port:-}" && -n "${docker_name:-}" ]]; then
+        mf_app_port_set "$docker_name" "$docker_port" >/dev/null 2>&1
+    fi
 
 }
 
@@ -15022,7 +15171,7 @@ docker_app_capture_install() {
     local app_port="${app_port:-${docker_port}}"
     local docker_port="$app_port"
     docker_rum
-    echo "$docker_port" >"/home/docker/${docker_name}_port.conf"
+    mf_app_port_set "$docker_name" "$docker_port" >/dev/null 2>&1
     return 0
 }
 
@@ -15049,14 +15198,14 @@ docker_app() {
 
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         if docker ps -a --format '{{.Names}}' 2>/dev/null | grep -q "$docker_name"; then
-            if [ ! -f "/home/docker/${docker_name}_port.conf" ]; then
+            if ! mf_app_port_get "$docker_name" >/dev/null 2>&1; then
                 local docker_port
                 docker_port=$(docker port "$docker_name" | head -n1 | awk -F'[:]' '/->/ {print $NF; exit}')
                 docker_port=${docker_port:-0000}
-                echo "$docker_port" > "/home/docker/${docker_name}_port.conf"
+                mf_app_port_set "$docker_name" "$docker_port" >/dev/null 2>&1
             fi
             local docker_port
-            docker_port=$(cat "/home/docker/${docker_name}_port.conf")
+            docker_port=$(mf_app_port_get "$docker_name" 2>/dev/null || echo 0000)
             check_docker_app_ip
         fi
         local app_pub_urls="" app_pub_count=0 one_url=""
@@ -15076,15 +15225,15 @@ docker_app() {
             echo -e "${gl_bai}公网访问链接：${gl_bai}"
         fi
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        echo -e "${gl_bufan}1.  ${gl_bai}安装             ${gl_bufan}2.  ${gl_bai}更新"
-        echo -e "${gl_bufan}3.  ${gl_bai}卸载             ${gl_bufan}4.  ${gl_bai}日志"
-        echo -e "${gl_bufan}5.  ${gl_bai}停止容器         ${gl_bufan}6.  ${gl_bai}重启容器"
+        echo -e "${gl_bufan}1.  ${gl_bai}安装                ${gl_bufan}2.  ${gl_bai}更新"
+        echo -e "${gl_bufan}3.  ${gl_bai}卸载                ${gl_bufan}4.  ${gl_bai}日志"
+        echo -e "${gl_bufan}5.  ${gl_bai}停止容器            ${gl_bufan}6.  ${gl_bai}重启容器"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        echo -e "${gl_bufan}11. ${gl_bai}添加域名访问     ${gl_bufan}12. ${gl_bai}删除域名访问"
-        echo -e "${gl_bufan}13. ${gl_bai}允许IP+端口访问  ${gl_bufan}14. ${gl_bai}阻止IP+端口访问"
-        echo -e "${gl_bufan}15. ${gl_bai}配置公网基础域名与端口"
+        echo -e "${gl_bufan}11. ${gl_bai}添加域名访问        ${gl_bufan}12. ${gl_bai}删除域名访问"
+        echo -e "${gl_bufan}13. ${gl_bai}允许IP+端口访问     ${gl_bufan}14. ${gl_bai}阻止IP+端口访问"
+        echo -e "${gl_bufan}15. ${gl_bai}配置域名端口        ${gl_bufan}16. ${gl_bai}管理域名端口"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单   ${gl_hong}00. ${gl_bai}退出脚本"
+        echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单      ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" choice
         case $choice in
@@ -15101,7 +15250,7 @@ docker_app() {
             mf_pkg_install jq
             install_docker
             docker_rum
-            echo "$docker_port" >"/home/docker/${docker_name}_port.conf"
+            mf_app_port_set "$docker_name" "$docker_port" >/dev/null 2>&1
             add_app_id
             clear
             echo "$docker_name 已经安装完成"
@@ -15130,9 +15279,7 @@ docker_app() {
             docker rm -f "$docker_name"
             docker rmi -f "$docker_img"
             rm -rf "/home/docker/$docker_name"
-            rm -f "/home/docker/${docker_name}_port.conf"
-
-            sed -i "/\b${app_id}\b/d" /home/docker/appno.txt
+            mf_app_teardown_cleanup "$docker_name" "${app_id:-}"
             echo "应用已卸载"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
@@ -15182,6 +15329,9 @@ docker_app() {
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
             ;;
+        16)
+            linux_file "/root/.mobufan/nginx" "管理域名端口" "Compose项目菜单" 
+            ;;
         0) cancel_return; linux_panel ;;
         00 | 000 | 0000) exit_script ;;
         *) handle_invalid_input ;;
@@ -15200,7 +15350,7 @@ docker_app_plus_capture_install() {
     local app_port="${app_port:-${docker_port}}"
     local docker_port="$app_port"
     docker_app_install
-    echo "$docker_port" >"/home/docker/${docker_name}_port.conf"
+    mf_app_port_set "$docker_name" "$docker_port" >/dev/null 2>&1
     return 0
 }
 
@@ -15219,14 +15369,14 @@ docker_app_plus() {
         echo "$app_text"
         echo "$app_url"
         if docker ps -a --format '{{.Names}}' 2>/dev/null | grep -q "$docker_name"; then
-            if [ ! -f "/home/docker/${docker_name}_port.conf" ]; then
+            if ! mf_app_port_get "$docker_name" >/dev/null 2>&1; then
                 local docker_port
                 docker_port=$(docker port "$docker_name" | head -n1 | awk -F'[:]' '/->/ {print $NF; exit}')
                 docker_port=${docker_port:-0000}
-                echo "$docker_port" >"/home/docker/${docker_name}_port.conf"
+                mf_app_port_set "$docker_name" "$docker_port" >/dev/null 2>&1
             fi
             local docker_port
-            docker_port=$(cat "/home/docker/${docker_name}_port.conf")
+            docker_port=$(mf_app_port_get "$docker_name" 2>/dev/null || echo 0000)
             check_docker_app_ip
         fi
         echo ""
@@ -15268,7 +15418,7 @@ docker_app_plus() {
             mf_pkg_install jq
             install_docker
             docker_app_install
-            echo "$docker_port" >"/home/docker/${docker_name}_port.conf"
+            mf_app_port_set "$docker_name" "$docker_port" >/dev/null 2>&1
             add_app_id
             ;;
         2)
@@ -15277,9 +15427,7 @@ docker_app_plus() {
             ;;
         3)
             docker_app_uninstall
-            rm -f "/home/docker/${docker_name}_port.conf"
-
-            sed -i "/\b${app_id}\b/d" /home/docker/appno.txt
+            mf_app_teardown_cleanup "$docker_name" "${app_id:-}"
             ;;
         5)
             mf_docker_app_domain "$docker_name"
@@ -15334,7 +15482,7 @@ prometheus_install() {
     docker run -d \
         --name=node-exporter \
         --network $NETWORK_NAME \
-        --restart=always \
+        --restart=$(mf_runtime_restart) \
         prom/node-exporter
 
     docker run -d \
@@ -15342,7 +15490,7 @@ prometheus_install() {
         -v $PROMETHEUS_DIR/prometheus.yml:/etc/prometheus/prometheus.yml \
         -v $PROMETHEUS_DIR/data:/prometheus \
         --network $NETWORK_NAME \
-        --restart=always \
+        --restart=$(mf_runtime_restart) \
         --user 0:0 \
         prom/prometheus:latest
 
@@ -15351,7 +15499,7 @@ prometheus_install() {
         -p "${docker_port}":3000 \
         -v $GRAFANA_DIR:/var/lib/grafana \
         --network $NETWORK_NAME \
-        --restart=always \
+        --restart=$(mf_runtime_restart) \
         grafana/grafana:latest
 
 }
@@ -15851,7 +15999,7 @@ stream_panel() {
             [ "$confirm" = "0" ] && continue
             if [[ "$confirm" =~ ^[Yy]$ ]]; then
                 docker rm -f nginx
-                sed -i "/\b${app_id}\b/d" /home/docker/appno.txt
+                mf_app_registry_del "${app_id:-}"
                 echo "nginx 容器已删除。"
             else
                 echo "操作已取消。"
@@ -16216,7 +16364,7 @@ install_panel() {
             ;;
         3)
             panel_app_uninstall
-            sed -i "/\b${app_id}\b/d" /home/docker/appno.txt
+            mf_app_registry_del "${app_id:-}"
             ;;
         0) cancel_return; break ;;
         00 | 000 | 0000) exit_script ;;
@@ -16241,7 +16389,7 @@ donlond_frp() {
 
     docker run -d \
         --name "$role" \
-        --restart=always \
+        --restart=$(mf_runtime_restart) \
         --network host \
         -v "$config_file":"/frp/${role}.toml" \
         kjlion/frp:alpine \
@@ -16546,7 +16694,7 @@ frps_panel() {
 
             close_port 8055 8056
 
-            sed -i "/\b${app_id}\b/d" /home/docker/appno.txt
+            mf_app_registry_del "${app_id:-}"
             echo "应用已卸载"
             ;;
         5)
@@ -16637,7 +16785,7 @@ frpc_panel() {
             rm -rf /home/frp
             close_port 8055
 
-            sed -i "/\b${app_id}\b/d" /home/docker/appno.txt
+            mf_app_registry_del "${app_id:-}"
             echo "应用已卸载"
             ;;
         4)
@@ -16717,7 +16865,7 @@ yt_menu_pro() {
             echo -e "正在卸载 yt-dlp ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
             rm -f /usr/local/bin/yt-dlp
 
-            sed -i "/\b${app_id}\b/d" /home/docker/appno.txt
+            mf_app_registry_del "${app_id:-}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             echo -e "卸载完成。按任意键继续 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai} \c"
             read -r
@@ -18816,22 +18964,446 @@ mf_paths_unset() {
     return 0
 }
 
+# ===== 应用状态 / 偏好 / 缓存持久化层（P01 P02 P05 P08 P11）=====
+# 安装记录与端口记录统一收进状态目录；老路径保留软链接，兼容仍读写旧路径的代码
+MF_APP_STATE_DIR="$MF_STATE_DIR/apps"
+MF_PREFS_CONF="$MF_STATE_DIR/prefs.conf"
+MF_CACHE_DIR="$MF_STATE_DIR/cache"
+MF_HELPERS_DIR="$MF_STATE_DIR/helpers"
+MF_APP_LEGACY_DIR="/home/docker"
+_MF_APP_STATE_READY=0
+
+# 幂等迁移：/home/docker/appno.txt 与 /home/docker/*_port.conf → $MF_STATE_DIR/apps/
+mf_app_state_ready() {
+    (( _MF_APP_STATE_READY )) && return 0
+    mkdir -p "$MF_APP_STATE_DIR/ports" 2>/dev/null || return 1
+    chmod 700 "$MF_APP_STATE_DIR" "$MF_APP_STATE_DIR/ports" 2>/dev/null
+    local legacy="$MF_APP_LEGACY_DIR" reg_new reg_old f base dst
+    reg_new="$MF_APP_STATE_DIR/appno.txt"
+    reg_old="$legacy/appno.txt"
+    if [[ -f "$reg_old" && ! -L "$reg_old" ]]; then
+        [[ -e "$reg_new" ]] || mv -f "$reg_old" "$reg_new" 2>/dev/null
+        rm -f "$reg_old" 2>/dev/null
+        ln -s "$reg_new" "$reg_old" 2>/dev/null
+    fi
+    [[ -f "$reg_new" ]] && chmod 600 "$reg_new" 2>/dev/null
+    if [[ -d "$legacy" ]]; then
+        for f in "$legacy"/*_port.conf; do
+            [[ -e "$f" && ! -L "$f" ]] || continue
+            base="${f##*/}"
+            base="${base%_port.conf}"
+            dst="$MF_APP_STATE_DIR/ports/${base}.conf"
+            [[ -e "$dst" ]] || mv -f "$f" "$dst" 2>/dev/null
+            rm -f "$f" 2>/dev/null
+            ln -s "$dst" "$f" 2>/dev/null
+        done
+    fi
+    chmod 600 "$MF_APP_STATE_DIR"/ports/*.conf 2>/dev/null
+    _MF_APP_STATE_READY=1
+    return 0
+}
+
+mf_app_registry_path() {
+    printf '%s/appno.txt' "$MF_APP_STATE_DIR"
+}
+
+mf_app_registry_add() {
+    local id="${1:-}" reg
+    [[ -n "$id" ]] || return 2
+    mf_app_state_ready >/dev/null 2>&1
+    reg=$(mf_app_registry_path)
+    mkdir -p "$(dirname "$reg")" 2>/dev/null
+    touch "$reg" 2>/dev/null
+    grep -qxF -- "$id" "$reg" 2>/dev/null || printf '%s\n' "$id" >>"$reg"
+    chmod 600 "$reg" 2>/dev/null
+    return 0
+}
+
+mf_app_registry_del() {
+    local id="${1:-}" reg tmp
+    [[ -n "$id" ]] || return 2
+    mf_app_state_ready >/dev/null 2>&1
+    reg=$(mf_app_registry_path)
+    [[ -f "$reg" ]] || return 0
+    tmp=$(mktemp "${reg}.XXXXXX") || return 1
+    grep -vxF -- "$id" "$reg" >"$tmp" 2>/dev/null
+    mv -f "$tmp" "$reg" || { rm -f "$tmp"; return 1; }
+    chmod 600 "$reg" 2>/dev/null
+    return 0
+}
+
+mf_app_port_path() {
+    printf '%s/ports/%s.conf' "$MF_APP_STATE_DIR" "$1"
+}
+
+
+mf_app_port_set() {
+    local name="$1" port="$2" f pnum
+    [[ "$name" =~ ^[A-Za-z0-9._-]+$ ]] || return 2
+    [[ "$port" =~ ^[0-9]{1,5}$ ]] || return 2
+    pnum=$((10#$port))
+    (( pnum >= 1 && pnum <= 65535 )) || return 2
+    port="$pnum"
+    mf_app_state_ready >/dev/null 2>&1
+    f=$(mf_app_port_path "$name")
+    mkdir -p "$(dirname "$f")" 2>/dev/null
+    printf '%s\n' "$port" >"$f" || return 1
+    chmod 600 "$f" 2>/dev/null
+    return 0
+}
+
+mf_app_port_get() {
+    local name="${1:-}" f port=""
+    [[ -n "$name" ]] || return 2
+    f=$(mf_app_port_path "$name")
+    [[ -r "$f" ]] && port=$(tr -dc '0-9' <"$f" 2>/dev/null)
+    if [[ -z "$port" ]]; then
+        f="$MF_APP_LEGACY_DIR/${name}_port.conf"
+        [[ -r "$f" ]] && port=$(tr -dc '0-9' <"$f" 2>/dev/null)
+    fi
+    [[ "$port" =~ ^[0-9]+$ ]] && (( port >= 1 && port <= 65535 )) || return 1
+    printf '%s' "$port"
+}
+
+mf_app_port_del() {
+    local name="${1:-}"
+    [[ -n "$name" ]] || return 2
+    rm -f "$(mf_app_port_path "$name")" "$MF_APP_LEGACY_DIR/${name}_port.conf" 2>/dev/null
+    return 0
+}
+
+# 交互参数记忆（swap 大小、流量阈值、CF 区域 ID、日志行数等）
+mf_pref_get() {
+    local key="$1" fallback="${2:-}" v=""
+    [[ -n "$key" ]] || { printf '%s' "$fallback"; return 0; }
+    [[ -r "$MF_PREFS_CONF" ]] && v=$(awk -F= -v k="$key" '$1 == k { sub(/^[^=]*=/, ""); print; exit }' "$MF_PREFS_CONF")
+    printf '%s' "${v:-$fallback}"
+}
+
+mf_pref_set() {
+    local key="$1" value="$2" tmp line k found=0
+    [[ "$key" =~ ^[A-Z_][A-Z0-9_]*$ ]] || { log_error "无效的偏好键: $key"; return 2; }
+    [[ -n "$value" ]] || { log_error "偏好值不能为空: $key"; return 2; }
+    mkdir -p "$(dirname "$MF_PREFS_CONF")" 2>/dev/null
+    tmp=$(mktemp "${MF_PREFS_CONF}.XXXXXX") || { log_error "无法创建临时偏好文件"; return 1; }
+    if [[ -r "$MF_PREFS_CONF" ]]; then
+        while IFS= read -r line || [[ -n "$line" ]]; do
+            k="${line%%=*}"
+            if [[ "$k" == "$key" ]]; then
+                printf '%s=%s\n' "$key" "$value" >>"$tmp"
+                found=1
+            else
+                printf '%s\n' "$line" >>"$tmp"
+            fi
+        done <"$MF_PREFS_CONF"
+    fi
+    (( found )) || printf '%s=%s\n' "$key" "$value" >>"$tmp"
+    mv -f "$tmp" "$MF_PREFS_CONF" || { rm -f "$tmp"; return 1; }
+    chmod 600 "$MF_PREFS_CONF" 2>/dev/null
+    return 0
+}
+
+mf_pref_unset() {
+    local key="$1" tmp line k
+    [[ "$key" =~ ^[A-Z_][A-Z0-9_]*$ ]] || return 2
+    [[ -r "$MF_PREFS_CONF" ]] || return 0
+    tmp=$(mktemp "${MF_PREFS_CONF}.XXXXXX") || return 1
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        k="${line%%=*}"
+        [[ "$k" == "$key" ]] && continue
+        printf '%s\n' "$line" >>"$tmp"
+    done <"$MF_PREFS_CONF"
+    mv -f "$tmp" "$MF_PREFS_CONF" || { rm -f "$tmp"; return 1; }
+    chmod 600 "$MF_PREFS_CONF" 2>/dev/null
+    return 0
+}
+
+# 通用 TTL 缓存（值|时间戳 单行）
+mf_cache_get() {
+    local key="${1:-}" ttl="${2:-3600}" f v ts now
+    [[ "$key" =~ ^[A-Za-z0-9_.-]+$ ]] || return 1
+    f="$MF_CACHE_DIR/$key"
+    [[ -r "$f" ]] || return 1
+    IFS='|' read -r v ts <"$f" 2>/dev/null || return 1
+    [[ -n "$v" && "$ts" =~ ^[0-9]+$ ]] || return 1
+    if (( ttl > 0 )); then
+        now=$(date +%s)
+        (( now - ts > ttl )) && return 1
+    fi
+    printf '%s' "$v"
+}
+
+mf_cache_set() {
+    local key="${1:-}" value="${2:-}" f tmp
+    [[ "$key" =~ ^[A-Za-z0-9_.-]+$ ]] || return 1
+    mkdir -p "$MF_CACHE_DIR" 2>/dev/null
+    chmod 700 "$MF_CACHE_DIR" 2>/dev/null
+    f="$MF_CACHE_DIR/$key"
+    tmp=$(mktemp "${f}.XXXXXX") || return 1
+    printf '%s|%s\n' "$value" "$(date +%s)" >"$tmp"
+    mv -f "$tmp" "$f" || { rm -f "$tmp"; return 1; }
+    chmod 600 "$f" 2>/dev/null
+    return 0
+}
+
+mf_cache_clear() {
+    local f
+    [[ -d "$MF_CACHE_DIR" ]] || return 0
+    for f in "$MF_CACHE_DIR"/*; do
+        [[ -f "$f" ]] && rm -f "$f" 2>/dev/null
+    done
+    return 0
+}
+
+# 默认运行参数（新装应用生效）：时区 / UID / GID / 重启策略
+mf_runtime_default() {
+    case "${1:-}" in
+    DEFAULT_TZ) mf_paths_get DEFAULT_TZ "Asia/Shanghai" ;;
+    DEFAULT_PUID) mf_paths_get DEFAULT_PUID "1000" ;;
+    DEFAULT_PGID) mf_paths_get DEFAULT_PGID "1000" ;;
+    DEFAULT_RESTART) mf_paths_get DEFAULT_RESTART "always" ;;
+    *) printf '' ;;
+    esac
+}
+
+mf_runtime_tz() { mf_runtime_default DEFAULT_TZ; }
+mf_runtime_puid() { mf_runtime_default DEFAULT_PUID; }
+mf_runtime_pgid() { mf_runtime_default DEFAULT_PGID; }
+mf_runtime_restart() { mf_runtime_default DEFAULT_RESTART; }
+
+mf_runtime_defaults_menu() {
+    local choice input cur
+    while true; do
+        clear
+        echo -e "${gl_zi}>>> 默认运行参数（新装应用生效）${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        echo -e "${gl_bai}存储位置: ${gl_huang}$MF_BACKUP_PATHS_FILE${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        echo -e "${gl_lv}1.${gl_bai} 默认时区      ${gl_huang}$(mf_runtime_tz)${gl_bai}"
+        echo -e "${gl_lv}2.${gl_bai} 默认 PUID     ${gl_huang}$(mf_runtime_puid)${gl_bai}"
+        echo -e "${gl_lv}3.${gl_bai} 默认 PGID     ${gl_huang}$(mf_runtime_pgid)${gl_bai}"
+        echo -e "${gl_lv}4.${gl_bai} 默认重启策略  ${gl_huang}$(mf_runtime_restart)${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        echo -e "${gl_huang}0.${gl_bai} 返回"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" choice || return 130
+        case "$choice" in
+        1)
+            cur=$(mf_runtime_tz)
+            read -r -e -p "$(echo -e "${gl_bai}新时区（如 ${gl_huang}Asia/Shanghai${gl_bai}，回车保持）: ")" input || return 130
+            [[ "$input" == "0" ]] && continue
+            input="${input:-$cur}"
+            if [[ "$input" =~ ^[A-Za-z]+/[A-Za-z0-9_+-]+$ ]]; then
+                mf_paths_set DEFAULT_TZ "$input" && log_ok "默认时区：$input"
+            else
+                log_error "时区格式不正确：$input"
+            fi
+            ;;
+        2 | 3)
+            if [[ "$choice" == "2" ]]; then
+                cur=$(mf_runtime_puid); input="UID"
+            else
+                cur=$(mf_runtime_pgid); input="GID"
+            fi
+            read -r -e -p "$(echo -e "${gl_bai}新 ${input}（纯数字，回车保持 ${gl_huang}${cur}${gl_bai}）: ")" input || return 130
+            [[ "$input" == "0" ]] && continue
+            input="${input:-$cur}"
+            if [[ "$input" =~ ^[0-9]+$ ]]; then
+                if [[ "$choice" == "2" ]]; then
+                    mf_paths_set DEFAULT_PUID "$input" && log_ok "默认 PUID：$input"
+                else
+                    mf_paths_set DEFAULT_PGID "$input" && log_ok "默认 PGID：$input"
+                fi
+            else
+                log_error "必须是数字：$input"
+            fi
+            ;;
+        4)
+            cur=$(mf_runtime_restart)
+            read -r -e -p "$(echo -e "${gl_bai}策略（${gl_huang}always${gl_bai}/${gl_huang}unless-stopped${gl_bai}/${gl_huang}on-failure${gl_bai}/${gl_huang}no${gl_bai}，回车保持）: ")" input || return 130
+            [[ "$input" == "0" ]] && continue
+            input="${input:-$cur}"
+            case "$input" in
+            always | unless-stopped | on-failure | no)
+                mf_paths_set DEFAULT_RESTART "$input" && log_ok "默认重启策略：$input"
+                ;;
+            *) log_error "不支持的策略：$input" ;;
+            esac
+            ;;
+        0 | "") return 0 ;;
+        *) handle_invalid_input ;;
+        esac
+    done
+}
+
+# 硬件信息缓存（P11，默认关闭，由 HW_CACHE=1 开启）
+mf_hw_cache_enabled() {
+    [[ "$(mf_pref_get HW_CACHE 0)" == "1" ]]
+}
+
+mf_hw_cache_get() {
+    mf_hw_cache_enabled || return 1
+    mf_cache_get "hw.$1" "${2:-86400}"
+}
+
+mf_hw_cache_set() {
+    mf_hw_cache_enabled || return 1
+    mf_cache_set "hw.$1" "${2:-}"
+}
+
+# 辅助脚本统一存放（P09）：CF-Under-Attack.sh / Limiting_Shut_down.sh 迁入状态目录 helpers
+mf_helper_path() { printf '%s/%s' "$MF_HELPERS_DIR" "$1"; }
+
+# 家目录入口：优先软链；文件系统不支持软链时退化为包装脚本（cron 中的 ~/xxx 路径始终可用）
+_mf_helper_link() {
+    local name="${1:-}" src dst
+    [[ -n "$name" ]] || return 2
+    dst=$(mf_helper_path "$name")
+    src="$HOME/$name"
+    rm -f "$src" 2>/dev/null
+    ln -sfn "$dst" "$src" 2>/dev/null
+    if [[ ! -L "$src" ]]; then
+        rm -f "$src" 2>/dev/null
+        {
+            printf '#!/bin/sh\n'
+            printf 'exec "%s" "$@"\n' "$dst"
+        } >"$src" 2>/dev/null
+    fi
+    chmod 700 "$src" 2>/dev/null
+    return 0
+}
+
+# 把家目录里已有的实体脚本搬进 helpers 并留软链（幂等）
+mf_helper_adopt() {
+    local name="${1:-}" src dst
+    [[ -n "$name" && "$name" =~ ^[A-Za-z0-9._-]+$ ]] || return 2
+    mkdir -p "$MF_HELPERS_DIR" 2>/dev/null
+    chmod 700 "$MF_HELPERS_DIR" 2>/dev/null
+    src="$HOME/$name"
+    dst=$(mf_helper_path "$name")
+    if [[ -f "$src" && ! -L "$src" ]]; then
+        [[ -e "$dst" ]] || mv -f "$src" "$dst" 2>/dev/null
+        [[ -e "$src" && ! -L "$src" ]] && rm -f "$src" 2>/dev/null
+    fi
+    _mf_helper_link "$name"
+    return 0
+}
+
+# 下载到 helpers 并建立家目录软链（cron 里的 ~/xxx 路径保持不变）
+mf_helper_save() {
+    local name="${1:-}" url="${2:-}" dst
+    [[ -n "$name" && -n "$url" ]] || return 2
+    mkdir -p "$MF_HELPERS_DIR" 2>/dev/null
+    chmod 700 "$MF_HELPERS_DIR" 2>/dev/null
+    dst=$(mf_helper_path "$name")
+    if ! curl -fsSL -o "$dst" "$url" 2>/dev/null || [[ ! -s "$dst" ]]; then
+        rm -f "$dst" 2>/dev/null
+        log_error "辅助脚本下载失败: $url"
+        return 1
+    fi
+    chmod 700 "$dst" 2>/dev/null
+    _mf_helper_link "$name"
+    return 0
+}
+
+# 删除（家目录软链 + helpers 实体）
+mf_helper_remove() {
+    local name="${1:-}" dst
+    [[ -n "$name" ]] || return 2
+    dst=$(mf_helper_path "$name")
+    rm -f "$HOME/$name" "$dst" 2>/dev/null
+    return 0
+}
+
+# 删除 nginx-port.conf 中某服务的端口记录（与 _set 对称）
+mf_nginx_port_conf_unset() {
+    local svc="${1:-}" conf tmp line k
+    [[ "$svc" =~ ^[A-Za-z0-9_-]+$ ]] || return 2
+    conf=$(mf_nginx_port_conf_path 2>/dev/null) || return 1
+    [[ -r "$conf" ]] || return 0
+    tmp=$(mktemp "${conf}.XXXXXX") || return 1
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        k="${line%%=*}"
+        [[ "$k" == "$svc" ]] && continue
+        printf '%s\n' "$line" >>"$tmp"
+    done <"$conf"
+    mv -f "$tmp" "$conf" || { rm -f "$tmp"; return 1; }
+    chmod 600 "$conf" 2>/dev/null
+    return 0
+}
+
+# 卸载联动清理：项目域名记录 + conf.d 实际配置 + 端口记录 + 安装记录
+mf_app_teardown_cleanup() {
+    local name="${1:-}" appid="${2:-}" conf="" domain="" port=""
+    [[ -n "$name" ]] || return 2
+    mf_compose_domain_record_del "$name" >/dev/null 2>&1
+    if mf_compose_find_domain_conf "$name" >/dev/null 2>&1; then
+        read -r conf domain port <<< "$(mf_compose_find_domain_conf "$name" 2>/dev/null)"
+        [[ -n "$conf" && -f "$conf" ]] && rm -f "$conf" 2>/dev/null
+    fi
+    mf_nginx_port_conf_unset "$name" >/dev/null 2>&1
+    mf_app_port_del "$name" >/dev/null 2>&1
+    [[ -n "$appid" ]] && mf_app_registry_del "$appid" >/dev/null 2>&1
+    return 0
+}
+
 mf_backup_root() {
     mf_paths_get BACKUP_ROOT "/mnt/backup"
 }
 
+# 备份口径统一（P04）：BACKUP_ROOT 键现在真正生效；未设置时沿用各功能原来的默认目录
+mf_backup_root_docker() { mf_paths_get BACKUP_ROOT "/tmp"; }
+mf_backup_root_compose() { mf_paths_get BACKUP_ROOT "/mnt/backup_compose"; }
+
+mf_backup_keep() {
+    local keep
+    keep=$(mf_paths_get BACKUP_KEEP "5")
+    [[ "$keep" =~ ^[0-9]+$ ]] && (( keep > 0 )) || keep=5
+    printf '%s' "$keep"
+}
+
+# 只保留最近 N 份（N 取自 BACKUP_KEEP，默认 5）
+mf_backup_tidy() {
+    local dir="${1:-}" prefix="${2:-}" keep n
+    [[ -n "$dir" && -n "$prefix" && -d "$dir" ]] || return 0
+    keep=$(mf_backup_keep)
+    n=$(find "$dir" -maxdepth 1 -mindepth 1 -name "${prefix}*" 2>/dev/null | wc -l)
+    (( n > keep )) || return 0
+    find "$dir" -maxdepth 1 -mindepth 1 -name "${prefix}*" -printf '%T@ %p\n' 2>/dev/null |
+        sort -nr | tail -n +$((keep + 1)) | cut -d' ' -f2- | while IFS= read -r p; do
+        [[ -n "$p" ]] || continue
+        log_info "清理超出保留份数的旧备份: $p"
+        rm -rf "$p" 2>/dev/null
+    done
+    return 0
+}
+
+
 mf_backup_root_set() {
-    local current root
+    local current root keep cur_keep
     current=$(mf_backup_root)
-    echo -e "${gl_huang}>>> 设置默认备份根目录${gl_bai}"
-    echo -e "${gl_bai}当前: ${gl_huang}$current${gl_bai}"
+    cur_keep=$(mf_backup_keep)
+    echo -e "${gl_huang}>>> 设置默认备份根目录与保留份数${gl_bai}"
+    echo -e "${gl_bai}当前目录: ${gl_huang}$current${gl_bai}"
     read -r -e -p "新目录 (回车保持当前, 0 返回): " root
     [[ "$root" == "00" || "$root" == "000" || "$root" == "0000" ]] && exit_script
     # 主动取消：返回专用取消码 3，调用方直接重绘菜单，不执行二次确认
     [[ "$root" == "0" ]] && return 3
     root="${root:-$current}"
+    echo -e "${gl_bai}当前保留份数: ${gl_huang}$cur_keep${gl_bai}（docker / compose 备份自动清理用）"
+    read -r -e -p "保留份数 (回车保持当前, 0 返回): " keep
+    [[ "$keep" == "0" ]] && return 3
+    keep="${keep:-$cur_keep}"
+    if [[ "$keep" =~ ^[0-9]+$ ]] && (( 10#$keep > 0 )); then
+        :
+    else
+        echo -e "${gl_hong}份数必须是正整数，保持原值 $cur_keep${gl_bai}"
+        keep="$cur_keep"
+    fi
     mf_paths_set BACKUP_ROOT "$root" || return 1
+    mf_paths_set BACKUP_KEEP "$keep" || return 1
     echo -e "${gl_lv}默认备份根目录已设为: $root${gl_bai}"
+    echo -e "${gl_lv}备份保留份数已设为: $keep${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     break_end
 }
@@ -22785,7 +23357,7 @@ docker_ssh_migration() {
     }
 
     list_backups() {
-        local BACKUP_ROOT="/tmp"
+        local BACKUP_ROOT; BACKUP_ROOT=$(mf_backup_root_docker)
         echo -e "${gl_bufan}当前备份列表:${gl_bai}"
         ls -1dt ${BACKUP_ROOT}/docker_backup_* 2>/dev/null || echo "无备份"
     }
@@ -22804,7 +23376,7 @@ docker_ssh_migration() {
         mf_pkg_install tar jq gzip
         install_docker
 
-        local BACKUP_ROOT="/tmp"
+        local BACKUP_ROOT; BACKUP_ROOT=$(mf_backup_root_docker)
         local DATE_STR
         DATE_STR=$(date +%Y%m%d_%H%M%S)
         local TARGET_CONTAINERS=()
@@ -22902,6 +23474,7 @@ docker_ssh_migration() {
 
         chmod +x "$RESTORE_SCRIPT"
         echo -e "${gl_lv}备份完成: ${BACKUP_DIR}${gl_bai}"
+        mf_backup_tidy "$BACKUP_ROOT" "docker_backup_"
         echo -e "${gl_lv}可用还原脚本: ${RESTORE_SCRIPT}${gl_bai}"
 
     }
@@ -23987,7 +24560,7 @@ docker_install_npm() {
             -p 443:443 \
             -v /home/docker/npm/data:/data \
             -v /home/docker/npm/letsencrypt:/etc/letsencrypt \
-            --restart=always \
+            --restart=$(mf_runtime_restart) \
             "$docker_img"
     }
 
@@ -24012,7 +24585,7 @@ docker_install_openlist() {
         chmod -R 777 /home/docker/openlist
 
         docker run -d \
-            --restart=always \
+            --restart=$(mf_runtime_restart) \
             -v /home/docker/openlist:/opt/openlist/data \
             -p "${docker_port}":5244 \
             -e PUID=0 \
@@ -24044,8 +24617,8 @@ docker_install_webtop_ubuntu() {
         docker run -d \
             --name=webtop-ubuntu \
             --security-opt seccomp=unconfined \
-            -e PUID=1000 \
-            -e PGID=1000 \
+            -e PUID=$(mf_runtime_puid) \
+            -e PGID=$(mf_runtime_pgid) \
             -e TZ=Etc/UTC \
             -e SUBFOLDER=/ \
             -e TITLE=Webtop \
@@ -24055,7 +24628,7 @@ docker_install_webtop_ubuntu() {
             -v /home/docker/webtop/data:/config \
             -v /var/run/docker.sock:/var/run/docker.sock \
             --shm-size="1gb" \
-            --restart=always \
+            --restart=$(mf_runtime_restart) \
             lscr.io/linuxserver/webtop:ubuntu-kde
     }
 
@@ -24125,8 +24698,8 @@ docker_install_qbittorrent() {
     docker_rum() {
         docker run -d \
             --name=qbittorrent \
-            -e PUID=1000 \
-            -e PGID=1000 \
+            -e PUID=$(mf_runtime_puid) \
+            -e PGID=$(mf_runtime_pgid) \
             -e TZ=Etc/UTC \
             -e "WEBUI_PORT=${docker_port}" \
             -e TORRENTING_PORT=56881 \
@@ -24135,7 +24708,7 @@ docker_install_qbittorrent() {
             -p 56881:56881/udp \
             -v /home/docker/qbittorrent/config:/config \
             -v /home/docker/qbittorrent/downloads:/downloads \
-            --restart=always \
+            --restart=$(mf_runtime_restart) \
             lscr.io/linuxserver/qbittorrent:latest
     }
 
@@ -24220,7 +24793,7 @@ docker_install_mailserver() {
                 -v /home/docker/mail:/data \
                 --name "mailserver" \
                 -h "$yuming" \
-                --restart=always \
+                --restart=$(mf_runtime_restart) \
                 -d analogic/poste.io
 
             add_app_id
@@ -24243,7 +24816,7 @@ docker_install_mailserver() {
                 -v /home/docker/mail:/data \
                 --name "mailserver" \
                 -h "$yuming" \
-                --restart=always \
+                --restart=$(mf_runtime_restart) \
                 -d analogic/poste.i
 
             add_app_id
@@ -24261,7 +24834,7 @@ docker_install_mailserver() {
             rm /home/docker/mail.txt
             rm -rf /home/docker/mail
 
-            sed -i "/\b${app_id}\b/d" /home/docker/appno.txt
+            mf_app_registry_del "${app_id:-}"
             echo "应用已卸载"
             ;;
         0) cancel_return; break ;;
@@ -24282,13 +24855,13 @@ docker_install_rocketchat() {
     local app_size="2"
 
     docker_app_install() {
-        docker run --name db -d --restart=always \
+        docker run --name db -d --restart=$(mf_runtime_restart) \
             -v /home/docker/mongo/dump:/dump \
             mongo:latest --replSet rs5 --oplogSize 256
         sleep_fractional 1
         docker exec -it db mongosh --eval "printjson(rs.initiate())"
         sleep_fractional 5
-        docker run --name rocketchat --restart=always -p "${docker_port}":3000 --link db --env ROOT_URL=http://localhost --env MONGO_OPLOG_URL=mongodb://db:27017/rs5 -d rocket.chat
+        docker run --name rocketchat --restart=$(mf_runtime_restart) -p "${docker_port}":3000 --link db --env ROOT_URL=http://localhost --env MONGO_OPLOG_URL=mongodb://db:27017/rs5 -d rocket.chat
 
         clear
         ip_address
@@ -24299,7 +24872,7 @@ docker_install_rocketchat() {
     docker_app_update() {
         docker rm -f rocketchat
         docker rmi -f rocket.chat:latest
-        docker run --name rocketchat --restart=always -p "${docker_port}":3000 --link db --env ROOT_URL=http://localhost --env MONGO_OPLOG_URL=mongodb://db:27017/rs5 -d rocket.chat
+        docker run --name rocketchat --restart=$(mf_runtime_restart) -p "${docker_port}":3000 --link db --env ROOT_URL=http://localhost --env MONGO_OPLOG_URL=mongodb://db:27017/rs5 -d rocket.chat
         clear
         ip_address
         echo "rocket.chat已经安装完成"
@@ -24343,7 +24916,7 @@ docker_install_zentao() {
             -v /home/docker/zentao-server/:/opt/zbox/ \
             --add-host smtp.exmail.qq.com:163.177.90.125 \
             --name zentao-server \
-            --restart=always \
+            --restart=$(mf_runtime_restart) \
             idoop/zentao:latest
     }
 
@@ -24369,7 +24942,7 @@ docker_install_qinglong() {
             -p "${docker_port}":5700 \
             --name qinglong \
             --hostname qinglong \
-            --restart=always \
+            --restart=$(mf_runtime_restart) \
             whyour/qinglong:latest
     }
 
@@ -24428,12 +25001,12 @@ docker_install_easyimage() {
         docker run -d \
             --name easyimage \
             -p "${docker_port}":80 \
-            -e TZ=Asia/Shanghai \
-            -e PUID=1000 \
-            -e PGID=1000 \
+            -e TZ=$(mf_runtime_tz) \
+            -e PUID=$(mf_runtime_puid) \
+            -e PGID=$(mf_runtime_pgid) \
             -v /home/docker/easyimage/config:/app/web/config \
             -v /home/docker/easyimage/i:/app/web/i \
-            --restart=always \
+            --restart=$(mf_runtime_restart) \
             ddsderek/easyimage:latest
     }
 
@@ -24454,7 +25027,7 @@ docker_install_emby() {
     local docker_port=8015
 
     docker_rum() {
-        docker run -d --name=emby --restart=always \
+        docker run -d --name=emby --restart=$(mf_runtime_restart) \
             -v /home/docker/emby/config:/config \
             -v /home/docker/emby/share1:/mnt/share1 \
             -v /home/docker/emby/share2:/mnt/share2 \
@@ -24481,7 +25054,7 @@ docker_install_looking_glass() {
     local docker_port=8016
 
     docker_rum() {
-        docker run -d --name looking-glass --restart=always -p "${docker_port}":80 wikihostinc/looking-glass-server
+        docker run -d --name looking-glass --restart=$(mf_runtime_restart) -p "${docker_port}":80 wikihostinc/looking-glass-server
     }
 
     local docker_describe="Speedtest测速面板是一个VPS网速测试工具，多项测试功能，还可以实时监控VPS进出站流量"
@@ -24508,7 +25081,7 @@ docker_install_adguardhome() {
             -p 53:53/tcp \
             -p 53:53/udp \
             -p "${docker_port}":3000/tcp \
-            --restart=always \
+            --restart=$(mf_runtime_restart) \
             adguard/adguardhome
     }
 
@@ -24530,7 +25103,7 @@ docker_install_onlyoffice() {
 
     docker_rum() {
         docker run -d -p "${docker_port}":80 \
-            --restart=always \
+            --restart=$(mf_runtime_restart) \
             --name onlyoffice \
             -v /home/docker/onlyoffice/DocumentServer/logs:/var/log/onlyoffice \
             -v /home/docker/onlyoffice/DocumentServer/data:/var/www/onlyoffice/Data \
@@ -24600,7 +25173,7 @@ docker_install_safeline() {
             cd /data/safeline || return
             mf_compose_exec down --rmi all
 
-            sed -i "/\b${app_id}\b/d" /home/docker/appno.txt
+            mf_app_registry_del "${app_id:-}"
             echo "如果你是默认安装目录那现在项目已经卸载。如果你是自定义安装目录你需要到安装目录下自行执行:"
             echo "docker compose down && docker compose down --rmi all"
             ;;
@@ -24625,7 +25198,7 @@ docker_install_portainer() {
             -p "${docker_port}":9000 \
             -v /var/run/docker.sock:/var/run/docker.sock \
             -v /home/docker/portainer:/data \
-            --restart=always \
+            --restart=$(mf_runtime_restart) \
             portainer/portainer
     }
 
@@ -24646,7 +25219,7 @@ docker_install_vscode() {
     local docker_port=8021
 
     docker_rum() {
-        docker run -d -p "${docker_port}":8080 -v /home/docker/vscode-web:/home/coder/.local/share/code-server --name vscode-web --restart=always codercom/code-server
+        docker run -d -p "${docker_port}":8080 -v /home/docker/vscode-web:/home/coder/.local/share/code-server --name vscode-web --restart=$(mf_runtime_restart) codercom/code-server
     }
 
     local docker_describe="VScode是一款强大的在线代码编写工具"
@@ -24670,7 +25243,7 @@ docker_install_uptime_kuma() {
             --name=uptime-kuma \
             -p "${docker_port}":3001 \
             -v /home/docker/uptime-kuma/uptime-kuma-data:/app/data \
-            --restart=always \
+            --restart=$(mf_runtime_restart) \
             louislam/uptime-kuma:latest
     }
 
@@ -24691,7 +25264,7 @@ docker_install_memos() {
     local docker_port=8023
 
     docker_rum() {
-        docker run -d --name memos -p "${docker_port}":5230 -v /home/docker/memos:/var/opt/memos --restart=always ghcr.io/usememos/memos:latest
+        docker run -d --name memos -p "${docker_port}":5230 -v /home/docker/memos:/var/opt/memos --restart=$(mf_runtime_restart) ghcr.io/usememos/memos:latest
     }
 
     local docker_describe="Memos是一款轻量级、自托管的备忘录中心"
@@ -24716,8 +25289,8 @@ docker_install_webtop() {
         docker run -d \
             --name=webtop \
             --security-opt seccomp=unconfined \
-            -e PUID=1000 \
-            -e PGID=1000 \
+            -e PUID=$(mf_runtime_puid) \
+            -e PGID=$(mf_runtime_pgid) \
             -e TZ=Etc/UTC \
             -e SUBFOLDER=/ \
             -e TITLE=Webtop \
@@ -24730,7 +25303,7 @@ docker_install_webtop() {
             -v /home/docker/webtop/data:/config \
             -v /var/run/docker.sock:/var/run/docker.sock \
             --shm-size="1gb" \
-            --restart=always \
+            --restart=$(mf_runtime_restart) \
             lscr.io/linuxserver/webtop:latest
     }
 
@@ -24753,7 +25326,7 @@ docker_install_nextcloud() {
     rootpasswd=$(tr </dev/urandom -dc _A-Z-a-z-0-9 | head -c16)
 
     docker_rum() {
-        docker run -d --name nextcloud --restart=always -p "${docker_port}":80 -v /home/docker/nextcloud:/var/www/html -e NEXTCLOUD_ADMIN_USER=nextcloud -e NEXTCLOUD_ADMIN_PASSWORD="$rootpasswd" nextcloud
+        docker run -d --name nextcloud --restart=$(mf_runtime_restart) -p "${docker_port}":80 -v /home/docker/nextcloud:/var/www/html -e NEXTCLOUD_ADMIN_USER=nextcloud -e NEXTCLOUD_ADMIN_PASSWORD="$rootpasswd" nextcloud
     }
 
     local docker_describe="Nextcloud拥有超过 400,000 个部署，是您可以下载的最受欢迎的本地内容协作平台"
@@ -24793,7 +25366,7 @@ docker_install_dockge() {
     local docker_port=8027
 
     docker_rum() {
-        docker run -d --name dockge --restart=always -p "${docker_port}":5001 -v /var/run/docker.sock:/var/run/docker.sock -v /home/docker/dockge/data:/app/data -v /home/docker/dockge/stacks:/home/docker/dockge/stacks -e DOCKGE_STACKS_DIR=/home/docker/dockge/stacks louislam/dockge
+        docker run -d --name dockge --restart=$(mf_runtime_restart) -p "${docker_port}":5001 -v /var/run/docker.sock:/var/run/docker.sock -v /home/docker/dockge/data:/app/data -v /home/docker/dockge/stacks:/home/docker/dockge/stacks -e DOCKGE_STACKS_DIR=/home/docker/dockge/stacks louislam/dockge
     }
 
     local docker_describe="dockge是一个可视化的docker-compose容器管理面板"
@@ -24813,7 +25386,7 @@ docker_install_speedtest() {
     local docker_port=8028
 
     docker_rum() {
-        docker run -d -p "${docker_port}":8080 --name speedtest --restart=always ghcr.io/librespeed/speedtest
+        docker run -d -p "${docker_port}":8080 --name speedtest --restart=$(mf_runtime_restart) ghcr.io/librespeed/speedtest
     }
 
     local docker_describe="librespeed是用Javascript实现的轻量级速度测试工具，即开即用"
@@ -24835,7 +25408,7 @@ docker_install_searxng() {
     docker_rum() {
         docker run -d \
             --name searxng \
-            --restart=always \
+            --restart=$(mf_runtime_restart) \
             -p "${docker_port}":8080 \
             -v "/home/docker/searxng:/etc/searxng" \
             searxng/searxng
@@ -24862,7 +25435,7 @@ docker_install_photoprism() {
     docker_rum() {
         docker run -d \
             --name photoprism \
-            --restart=always \
+            --restart=$(mf_runtime_restart) \
             --security-opt seccomp=unconfined \
             --security-opt apparmor=unconfined \
             -p "${docker_port}":2342 \
@@ -24892,7 +25465,7 @@ docker_install_s_pdf() {
     docker_rum() {
         docker run -d \
             --name s-pdf \
-            --restart=always \
+            --restart=$(mf_runtime_restart) \
             -p "${docker_port}":8080 \
             -v /home/docker/s-pdf/trainingData:/usr/share/tesseract-ocr/5/tessdata \
             -v /home/docker/s-pdf/extraConfigs:/configs \
@@ -24918,7 +25491,7 @@ docker_install_drawio() {
     local docker_port=8032
 
     docker_rum() {
-        docker run -d --restart=always --name drawio -p "${docker_port}":8080 -v /home/docker/drawio:/var/lib/drawio jgraph/drawio
+        docker run -d --restart=$(mf_runtime_restart) --name drawio -p "${docker_port}":8080 -v /home/docker/drawio:/var/lib/drawio jgraph/drawio
     }
 
     local docker_describe="这是一个强大图表绘制软件。思维导图，拓扑图，流程图，都能画"
@@ -24938,7 +25511,7 @@ docker_install_sun_panel() {
     local docker_port=8033
 
     docker_rum() {
-        docker run -d --restart=always -p "${docker_port}":3002 \
+        docker run -d --restart=$(mf_runtime_restart) -p "${docker_port}":3002 \
             -v /home/docker/sun-panel/conf:/app/conf \
             -v /home/docker/sun-panel/uploads:/app/uploads \
             -v /home/docker/sun-panel/database:/app/database \
@@ -24965,7 +25538,7 @@ docker_install_pingvin_share() {
     docker_rum() {
         docker run -d \
             --name pingvin-share \
-            --restart=always \
+            --restart=$(mf_runtime_restart) \
             -p "${docker_port}":3000 \
             -v /home/docker/pingvin-share/data:/opt/app/backend/data \
             stonith404/pingvin-share
@@ -24988,7 +25561,7 @@ docker_install_moments() {
     local docker_port=8035
 
     docker_rum() {
-        docker run -d --restart=always \
+        docker run -d --restart=$(mf_runtime_restart) \
             -p "${docker_port}":3000 \
             -v /home/docker/moments/data:/app/data \
             -v /etc/localtime:/etc/localtime:ro \
@@ -25016,7 +25589,7 @@ docker_install_lobe_chat() {
     docker_rum() {
         docker run -d -p "${docker_port}":3210 \
             --name lobe-chat \
-            --restart=always \
+            --restart=$(mf_runtime_restart) \
             lobehub/lobe-chat
     }
 
@@ -25072,7 +25645,7 @@ docker_install_bililive() {
     local docker_port=8039
 
     docker_rum() {
-        docker run --restart=always --name bililive-go -v /home/docker/bililive-go/config.yml:/etc/bililive-go/config.yml -v /home/docker/bililive-go/Videos:/srv/bililive -p "${docker_port}":8080 -d chigusa/bililive-go
+        docker run --restart=$(mf_runtime_restart) --name bililive-go -v /home/docker/bililive-go/config.yml:/etc/bililive-go/config.yml -v /home/docker/bililive-go/Videos:/srv/bililive -p "${docker_port}":8080 -d chigusa/bililive-go
     }
 
     local docker_describe="Bililive-go是一个支持多种直播平台的直播录制工具"
@@ -25092,7 +25665,7 @@ docker_install_webssh() {
     local docker_port=8040
 
     docker_rum() {
-        docker run -d -p "${docker_port}":5032 --restart=always --name webssh -e TZ=Asia/Shanghai jrohy/webssh
+        docker run -d -p "${docker_port}":5032 --restart=$(mf_runtime_restart) --name webssh -e TZ=$(mf_runtime_tz) jrohy/webssh
     }
 
     local docker_describe="简易在线ssh连接工具和sftp工具"
@@ -25145,7 +25718,7 @@ docker_install_nexterm() {
             -e ENCRYPTION_KEY="${ENCRYPTION_KEY}" \
             -p "${docker_port}":6989 \
             -v /home/docker/nexterm:/app/data \
-            --restart=always \
+            --restart=$(mf_runtime_restart) \
             germannewsmaker/nexterm:latest
     }
     local docker_describe="nexterm是一款强大的在线SSH/VNC/RDP连接工具，支持Docker、Proxmox容器管理和双因素认证。"
@@ -25164,7 +25737,7 @@ docker_install_rustdesk_hbbs() {
     local docker_port=0000
 
     docker_rum() {
-        docker run --name hbbs -v /home/docker/hbbs/data:/root -td --net=host --restart=always rustdesk/rustdesk-server hbbs
+        docker run --name hbbs -v /home/docker/hbbs/data:/root -td --net=host --restart=$(mf_runtime_restart) rustdesk/rustdesk-server hbbs
     }
     local docker_describe="rustdesk开源的远程桌面(服务端)，类似自己的向日葵私服。支持自托管，确保数据主权和安全。"
     local docker_url="官网介绍: https://rustdesk.com/zh-cn/"
@@ -25182,7 +25755,7 @@ docker_install_rustdesk_hbbr() {
     local docker_port=0000
 
     docker_rum() {
-        docker run --name hbbr -v /home/docker/hbbr/data:/root -td --net=host --restart=always rustdesk/rustdesk-server hbbr
+        docker run --name hbbr -v /home/docker/hbbr/data:/root -td --net=host --restart=$(mf_runtime_restart) rustdesk/rustdesk-server hbbr
     }
     local docker_describe="rustdesk开源的远程桌面(中继端)，类似自己的向日葵私服。与hbbs配合完成自建远程桌面服务。"
     local docker_url="官网介绍: https://rustdesk.com/zh-cn/"
@@ -25205,7 +25778,7 @@ docker_install_docker_registry() {
             --name registry \
             -v /home/docker/registry:/var/lib/registry \
             -e REGISTRY_PROXY_REMOTEURL=https://registry-1.docker.io \
-            --restart=always \
+            --restart=$(mf_runtime_restart) \
             registry:2
     }
     local docker_describe="Docker Registry 是一个用于存储和分发 Docker 镜像的服务。"
@@ -25224,7 +25797,7 @@ docker_install_ghproxy() {
     local docker_port=8046
 
     docker_rum() {
-        docker run -d --name ghproxy --restart=always -p "${docker_port}":8080 -v /home/docker/ghproxy/config:/data/ghproxy/config wjqserver/ghproxy:latest
+        docker run -d --name ghproxy --restart=$(mf_runtime_restart) -p "${docker_port}":8080 -v /home/docker/ghproxy/config:/data/ghproxy/config wjqserver/ghproxy:latest
     }
     local docker_describe="使用Go实现的GHProxy，用于加速Git clone、raw、releases等GitHub资源拉取，支持反代Docker/GHCR镜像仓库。"
     local docker_url="官网介绍: https://github.com/WJQSERVER-STUDIO/ghproxy"
@@ -25285,7 +25858,7 @@ docker_install_node_exporter() {
         docker run -d \
             --name=node-exporter \
             -p "${docker_port}":9100 \
-            --restart=always \
+            --restart=$(mf_runtime_restart) \
             prom/node-exporter
     }
     local docker_describe="Prometheus的Node Exporter，用于采集主机硬件和操作系统指标，如CPU、内存、磁盘、网络等。需部署在被监控主机上。"
@@ -25306,7 +25879,7 @@ docker_install_cadvisor() {
     docker_rum() {
         docker run -d \
             --name=cadvisor \
-            --restart=always \
+            --restart=$(mf_runtime_restart) \
             -p "${docker_port}":8080 \
             --volume=/:/rootfs:ro \
             --volume=/var/run:/var/run:rw \
@@ -25330,7 +25903,7 @@ docker_install_changedetection() {
     local docker_port=8050
 
     docker_rum() {
-        docker run -d --restart=always -p "${docker_port}":5000 \
+        docker run -d --restart=$(mf_runtime_restart) -p "${docker_port}":5000 \
             -v /home/docker/datastore:/datastore \
             --name changedetection dgtlmoon/changedetection.io:latest
     }
@@ -25357,7 +25930,7 @@ docker_install_dpanel() {
     local docker_port=8052
 
     docker_rum() {
-        docker run -it -d --name dpanel --restart=always \
+        docker run -it -d --name dpanel --restart=$(mf_runtime_restart) \
             -p "${docker_port}":8080 -e APP_NAME=dpanel \
             -v /var/run/docker.sock:/var/run/docker.sock \
             -v /home/docker/dpanel:/dpanel \
@@ -25379,7 +25952,7 @@ docker_install_llama3() {
     local docker_port=8053
 
     docker_rum() {
-        docker run -d -p "${docker_port}":8080 -v /home/docker/ollama:/root/.ollama -v /home/docker/ollama/open-webui:/app/backend/data --name ollama --restart=always ghcr.io/open-webui/open-webui:ollama
+        docker run -d -p "${docker_port}":8080 -v /home/docker/ollama:/root/.ollama -v /home/docker/ollama/open-webui:/app/backend/data --name ollama --restart=$(mf_runtime_restart) ghcr.io/open-webui/open-webui:ollama
     }
     local docker_describe="OpenWebUI一款大语言模型网页框架，接入全新的llama3大语言模型，支持本地部署和私有化AI应用。"
     local docker_url="官网介绍: https://github.com/open-webui/open-webui"
@@ -25430,7 +26003,7 @@ docker_install_deepseek() {
     local docker_port=8053
 
     docker_rum() {
-        docker run -d -p "${docker_port}":8080 -v /home/docker/ollama:/root/.ollama -v /home/docker/ollama/open-webui:/app/backend/data --name ollama --restart=always ghcr.io/open-webui/open-webui:ollama
+        docker run -d -p "${docker_port}":8080 -v /home/docker/ollama:/root/.ollama -v /home/docker/ollama/open-webui:/app/backend/data --name ollama --restart=$(mf_runtime_restart) ghcr.io/open-webui/open-webui:ollama
     }
     local docker_describe="OpenWebUI一款大语言模型网页框架，接入全新的DeepSeek R1大语言模型，支持本地部署和私有化AI应用。"
     local docker_url="官网介绍: https://github.com/open-webui/open-webui"
@@ -25628,7 +26201,7 @@ docker_install_open_webui() {
     local docker_port=8063
 
     docker_rum() {
-        docker run -d -p "${docker_port}":8080 -v /home/docker/open-webui:/app/backend/data --name open-webui --restart=always ghcr.io/open-webui/open-webui:main
+        docker run -d -p "${docker_port}":8080 -v /home/docker/open-webui:/app/backend/data --name open-webui --restart=$(mf_runtime_restart) ghcr.io/open-webui/open-webui:main
     }
     local docker_describe="OpenWebUI一款大语言模型网页框架，官方精简版本，支持各大模型API接入，提供简洁的用户界面。"
     local docker_url="官网介绍: https://github.com/open-webui/open-webui"
@@ -25646,7 +26219,7 @@ docker_install_it_tools() {
     local docker_port=8064
 
     docker_rum() {
-        docker run -d --name it-tools --restart=always -p "${docker_port}":80 corentinth/it-tools:latest
+        docker run -d --name it-tools --restart=$(mf_runtime_restart) -p "${docker_port}":80 corentinth/it-tools:latest
     }
     local docker_describe="对开发人员和 IT 工作者来说非常有用的工具集合，包含编码、加密、网络、文本处理等多种实用工具。"
     local docker_url="官网介绍: https://github.com/CorentinTh/it-tools"
@@ -25669,7 +26242,7 @@ docker_install_n8n() {
         mkdir -p /home/docker/n8n
         chmod -R 777 /home/docker/n8n
         docker run -d --name n8n \
-            --restart=always \
+            --restart=$(mf_runtime_restart) \
             -p "${docker_port}":5678 \
             -v /home/docker/n8n:/home/node/.n8n \
             -e N8N_HOST="${yuming}" \
@@ -25702,7 +26275,7 @@ docker_install_ddns_go() {
     docker_rum() {
         docker run -d \
             --name ddns-go \
-            --restart=always \
+            --restart=$(mf_runtime_restart) \
             -p "${docker_port}":9876 \
             -v /home/docker/ddns-go:/root \
             jeessy/ddns-go
@@ -25746,7 +26319,7 @@ docker_install_sftpgo() {
         chown -R 1000:1000 /home/docker/sftpgo
         docker run -d \
             --name sftpgo \
-            --restart=always \
+            --restart=$(mf_runtime_restart) \
             -p "${docker_port}":8080 \
             -p 22022:2022 \
             --mount type=bind,source=/home/docker/sftpgo/data,target=/srv/sftpgo \
@@ -25777,7 +26350,7 @@ docker_install_astrbot() {
             -p 6199:6199 \
             -p 11451:11451 \
             -v /home/docker/astrbot/data:/AstrBot/data \
-            --restart=always \
+            --restart=$(mf_runtime_restart) \
             --name astrbot \
             soulter/astrbot:latest
     }
@@ -25799,7 +26372,7 @@ docker_install_navidrome() {
     docker_rum() {
         docker run -d \
             --name navidrome \
-            --restart=always \
+            --restart=$(mf_runtime_restart) \
             --user "$(id -u)":"$(id -g)" \
             -v /home/docker/navidrome/music:/music \
             -v /home/docker/navidrome/data:/data \
@@ -25825,7 +26398,7 @@ docker_install_bitwarden() {
     docker_rum() {
         docker run -d \
             --name bitwarden \
-            --restart=always \
+            --restart=$(mf_runtime_restart) \
             -p "${docker_port}":80 \
             -v /home/docker/bitwarden/data:/data \
             vaultwarden/server
@@ -25849,7 +26422,7 @@ docker_install_libretv() {
         read -r -e -p "设置LibreTV的登录密码: " app_passwd
         docker run -d \
             --name libretv \
-            --restart=always \
+            --restart=$(mf_runtime_restart) \
             -p "${docker_port}":8080 \
             -e PASSWORD="${app_passwd}" \
             bestzwei/libretv:latest
@@ -25915,7 +26488,7 @@ docker_install_melody() {
     docker_rum() {
         docker run -d \
             --name melody \
-            --restart=always \
+            --restart=$(mf_runtime_restart) \
             -p "${docker_port}":5566 \
             -v /home/docker/melody/.profile:/app/backend/.profile \
             foamzou/melody:latest
@@ -25938,7 +26511,7 @@ docker_install_dosgame() {
     docker_rum() {
         docker run -d \
             --name dosgame \
-            --restart=always \
+            --restart=$(mf_runtime_restart) \
             -p "${docker_port}":262 \
             oldiy/dosgame-web-docker:latest
     }
@@ -25962,7 +26535,7 @@ docker_install_xunlei() {
         read -r -e -p "设置登录密码: " app_passwd
         docker run -d \
             --name xunlei \
-            --restart=always \
+            --restart=$(mf_runtime_restart) \
             --privileged \
             -e XL_DASHBOARD_USERNAME="${app_use}" \
             -e XL_DASHBOARD_PASSWORD="${app_passwd}" \
@@ -26015,7 +26588,7 @@ docker_install_beszel() {
         mkdir -p /home/docker/beszel &&
         docker run -d \
             --name beszel \
-            --restart=always \
+            --restart=$(mf_runtime_restart) \
             -v /home/docker/beszel:/beszel_data \
             -p "${docker_port}":8090 \
             henrygd/beszel
@@ -26191,7 +26764,7 @@ docker_install_komari() {
             -v /home/docker/komari:/app/data \
             -e ADMIN_USERNAME=admin \
             -e ADMIN_PASSWORD=1212156 \
-            --restart=always \
+            --restart=$(mf_runtime_restart) \
             ghcr.io/komari-monitor/komari:latest
     }
     local docker_describe="轻量级的自托管服务器监控工具，支持系统指标监控、服务状态检测和告警通知。"
@@ -26216,7 +26789,7 @@ docker_install_wallos() {
             -v /home/docker/wallos/logos:/var/www/html/images/uploads/logos \
             -e TZ=UTC \
             -p "${docker_port}":80 \
-            --restart=always \
+            --restart=$(mf_runtime_restart) \
             bellamy/wallos:latest
     }
     local docker_describe="开源个人订阅追踪器，可用于财务管理，支持多用户、多货币和订阅到期提醒。"
@@ -26280,7 +26853,7 @@ docker_install_jellyfin() {
             --mount type=bind,source=/home/docker/jellyfin/media,target=/media \
             -p "${docker_port}":8096 \
             -p 7359:7359/udp \
-            --restart=always \
+            --restart=$(mf_runtime_restart) \
             jellyfin/jellyfin
     }
     local docker_describe="是一款开源媒体服务器软件，支持视频、音乐、照片的流媒体播放，提供客户端应用。"
@@ -26303,7 +26876,7 @@ docker_install_synctv() {
             --name synctv \
             -v /home/docker/synctv:/root/.synctv \
             -p "${docker_port}":8080 \
-            --restart=always \
+            --restart=$(mf_runtime_restart) \
             synctvorg/synctv
     }
     local docker_describe="远程一起观看电影和直播的程序。它提供了同步观影、直播、聊天等功能，支持多平台。"
@@ -26327,7 +26900,7 @@ docker_install_owncast() {
             -p "${docker_port}":8080 \
             -p 1935:1935 \
             -v /home/docker/owncast/data:/app/data \
-            --restart=always \
+            --restart=$(mf_runtime_restart) \
             owncast/owncast:latest
     }
     local docker_describe="开源、免费的自建直播平台，支持RTMP推流、聊天互动和视频点播。"
@@ -26350,7 +26923,7 @@ docker_install_file_code_box() {
             --name file-code-box \
             -p "${docker_port}":12345 \
             -v /home/docker/file-code-box/data:/app/data \
-            --restart=always \
+            --restart=$(mf_runtime_restart) \
             lanol/filecodebox:latest
     }
     local docker_describe="匿名口令分享文本和文件，像拿快递一样取文件，支持文件加密和过期时间设置。"
@@ -26383,7 +26956,7 @@ docker_install_matrix() {
             --name matrix \
             -v /home/docker/matrix/data:/data \
             -p "${docker_port}":8008 \
-            --restart=always \
+            --restart=$(mf_runtime_restart) \
             matrixdotorg/synapse:latest
         echo "创建初始用户或管理员。请设置以下内容用户名和密码以及是否为管理员。"
         docker exec -it matrix register_new_matrix_user \
@@ -26453,7 +27026,7 @@ docker_install_filebrowser() {
     docker_rum() {
         docker run -d \
             --name filebrowser \
-            --restart=always \
+            --restart=$(mf_runtime_restart) \
             -p "${docker_port}":8080 \
             -v /home/docker/filebrowser/data:/data \
             -v /home/docker/filebrowser/config:/config \
@@ -26478,7 +27051,7 @@ docker_install_dufs() {
     docker_rum() {
         docker run -d \
             --name "${docker_name}" \
-            --restart=always \
+            --restart=$(mf_runtime_restart) \
             -v "/home/docker/${docker_name}:/data" \
             -p "${docker_port}":5000 \
             "${docker_img}" /data -A
@@ -26503,7 +27076,7 @@ docker_install_gopeed() {
         read -r -e -p "设置登录密码: " app_passwd
         docker run -d \
             --name "${docker_name}" \
-            --restart=always \
+            --restart=$(mf_runtime_restart) \
             -v "/home/docker/${docker_name}/downloads:/app/Downloads" \
             -v "/home/docker/${docker_name}/storage:/app/storage" \
             -p "${docker_port}":9999 \
@@ -26618,8 +27191,8 @@ docker_install_wireguard_server() {
             --network host \
             --cap-add=NET_ADMIN \
             --cap-add=SYS_MODULE \
-            -e PUID=1000 \
-            -e PGID=1000 \
+            -e PUID=$(mf_runtime_puid) \
+            -e PGID=$(mf_runtime_pgid) \
             -e TZ=Etc/UTC \
             -e SERVERURL="${ipv4_address}" \
             -e SERVERPORT=51820 \
@@ -26630,7 +27203,7 @@ docker_install_wireguard_server() {
             -e LOG_CONFS=true \
             -v /home/docker/wireguard/config:/config \
             -v /lib/modules:/lib/modules \
-            --restart=always \
+            --restart=$(mf_runtime_restart) \
             lscr.io/linuxserver/wireguard:latest
         sleep_fractional 3
         docker exec wireguard sh -c " f='/config/wg_confs/wg0.conf' sed -i 's/51820/${docker_port}/g' \$f "
@@ -26699,7 +27272,7 @@ docker_install_wireguard_client() {
             --cap-add SYS_MODULE \
             -v /home/docker/wireguard/config:/config \
             -v /lib/modules:/lib/modules:ro \
-            --restart=always \
+            --restart=$(mf_runtime_restart) \
             kjlion/wireguard:alpine
         sleep_fractional 3
         docker logs wireguardc
@@ -26769,7 +27342,7 @@ docker_install_syncthing() {
         docker run -d \
             --name=syncthing \
             --hostname=my-syncthing \
-            --restart=always \
+            --restart=$(mf_runtime_restart) \
             -p "${docker_port}":8384 \
             -p 22000:22000/tcp \
             -p 22000:22000/udp \
@@ -26830,7 +27403,7 @@ docker_install_vocechat() {
     local docker_port=8102
 
     docker_rum() {
-        docker run -d --restart=always \
+        docker run -d --restart=$(mf_runtime_restart) \
             -p "${docker_port}":3000 \
             --name vocechat-server \
             -v /home/docker/vocechat/data:/home/vocechat-server/data \
@@ -26899,7 +27472,7 @@ docker_install_siyuan() {
         read -r -e -p "设置登录密码: " app_passwd
         docker run -d \
             --name siyuan \
-            --restart=always \
+            --restart=$(mf_runtime_restart) \
             -v /home/docker/siyuan/workspace:/siyuan/workspace \
             -p "${docker_port}":6806 \
             -e PUID=1001 \
@@ -26925,7 +27498,7 @@ docker_install_drawnix() {
 
     docker_rum() {
         docker run -d \
-            --restart=always \
+            --restart=$(mf_runtime_restart) \
             --name drawnix \
             -p "${docker_port}":80 \
             pubuzhixing/drawnix
@@ -26948,7 +27521,7 @@ docker_install_pansou() {
     docker_rum() {
         docker run -d \
             --name pansou \
-            --restart=always \
+            --restart=$(mf_runtime_restart) \
             -p "${docker_port}":80 \
             -v /home/docker/pansou/data:/app/data \
             -v /home/docker/pansou/logs:/app/logs \
@@ -27013,7 +27586,7 @@ docker_install_md() {
             -p "${docker_port}":9900 \
             --name md \
             --hostname md \
-            --restart=always \
+            --restart=$(mf_runtime_restart) \
             streamerzero/md
     }
     local docker_describe="MD云文档，基于Markdown的在线文档服务器，支持OpenAPI文档展示。"
@@ -27039,7 +27612,7 @@ docker_install_xiaomusic() {
             -e XIAOMUSIC_PUBLIC_PORT="${docker_port}" \
             --name "${docker_name}" \
             --hostname "${docker_name}" \
-            --restart=always \
+            --restart=$(mf_runtime_restart) \
             "${docker_img}"
     }
     safe_wget() {
@@ -27076,7 +27649,7 @@ docker_install_taosync() {
             -v /home/docker/taosync/data:/app/data \
             -v /home/docker/taosync/config:/app/config \
             -p "${docker_port}":8023 \
-            -e TZ=Asia/Shanghai \
+            -e TZ=$(mf_runtime_tz) \
             -e SYNC_INTERVAL=3600 \
             -e LOG_LEVEL=info \
             --cpus 1.0 \
@@ -27084,7 +27657,7 @@ docker_install_taosync() {
             -m 1G \
             --name "${docker_name}" \
             --hostname "${docker_name}" \
-            --restart=always \
+            --restart=$(mf_runtime_restart) \
             "${docker_img}"
     }
     local docker_describe="TaoSync网盘同步工具，支持多种网盘之间的文件同步，包括百度网盘、阿里云盘等。"
@@ -27108,7 +27681,7 @@ docker_install_musicn() {
             -p "${docker_port}":7478 \
             --name "${docker_name}" \
             --hostname "${docker_name}" \
-            --restart=always \
+            --restart=$(mf_runtime_restart) \
             "${docker_img}" \
             msc -q
     }
@@ -27130,11 +27703,11 @@ docker_install_aipan() {
     docker_rum() {
         docker run -d \
             -p "${docker_port}":3000 \
-            -e TZ=Asia/Shanghai \
+            -e TZ=$(mf_runtime_tz) \
             -e DATABASE_URL=file:/app/prisma/db.sqlite \
             --name "${docker_name}" \
             --hostname "${docker_name}" \
-            --restart=always \
+            --restart=$(mf_runtime_restart) \
             "${docker_img}"
     }
     local docker_describe="AiPan网盘搜索工具，聚合多个网盘资源，支持关键词搜索和分类浏览。"
@@ -27165,7 +27738,7 @@ docker_install_vert() {
             -e PUB_STRIPE_KEY=pk_live_51RDVmAGSdrargQwzVNnbc28nlmzA30krLWk1fefCMpUPiSRPkavMMbGqa8A3lUaOCMlsUEVy2CWDYg0iospp392frr \
             --name "${docker_name}" \
             --hostname "${docker_name}" \
-            --restart=always \
+            --restart=$(mf_runtime_restart) \
             "${docker_img}"
     }
     local docker_describe="VERT文件格式转换器，支持多种文件格式转换，包括视频、音频、图片、文档等。"
@@ -27187,11 +27760,11 @@ docker_install_easynode() {
         docker run -d \
             -v /home/docker/easynode/db:/easynode/app/db \
             -p "${docker_port}":8082 \
-            -e TZ=Asia/Shanghai \
+            -e TZ=$(mf_runtime_tz) \
             -e DEBUG=0 \
             --name "${docker_name}" \
             --hostname "${docker_name}" \
-            --restart=always \
+            --restart=$(mf_runtime_restart) \
             "${docker_img}"
     }
     local docker_describe="EasyNode网页SSH工具，提供Web界面的SSH客户端，支持多服务器管理和快速连接。"
@@ -27215,7 +27788,7 @@ docker_install_mind_map() {
             -p "${docker_port}":8080 \
             --name "${docker_name}" \
             --hostname "${docker_name}" \
-            --restart=always \
+            --restart=$(mf_runtime_restart) \
             "${docker_img}"
     }
     local docker_describe="MindMap思维导图，基于Web的在线思维导图工具，支持拖拽、节点样式自定义。"
@@ -27241,7 +27814,7 @@ docker_install_random() {
             -p "${docker_port}":80 \
             --name "${docker_name}" \
             --hostname "${docker_name}" \
-            --restart=always \
+            --restart=$(mf_runtime_restart) \
             "${docker_img}"
     }
     safe_wget() {
@@ -27332,8 +27905,8 @@ docker_install_fastnet() {
         docker run -d \
             --name fastnet \
             -p "${docker_port}":3200 \
-            --restart=always \
-            -e TZ=Asia/Shanghai \
+            --restart=$(mf_runtime_restart) \
+            -e TZ=$(mf_runtime_tz) \
             -e FASTNET_ADDR=0.0.0.0:3200 \
             linkease/fastnet:latest
     }
@@ -27358,7 +27931,7 @@ docker_install_fndesk() {
             -v /usr/trim/share/.restore:/res \
             -v /usr/local/apps/@appcenter/trim.media:/trim.media \
             -v /home/docker/fndesk/deskdata:/deskdata \
-            -e TZ=Asia/Shanghai \
+            -e TZ=$(mf_runtime_tz) \
             -p "${docker_port}":9990 \
             --name fndesk \
             --hostname fndesk \
@@ -27381,7 +27954,7 @@ docker_install_firefox() {
 
     docker_rum() {
         read -r -e -p "设置登录密码: " admin_password
-        docker run -d --name="${docker_name}" --restart=always \
+        docker run -d --name="${docker_name}" --restart=$(mf_runtime_restart) \
             -p "${docker_port}":5800 \
             -v /home/docker/firefox:/config:rw \
             -e ENABLE_CJK_FONT=1 \
@@ -27405,7 +27978,7 @@ docker_install_convertx() {
     local docker_port=8111
 
     docker_rum() {
-        docker run -d "--name=${docker_name}" --restart=always \
+        docker run -d "--name=${docker_name}" --restart=$(mf_runtime_restart) \
             -p "${docker_port}:3000" \
             -v /home/docker/convertx:/app/data \
             "${docker_img}"
@@ -27427,7 +28000,7 @@ docker_install_lucky() {
     local docker_port=8112
 
     docker_rum() {
-        docker run -d "--name=${docker_name}" --restart=always \
+        docker run -d "--name=${docker_name}" --restart=$(mf_runtime_restart) \
             --network host \
             -v /home/docker/lucky/conf:/app/conf \
             -v /var/run/docker.sock:/var/run/docker.sock \
@@ -27539,7 +28112,7 @@ mf_panel_render_menu() {
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
         local app_numbers
-        app_numbers=$([ -f /home/docker/appno.txt ] && cat /home/docker/appno.txt || echo "")
+        app_numbers=$(cat "$(mf_app_registry_path)" 2>/dev/null || echo "")
 
         for i in {1..150}; do
             if echo "$app_numbers" | grep -q "^$i$"; then
@@ -27921,7 +28494,7 @@ docker_app_compose() {
         if [[ -f "$yml" ]]; then
             echo -e "${gl_bai}容器状态: ${gl_lv}$(mf_compose_run "$dir" ps --format '{{.Name}} {{.State}}' 2>/dev/null | tr '\n' ' ')${gl_bai}"
             local docker_port
-            docker_port=$(cat "/home/docker/${app_name}_port.conf" 2>/dev/null)
+            docker_port=$(mf_app_port_get "$app_name" 2>/dev/null)
             if [[ -n "$docker_port" ]]; then
                 local docker_name="$app_name"
                 ip_address
@@ -27986,7 +28559,7 @@ docker_app_compose() {
             [[ -f "$yml" ]] || { log_error "${app_name} 尚未安装"; continue; }
             mf_compose_run "$dir" down --rmi all
             rm -rf "$dir"
-            rm -f "/home/docker/${app_name}_port.conf"
+            mf_app_teardown_cleanup "$app_name" "${app_id:-}"
             log_ok "${app_name} 已卸载"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
@@ -28906,7 +29479,12 @@ linux_ldnmp() {
             echo "开始部署 $webname"
             add_yuming
             echo -e "域名格式: ${gl_huang}google.com${gl_bai}"
-            read -r -e -p "请输入你的反代域名: " fandai_yuming
+            local fandai_def
+            fandai_def=$(mf_pref_get NGINX_FANDAI_DOMAIN "")
+            read -r -e -p "请输入你的反代域名${fandai_def:+[$fandai_def]}: " fandai_yuming
+            [ "$fandai_yuming" = "0" ] && continue
+            fandai_yuming="${fandai_yuming:-$fandai_def}"
+            [ -n "$fandai_yuming" ] && mf_pref_set NGINX_FANDAI_DOMAIN "$fandai_yuming" >/dev/null 2>&1
             nginx_install_status
             install_ssltls
             certs_status
@@ -28933,7 +29511,7 @@ linux_ldnmp() {
 
             docker run -d \
                 --name bitwarden \
-                --restart=always \
+                --restart=$(mf_runtime_restart) \
                 -p 3280:80 \
                 -v "/etc/nginx/html/$yuming/bitwarden/data:/data" \
                 vaultwarden/server
@@ -28953,7 +29531,7 @@ linux_ldnmp() {
             install_ssltls
             certs_status
 
-            docker run -d --name halo --restart=always -p 8010:8090 -v "/etc/nginx/html/$yuming/.halo2:/root/.halo2" halohub/halo:2
+            docker run -d --name halo --restart=$(mf_runtime_restart) -p 8010:8090 -v "/etc/nginx/html/$yuming/.halo2:/root/.halo2" halohub/halo:2
             duankou=8010
             reverse_proxy
 
@@ -34427,8 +35005,12 @@ linux_log_menu() {
             echo
             echo -e "${gl_zi}>>> 查看最近日志${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            read -r -e -p "查看最近多少行日志？[默认 80]: " lines
-            lines=${lines:-80}
+            local log_lines_def
+            log_lines_def=$(mf_pref_get LOG_LINES "80")
+            read -r -e -p "查看最近多少行日志？[默认 ${log_lines_def}]: " lines
+            lines="${lines:-$log_lines_def}"
+            [[ "$lines" =~ ^[0-9]+$ ]] || lines="$log_lines_def"
+            mf_pref_set LOG_LINES "$lines" >/dev/null 2>&1
             list_beautify_journal_log "$lines"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
@@ -39641,9 +40223,13 @@ linux_set_swap() {
             add_swap 4096
             ;;
         4)
-            read -r -e -p "请输入虚拟内存大小（单位M）: " new_swap
+            local swap_def
+            swap_def=$(mf_pref_get SWAP_SIZE_M "1024")
+            read -r -e -p "请输入虚拟内存大小（单位M）[默认 ${swap_def}]: " new_swap
             [ "$new_swap" = "0" ] && continue
-            [ -z "$new_swap" ] && continue
+            new_swap="${new_swap:-$swap_def}"
+            [[ "$new_swap" =~ ^[0-9]+$ ]] || new_swap="$swap_def"
+            mf_pref_set SWAP_SIZE_M "$new_swap" >/dev/null 2>&1
             add_swap "$new_swap"
             ;;
         0) cancel_return "系统工具"; break ;;
@@ -40133,21 +40719,31 @@ linux_limiting_shutdown() {
         case "$Limiting" in
         1)
             echo "如果实际服务器就100G流量，可设置阈值为95G，提前关机，以免出现流量误差或溢出。"
-            read -r -e -p "请输入进站流量阈值（单位为G，默认100G）: " rx_threshold_gb
+            local rx_def tx_def day_def
+            rx_def=$(mf_pref_get LIMIT_RX_GB "100")
+            tx_def=$(mf_pref_get LIMIT_TX_GB "100")
+            day_def=$(mf_pref_get LIMIT_RESET_DAY "1")
+            read -r -e -p "请输入进站流量阈值（单位为G，默认${rx_def}G）: " rx_threshold_gb
             [ "$rx_threshold_gb" = "0" ] && continue
-            rx_threshold_gb=${rx_threshold_gb:-100}
-            read -r -e -p "请输入出站流量阈值（单位为G，默认100G）: " tx_threshold_gb
+            rx_threshold_gb=${rx_threshold_gb:-$rx_def}
+            read -r -e -p "请输入出站流量阈值（单位为G，默认${tx_def}G）: " tx_threshold_gb
             [ "$tx_threshold_gb" = "0" ] && continue
-            tx_threshold_gb=${tx_threshold_gb:-100}
-            read -r -e -p "请输入流量重置日期（默认每月1日重置）: " cz_day
+            tx_threshold_gb=${tx_threshold_gb:-$tx_def}
+            read -r -e -p "请输入流量重置日期（默认每月${day_def}日重置）: " cz_day
             [ "$cz_day" = "0" ] && continue
-            cz_day=${cz_day:-1}
+            cz_day=${cz_day:-$day_def}
+            mf_pref_set LIMIT_RX_GB "$rx_threshold_gb" >/dev/null 2>&1
+            mf_pref_set LIMIT_TX_GB "$tx_threshold_gb" >/dev/null 2>&1
+            mf_pref_set LIMIT_RESET_DAY "$cz_day" >/dev/null 2>&1
 
             cd ~ || return
-            curl -Ss -o ~/Limiting_Shut_down.sh "${gh_proxy}raw.githubusercontent.com/kejilion/sh/main/Limiting_Shut_down1.sh"
-            chmod +x ~/Limiting_Shut_down.sh
-            sed -i "s/110/$rx_threshold_gb/g" ~/Limiting_Shut_down.sh
-            sed -i "s/120/$tx_threshold_gb/g" ~/Limiting_Shut_down.sh
+            mf_helper_adopt Limiting_Shut_down.sh
+            if ! mf_helper_save Limiting_Shut_down.sh "${gh_proxy}raw.githubusercontent.com/kejilion/sh/main/Limiting_Shut_down1.sh"; then
+                echo -e "${gl_hong}Limiting_Shut_down.sh 下载失败，请检查 GitHub 加速链接${gl_bai}"
+                continue
+            fi
+            sed -i "s/110/$rx_threshold_gb/g" "$(mf_helper_path Limiting_Shut_down.sh)"
+            sed -i "s/120/$tx_threshold_gb/g" "$(mf_helper_path Limiting_Shut_down.sh)"
             check_crontab_installed
             crontab -l | grep -v '~/Limiting_Shut_down.sh' | crontab -
             (
@@ -40165,7 +40761,7 @@ linux_limiting_shutdown() {
             check_crontab_installed
             crontab -l | grep -v '~/Limiting_Shut_down.sh' | crontab -
             crontab -l | grep -v 'reboot' | crontab -
-            rm ~/Limiting_Shut_down.sh
+            mf_helper_remove Limiting_Shut_down.sh
             echo "已关闭限流关机功能"
             ;;
         0) cancel_return; break ;;
@@ -41163,7 +41759,7 @@ mf_gh_proxy_menu() {
 }
 
 # ===== 数据持久化文件管理（系统工具 75）=====
-# 管理 $MF_STATE_DIR 下的 23 项状态文件，遵循 N06–N09 / N30 / N72
+# 管理 $MF_STATE_DIR 下的 29 项状态文件，遵循 N06–N09 / N30 / N72
 # MF_STATE_FILES_META 五段格式: 名称|期望权限|字段格式|用途|脱敏规则
 # 脱敏规则: none 明文 / field:N 按 | 分段掩码第 N 段 / password= 掩码该前缀行
 #           dir:deny 目录禁止明文查看 / head:N 仅显示前 N 行 / key:K 掩码指定键值
@@ -41191,6 +41787,12 @@ MF_STATE_FILES_META=(
     "nginx/nginx-port.conf|600|KEY=VALUE（服务名=后端端口）|Nginx 反代后端端口记忆（优先于内置预设）|none"
     "nginx/nginx-compose.conf|600|KEY=VALUE（MF_DOMAIN_PAIRS 多组：域名+端口，用分号分隔；MF_COMPOSE_ROLE 本机角色；MF_SSL_* 基础域名/端口；服务名=基础域名+端口）|Compose 公网基础域名多组、角色与项目映射|none"
     "nginx/|700|状态子目录|Nginx 反代持久化配置目录|dir:deny"
+    "apps/|700|应用状态根目录|编号与端口记录的上级目录|dir:deny"
+    "apps/appno.txt|600|每行一个应用编号|应用市场安装记录（原 /home/docker/appno.txt）|none"
+    "apps/ports/|700|容器名=对外端口|Docker Run 应用端口记录目录（原 /home/docker/*_port.conf）|none"
+    "prefs.conf|600|KEY=VALUE|交互参数记忆（swap 大小、流量阈值、日志行数等，CF API Key 脱敏）|key:CF_API_KEY"
+    "cache/|700|键,值,时间戳|TTL 缓存目录（版本查询、硬件信息）|dir:deny"
+    "helpers/|700|脚本文件|脚本托管生成的辅助脚本|dir:deny"
 )
 
 mf_state_files_stat() {
@@ -41532,12 +42134,13 @@ mf_state_files_menu() {
         echo -e "${gl_bufan}5.${gl_bai} 清理临时残留文件"
         echo -e "${gl_bufan}6.${gl_bai} 打包备份状态目录"
         echo -e "${gl_bufan}7.${gl_bai} 从备份包恢复（覆盖现有配置，高危）"
-        echo -e "${gl_bufan}8.${gl_bai} 查看 23 项状态文件说明与格式"
+        echo -e "${gl_bufan}8.${gl_bai} 查看 29 项状态文件说明与格式"
+        echo -e "${gl_bufan}9.${gl_bai} 默认运行参数（时区/UID/重启策略）"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.${gl_bai} 返回系统工具    ${gl_hong}00.${gl_bai} 退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
-        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择 (${gl_huang}0${gl_bai}-${gl_lv}8${gl_bai}): ")" choice || return 130
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择 (${gl_huang}0${gl_bai}-${gl_lv}9${gl_bai}): ")" choice || return 130
         [[ "$choice" == "00" || "$choice" == "000" || "$choice" == "0000" ]] && exit_script
         case "$choice" in
         1)
@@ -41590,7 +42193,13 @@ mf_state_files_menu() {
             read -r -e -p "$(echo -e "${gl_bai}备份包路径 (回车使用默认，${gl_huang}0${gl_bai} 取消): ")" out || return 130
             [[ "$out" == "00" || "$out" == "000" || "$out" == "0000" ]] && exit_script
             [[ "$out" == "0" ]] && { log_warn "已取消"; continue; }
-            mf_state_backup "${out:-}"
+            local with_nginx=""
+            read -r -e -p "$(echo -e "${gl_bai}同时打包 ${gl_huang}/etc/nginx/conf.d${gl_bai}? (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}，默认N): ")" with_nginx || return 130
+            if [[ "$with_nginx" =~ ^[Yy]$ ]]; then
+                mf_state_backup --with-nginx "${out:-}"
+            else
+                mf_state_backup "${out:-}"
+            fi
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
             ;;
@@ -41607,11 +42216,14 @@ mf_state_files_menu() {
             ;;
         8)
             echo -e ""
-            echo -e "${gl_huang}>>> 23 项状态文件说明与格式${gl_bai}"
+            echo -e "${gl_huang}>>> 29 项状态文件说明与格式${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             mf_state_files_describe
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
+            ;;
+        9)
+            mf_runtime_defaults_menu
             ;;
         0) cancel_return "系统工具"; return 0 ;;
         *) handle_invalid_input ;;
@@ -41668,7 +42280,7 @@ linux_Settings() {
         echo -e "${gl_bufan}69. ${gl_bai}CPU详细信息显示     ${gl_bufan}70. ${gl_bai}PCI设备信息显示"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_bufan}71. ${gl_bai}展示所有系统信息    ${gl_bufan}72. ${gl_bai}磁盘测试工具"
-        echo -e "${gl_bufan}73. ${gl_bai}设置默认备份根目录  ${gl_bufan}74. ${gl_bai}管理GitHub加速链接"
+        echo -e "${gl_bufan}73. ${gl_bai}备份目录与份数  ${gl_bufan}74. ${gl_bai}管理GitHub加速链接"
         echo -e "${gl_bufan}75. ${gl_bai}数据持久化文件管理  ${gl_bufan}76. ${gl_bai}Linux状态通知"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回主菜单          ${gl_hong}00. ${gl_bai}退出脚本"
@@ -41748,7 +42360,7 @@ linux_Settings() {
         70) linux_pci_particulars ;;            # PCI设备信息显示
         71) list_beautify_all ;;                # 展示所有系统信息
         72) disk_dd_test ;;                     # 磁盘测速工具
-        73) mf_backup_root_set ;;               # 设置默认备份根目录
+        73) mf_backup_root_set ;;               # 设置备份根目录与保留份数
         74) mf_gh_proxy_menu ;;                 # 管理GitHub加速链接
         75) mf_state_files_menu ;;              # 数据持久化文件管理
         76) mf_linux_bark_menu ;;               # Linux状态通知
@@ -49777,9 +50389,7 @@ mf_compose_port_access() {
 mf_docker_app_port() {
     local name="$1" port=""
     [[ -n "$name" ]] || return 1
-    if [[ -f "/home/docker/${name}_port.conf" ]]; then
-        port=$(tr -dc '0-9' < "/home/docker/${name}_port.conf" 2>/dev/null)
-    fi
+    port=$(mf_app_port_get "$name" 2>/dev/null) || port=""
     if [[ -z "$port" ]] && command -v docker &>/dev/null; then
         port=$(docker port "$name" 2>/dev/null | head -n1 | awk -F'[:]' '/->/ {print $NF; exit}')
     fi
@@ -50040,7 +50650,7 @@ show_compose_commands_menu() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_bufan}21. ${gl_bai}添加${container_color}$current_dir_name${gl_bai}域名访问  ${gl_bufan}22. ${gl_bai}删除${container_color}$current_dir_name${gl_bai}域名访问"
         echo -e "${gl_bufan}23. ${gl_bai}允许${container_color}$current_dir_name${gl_bai}端口访问  ${gl_bufan}24. ${gl_bai}阻止${container_color}$current_dir_name${gl_bai}端口访问"
-        echo -e "${gl_bufan}25. ${gl_bai}配置${container_color}$current_dir_name${gl_bai}域名端口"
+        echo -e "${gl_bufan}25. ${gl_bai}配置${container_color}$current_dir_name${gl_bai}域名端口  ${gl_bufan}26. ${gl_bai}管理${container_color}$current_dir_name${gl_bai}域名端口"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}88. ${gl_huang}停止${container_color}$current_dir_name${gl_huang}后并清理${gl_bai}  ${gl_hong}99. ${gl_hong}停止${container_color}$current_dir_name${gl_hong}彻底清理${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回${container_color}$current_dir_name${gl_bai}上级菜单  ${gl_hong}00. ${gl_bai}立即${container_color}$current_dir_name${gl_bai}退出脚本"
@@ -50525,6 +51135,9 @@ show_compose_commands_menu() {
             [[ "$rc" -eq 3 || "$rc" -eq 130 ]] && continue
             break_end
             ;;
+        26)
+            linux_file "/root/.mobufan/nginx" "管理域名端口" "Compose项目菜单" 
+            ;;
         88)
             echo -e ""
             echo -e "${gl_bai}正在停止并删除 ${gl_huang}$current_dir_name${gl_bai} 服务及相关资源 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
@@ -50906,12 +51519,21 @@ show_compose_latest() {
     local api_url="https://api.github.com/repos/docker/compose/releases/latest"
     local latest_tag download_url
 
-    latest_tag=$(curl -fsSL --connect-timeout 8 --max-time 20 \
-        -H "Accept: application/vnd.github+json" \
-        -H "User-Agent: mobufan-script" \
-        "$api_url" 2>/dev/null |
-        grep -m1 '"tag_name"' |
-        sed -E 's/.*"tag_name"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/')
+    # P08：先查 6 小时缓存，未命中再直连 API；API 失败时退回旧缓存（不过期）
+    latest_tag=$(mf_cache_get compose.latest.tag 21600 2>/dev/null)
+    if [[ -z "$latest_tag" ]]; then
+        latest_tag=$(curl -fsSL --connect-timeout 8 --max-time 20 \
+            -H "Accept: application/vnd.github+json" \
+            -H "User-Agent: mobufan-script" \
+            "$api_url" 2>/dev/null |
+            grep -m1 '"tag_name"' |
+            sed -E 's/.*"tag_name"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/')
+        if [[ -n "$latest_tag" ]]; then
+            mf_cache_set compose.latest.tag "$latest_tag" >/dev/null 2>&1
+        else
+            latest_tag=$(mf_cache_get compose.latest.tag 0 2>/dev/null)
+        fi
+    fi
 
     if [[ -z "$latest_tag" ]]; then
         return 1
@@ -51872,7 +52494,7 @@ enter_compose_dir() {
 docker_compose_env_tools() {
 
     list_backups() {
-        local BACKUP_ROOT="/mnt/backup_compose"
+        local BACKUP_ROOT; BACKUP_ROOT=$(mf_backup_root_compose)
         mkdir -p "$BACKUP_ROOT"
         chmod 755 "$BACKUP_ROOT"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -52046,7 +52668,7 @@ docker_compose_env_tools() {
         log_info "${gl_bai}在 ${gl_huang}${COMPOSE_WORK_DIR}${gl_bai} 中找到 ${gl_huang}${project_count}${gl_bai} 个 Compose 项目"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
-        local BACKUP_ROOT="/mnt/backup_compose"
+        local BACKUP_ROOT; BACKUP_ROOT=$(mf_backup_root_compose)
         local DATE_STR
         DATE_STR=$(date +%Y%m%d_%H%M%S)
         local BACKUP_DIR="${BACKUP_ROOT}/compose_backup_${DATE_STR}"
@@ -52137,6 +52759,7 @@ EOF
 
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         log_ok "${gl_bai}备份完成: ${gl_lv}$BACKUP_DIR${gl_bai}"
+        mf_backup_tidy "$BACKUP_ROOT" "compose_backup_"
         log_ok "${gl_bai}备份信息: ${gl_huang}$BACKUP_DIR/backup_info.txt${gl_bai}"
         log_ok "${gl_bai}还原脚本: ${gl_lan}$RESTORE_SCRIPT${gl_bai}"
         log_info "${gl_bai}使用说明: ${gl_huang}$RESTORE_SCRIPT [工作目录]${gl_bai}"
@@ -52156,7 +52779,7 @@ EOF
         echo -e "${gl_zi}>>> 还原 ${gl_huang}Compose${gl_zi} 环境 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
-        local BACKUP_ROOT="/mnt/backup_compose"
+        local BACKUP_ROOT; BACKUP_ROOT=$(mf_backup_root_compose)
         mkdir -pm 755 "$BACKUP_ROOT"
 
         local latest_backup=""
@@ -52263,7 +52886,7 @@ EOF
         echo -e "${gl_zi}>>> 迁移 ${gl_huang}Compose${gl_zi} 环境 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
-        local BACKUP_ROOT="/mnt/backup_compose"
+        local BACKUP_ROOT; BACKUP_ROOT=$(mf_backup_root_compose)
         mkdir -pm 755 "$BACKUP_ROOT"
 
         local latest_backup=""
@@ -52439,7 +53062,7 @@ EOF
     }
 
     delete_compose_backup() {
-        local BACKUP_ROOT="/mnt/backup_compose"
+        local BACKUP_ROOT; BACKUP_ROOT=$(mf_backup_root_compose)
 
         echo -e ""
         echo -e "${gl_zi}>>> 删除备份 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
