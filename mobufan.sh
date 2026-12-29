@@ -1,5 +1,5 @@
 #!/bin/bash
-sh_v="2.8.1"
+sh_v="2.8.2"
 
 # ===== 统一退出码常量（E01）=====
 readonly MF_EXIT_OK=0
@@ -29266,7 +29266,7 @@ linux_ldnmp() {
         echo -e "${gl_bufan}35. ${gl_bai}防护LDNMP环境             ${gl_bufan}36. ${gl_bai}优化LDNMP环境"
         echo -e "${gl_bufan}37. ${gl_bai}更新LDNMP环境             ${gl_bufan}38. ${gl_bai}卸载LDNMP环境"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        echo -e "${gl_huang}0.  ${gl_bai}返回主菜单                  ${gl_hong}00. ${gl_bai}退出脚本"
+        echo -e "${gl_huang}0.  ${gl_bai}返回主菜单                ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" sub_choice
 
@@ -59604,34 +59604,124 @@ linux_fnos_menu() {
     done
 }
 
-# 证书检查公共函数
+# ===== 证书文件类型判定与解析（兼容 keyfile / certbot live / acme.sh 三种来源） =====
+
+# 判定文件类型：cert（含 CERTIFICATE 块）/ key（私钥）/ csr（请求）/ unknown / none
+mf_cert_file_kind() {
+    local f="${1:-}"
+    [[ -f "$f" ]] || { printf 'none'; return 0; }
+    if grep -q -- '-----BEGIN CERTIFICATE-----' "$f" 2>/dev/null; then
+        printf 'cert'
+    elif grep -q -- 'PRIVATE KEY-----' "$f" 2>/dev/null; then
+        printf 'key'
+    elif grep -q -- '-----BEGIN CERTIFICATE REQUEST-----' "$f" 2>/dev/null; then
+        printf 'csr'
+    else
+        printf 'unknown'
+    fi
+}
+
+mf_cert_kind_cn() {
+    case "${1:-}" in
+        cert) printf 'X.509 证书' ;;
+        key)  printf '私钥文件' ;;
+        csr)  printf '证书请求（CSR）' ;;
+        none) printf '文件不存在' ;;
+        *)    printf '非证书文件' ;;
+    esac
+}
+
+# 私钥 → 推断配对证书（xxx_key.pem → xxx_cert.pem；xxx.key → xxx.crt / xxx.pem）
+mf_cert_pair_of() {
+    local f="${1:-}" dir base try
+    [[ -n "$f" ]] || return 1
+    dir=$(dirname "$f")
+    base=$(basename "$f")
+    local -a cands=()
+    case "$base" in
+        *_key.pem) cands=("$dir/${base%_key.pem}_cert.pem" "$dir/${base%_key.pem}.pem" "$dir/${base%_key.pem}.crt") ;;
+        *.key)     cands=("$dir/${base%.key}.crt" "$dir/${base%.key}.pem" "$dir/${base%.key}_cert.pem") ;;
+        *.pem)     cands=("$dir/${base%.pem}_cert.pem") ;;
+    esac
+    for try in "${cands[@]}"; do
+        [[ -f "$try" && "$try" != "$f" ]] && { printf '%s' "$try"; return 0; }
+    done
+    return 1
+}
+
+# 证书覆盖域名（SAN，保留通配 *）；取不到输出空
+mf_cert_san() {
+    local f="${1:-}" out
+    [[ -f "$f" ]] || return 1
+    out=$(openssl x509 -in "$f" -noout -text 2>/dev/null |
+        awk '/Subject Alternative Name/{flag=1;next} flag && /DNS:/{print;flag=0}' |
+        grep -o 'DNS:[^,]*' | sed 's/^DNS://' | tr '\n' ' ' | sed 's/[[:space:]]*$//')
+    printf '%s' "$out"
+}
+
+# 文件内证书张数（fullchain 会大于 1）
+mf_cert_chain_count() {
+    local f="${1:-}" n
+    [[ -f "$f" ]] || { printf '0'; return; }
+    n=$(grep -c -- '-----BEGIN CERTIFICATE-----' "$f" 2>/dev/null)
+    n="${n//[!0-9]/}"
+    printf '%s' "${n:-0}"
+}
+
+# 证书检查：证书 / 私钥（自动定位配对证书）/ 其它文件都给明确中文提示，绝不泄漏 openssl 报错
 cert_check() {
-    local cert=${1:-}
-    [[ -z $cert ]] && {
+    local cert="${1:-}" kind pair=""
+    [[ -n $cert ]] || {
         log_error "用法：cert_check <证书文件路径>"
         exit_animation
         return 1
     }
-    [[ ! -f $cert ]] && {
+    [[ -f $cert ]] || {
         log_error "文件 $cert 不存在！"
         exit_animation
         return 2
     }
 
-    local start_sec end_sec now_sec left_days
-    start_sec=$(openssl x509 -in "$cert" -noout -startdate | cut -d= -f2 | xargs -I{} date -d "{}" +%s)
-    end_sec=$(openssl x509 -in "$cert" -noout -enddate | cut -d= -f2 | xargs -I{} date -d "{}" +%s)
-    now_sec=$(date +%s)
-    left_days=$(((end_sec - now_sec) / 86400))
+    kind=$(mf_cert_file_kind "$cert")
+    if [[ "$kind" == key ]]; then
+        if pair=$(mf_cert_pair_of "$cert"); then
+            log_info "$(basename "$cert") 是私钥文件，有效期以配对证书 $(basename "$pair") 为准"
+            cert="$pair"
+            kind=cert
+        fi
+    fi
 
-    local start_str end_str
-    start_str=$(date -d "@$start_sec" +"%Y年%m月%d日 %H:%M:%S")
-    end_str=$(date -d "@$end_sec" +"%Y年%m月%d日 %H:%M:%S")
+    echo -e ""
+    echo -e "${gl_zi}>>> ${gl_huang}$(basename "${1}") ${gl_zi}证书过期时间${gl_bai}"
 
-    local COLOR STATUS
+    if [[ "$kind" != cert ]]; then
+        echo -e "${gl_bai}文件类型：${gl_huang}$(mf_cert_kind_cn "$kind")${gl_bai}"
+        echo -e "${gl_hui}该文件不含 X.509 证书，没有生效 / 到期时间${gl_bai}"
+        echo -e "${gl_bai}文件路径：${gl_huang}$cert${gl_bai}"
+        return 3
+    fi
+
+    local start_raw end_raw left_days start_show end_show
+    start_raw=$(openssl x509 -in "$cert" -noout -startdate 2>/dev/null | cut -d= -f2-)
+    end_raw=$(openssl x509 -in "$cert" -noout -enddate 2>/dev/null | cut -d= -f2-)
+    left_days=$(mf_ssl_days_left "$cert" 2>/dev/null) || left_days=""
+    if [[ -z "$start_raw" || -z "$end_raw" || -z "$left_days" ]]; then
+        echo -e "${gl_hong}无法解析证书（可能已损坏、被加密或并非 X.509）${gl_bai}"
+        echo -e "${gl_bai}文件路径：${gl_huang}$cert${gl_bai}"
+        return 3
+    fi
+    start_show=$(date -d "$start_raw" +"%Y年%m月%d日 %H:%M:%S" 2>/dev/null) || start_show="$start_raw"
+    end_show=$(date -d "$end_raw" +"%Y年%m月%d日 %H:%M:%S" 2>/dev/null) || end_show="$end_raw"
+
+    local COLOR STATUS left_text
+    left_text="$left_days 天"
     if ((left_days < 0)); then
         COLOR=$gl_hong
-        STATUS='【已过期】'
+        STATUS=""
+        left_text="已过期 $((-left_days)) 天"
+    elif ((left_days <= 7)); then
+        COLOR=$gl_hong
+        STATUS='【即将到期】'
     elif ((left_days <= 30)); then
         COLOR=$gl_huang
         STATUS='【即将到期】'
@@ -59640,14 +59730,17 @@ cert_check() {
         STATUS='【正常】'
     fi
 
-    local cert_file_name
-    cert_file_name=${cert##*/}
-    echo -e ""
-    echo -e "${gl_zi}>>> ${gl_huang}$cert_file_name ${gl_zi}证书过期时间${gl_bai}"
-    echo -e "${gl_bai}生效时间：${COLOR}$start_str${gl_bai}"
-    echo -e "${gl_bai}到期时间：${COLOR}$end_str${gl_bai}"
-    echo -e "${gl_bai}剩余天数：${COLOR}$left_days 天 $STATUS${gl_bai}"
+    local san count
+    san=$(mf_cert_san "$cert")
+    count=$(mf_cert_chain_count "$cert")
+
+    echo -e "${gl_bai}生效时间：${COLOR}$start_show${gl_bai}"
+    echo -e "${gl_bai}到期时间：${COLOR}$end_show${gl_bai}"
+    echo -e "${gl_bai}剩余天数：${COLOR}${left_text} ${STATUS}${gl_bai}"
+    [[ -n "$san" ]] && echo -e "${gl_bai}覆盖域名：${gl_lv}$san${gl_bai}"
+    (( ${count:-0} > 1 )) && echo -e "${gl_hui}该文件含 $count 张证书（第 1 张为站点证书，其余为中间链）${gl_bai}"
     echo -e "${gl_bai}文件路径：${gl_huang}$cert${gl_bai}"
+    return 0
 }
 
 # 自动修复日志权限
@@ -60001,6 +60094,7 @@ nginx_ops_rollback() {
 
 # 交互式回滚菜单：列出备份供选择，带确认与等待，供 Web 管理菜单 23 调用
 nginx_ops_rollback_menu() {
+    echo -e ""
     echo -e "${gl_zi}>>> 一键回滚 Nginx 配置 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
@@ -60064,6 +60158,7 @@ nginx_ops_rollback_menu() {
 
 # 交互式备份菜单：手动创建一份配置备份，供 23 号回滚使用
 nginx_ops_backup_menu() {
+    echo -e ""
     echo -e "${gl_zi}>>> 手动备份 Nginx 配置 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
@@ -60242,6 +60337,7 @@ start_nginx_service() {
 # 测试Nginx并重启
 test_and_restart_nginx() {
     check_nginx_installed || return 1
+    echo -e ""
     echo -e "${gl_zi}>>> 测试Nginx并重启 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     if nginx -t; then
@@ -60398,24 +60494,139 @@ config_file_manager() {
     (cd /etc/nginx/conf.d && linux_file "." "Nginx 配置文件管理" "WEB 管理")  # 在子 shell 中执行
 }
 
-# 查看所有证书过期时间
+# 查看所有证书过期时间：兼容 keyfile / certbot live / acme.sh，按指纹去重后统一表格
 view_cert_expiry() {
     clear
     echo -e ""
     echo -e "${gl_zi}>>> 查看所有证书过期时间 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-    local pem_files
-    pem_files=$(find /etc/nginx -type f -iname '*.pem' 2>/dev/null)
-    if [[ -z $pem_files ]]; then
-        log_warn "未在 /etc/nginx 下找到任何 *.pem 证书文件"
-        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-    else
-        while IFS= read -r cert; do
-            cert_check "$cert"
-        done <<<"$pem_files"
-        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+
+    if ! command -v openssl &>/dev/null; then
+        log_error "未安装 openssl，无法解析证书"
+        break_end
+        return 1
     fi
+
+    local -a roots=()
+    if [[ -n "${MF_CERT_SCAN_ROOTS:-}" ]]; then
+        read -r -a roots <<<"$MF_CERT_SCAN_ROOTS"
+    else
+        roots=("/etc/nginx" "/etc/letsencrypt/live" "$HOME/.acme.sh")
+    fi
+    local -a label=() path=() day=() endd=() rows=() extra=()
+    local -A seen=()
+    local root f kind base fp left idx skipped=0 dup=0
+    for root in "${roots[@]}"; do
+        [[ -d "$root" ]] || continue
+        while IFS= read -r f; do
+            base=$(basename "$f")
+            case "$base" in
+                chain.pem|ca.cer|fullchain.cer|*privkey*.pem|*.key|ticket*.key)
+                    skipped=$((skipped + 1)); continue ;;
+            esac
+            kind=$(mf_cert_file_kind "$f")
+            [[ "$kind" == cert ]] || { skipped=$((skipped + 1)); continue; }
+            fp=$(openssl x509 -in "$f" -noout -fingerprint -sha256 2>/dev/null | sed 's/.*=//')
+            fp="${fp//[!0-9A-Fa-f]/}"
+            [[ -n "$fp" ]] || { skipped=$((skipped + 1)); continue; }
+            left=$(mf_ssl_days_left "$f" 2>/dev/null) || { skipped=$((skipped + 1)); continue; }
+            if [[ -n "${seen[$fp]:-}" ]]; then
+                dup=$((dup + 1))
+                extra[${seen[$fp]}]=$(( ${extra[${seen[$fp]}]:-0} + 1 ))
+                if [[ -z "${path[${seen[$fp]}]}" ]]; then
+                    path[${seen[$fp]}]="${f}"
+                else
+                    path[${seen[$fp]}]="${path[${seen[$fp]}]} · ${f}"
+                fi
+                continue
+            fi
+            case "$root" in
+                */letsencrypt/live) label+=("le/${f#"$root"/}") ;;
+                */.acme.sh)         label+=("acme/${f#"$root"/}") ;;
+                *)                  label+=("${f#"$root"/}") ;;
+            esac
+            idx=$((${#label[@]} - 1))
+            seen[$fp]=$idx
+            path[$idx]=""
+            extra[$idx]=0
+            day[$idx]=$left
+            endd[$idx]=$(date -d "$(openssl x509 -in "$f" -noout -enddate 2>/dev/null | cut -d= -f2-)" +"%Y-%m-%d" 2>/dev/null)
+            [[ -z "${endd[$idx]}" ]] && endd[$idx]="未知"
+            rows+=("$left|$idx")
+        done < <(find "$root" \( -type f -o -type l \) \
+            \( -iname '*.pem' -o -iname '*.crt' -o -iname '*.cer' \) 2>/dev/null | sort)
+    done
+
+    local total=${#label[@]}
+    if ((total == 0)); then
+        log_warn "未扫描到任何证书（已扫描：/etc/nginx、/etc/letsencrypt/live、\$HOME/.acme.sh）"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        break_end
+        return 0
+    fi
+
+    local exp=0 soon=0 okc=0 i
+    for ((i = 0; i < total; i++)); do
+        if ((day[i] < 0)); then
+            exp=$((exp + 1))
+        elif ((day[i] <= 30)); then
+            soon=$((soon + 1))
+        else
+            okc=$((okc + 1))
+        fi
+    done
+
+    echo -e "${gl_bai}共 ${gl_lv}$total${gl_bai} 张证书（按指纹去重）  ${gl_hong}已过期 $exp${gl_bai} · ${gl_huang}≤30 天 $soon${gl_bai} · ${gl_lv}正常 $okc${gl_bai}"
+    if ((skipped > 0 || dup > 0)); then
+        local skip_note="已跳过 $skipped 个非证书文件（私钥 / 中间链）"
+        ((dup > 0)) && skip_note+="，合并 $dup 个重复副本"
+        echo -e "${gl_hui}${skip_note}${gl_bai}"
+    fi
+    echo -e ""
+
+    local W="6 40 12 12 0"
+    echo -e "${gl_zi}$(mf_ssl_trow "$W" "序号" "证书文件" "剩余天数" "到期时间" "状态")${gl_bai}"
+    echo -e "${gl_hui}$(mf_ssl_trow "$W" "$(mf_dashes 4)" "$(mf_dashes 40)" "$(mf_dashes 12)" "$(mf_dashes 12)" "")${gl_bai}"
+
+    local n s label_show days_show status_text color
+    n=0
+    while IFS='|' read -r s idx; do
+        [[ -n "$s" ]] || continue
+        n=$((n + 1))
+        label_show="${label[$idx]}"
+        [[ -n "${path[$idx]}" ]] && label_show+="（+${extra[$idx]:-1}）"
+        label_show=$(mf_cut_disp "$label_show" 40)
+        if ((s < 0)); then
+            days_show="过期 $((-s)) 天"
+            status_text='已过期'
+            color=$gl_hong
+        elif ((s <= 7)); then
+            days_show="$s 天"
+            status_text='即将到期'
+            color=$gl_hong
+        elif ((s <= 30)); then
+            days_show="$s 天"
+            status_text='即将到期'
+            color=$gl_huang
+        else
+            days_show="$s 天"
+            status_text='正常'
+            color=$gl_lv
+        fi
+        echo -e "$(mf_ssl_trow "$W" "$n" "$label_show" "$days_show" "${endd[$idx]}" "${color}${status_text}${gl_bai}")"
+    done < <(printf '%s\n' "${rows[@]}" | sort -t'|' -k1,1n)
+
+    for ((i = 0; i < total; i++)); do
+        [[ -n "${path[$i]}" ]] && echo -e "${gl_hui}  ${label[$i]} 另有副本：${path[$i]}${gl_bai}"
+    done
+
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    if ((exp > 0 || soon > 0)); then
+        echo -e "${gl_huang}有 $((exp + soon)) 张证书已过期或 30 天内到期，建议尽快续签或重新部署${gl_bai}"
+    fi
+    echo -e "${gl_hui}单个证书详情：16 查询指定证书过期；完整路径：15 查看证书路径${gl_bai}"
     break_end
+    return 0
 }
 
 # 安装Nginx
@@ -61298,7 +61509,7 @@ mf_certbot_menu() {
         echo -e "${gl_bufan}5.  ${gl_bai}查看证书与到期时间     ${gl_bufan}6.  ${gl_bai}测试/强制续签"
         echo -e "${gl_bufan}7.  ${gl_bai}配置自动续签与重载     ${gl_bufan}8.  ${gl_bai}删除证书 / 查看日志"
         echo -e "${gl_bufan}9.  ${gl_bai}管理已申请证书目录     ${gl_bufan}10. ${gl_bai}安装证书到Nginx"
-        echo -e "${gl_bufan}11. ${gl_bai}证书作用站点预览     ${gl_bufan}12. ${gl_bai}证书加固(续期自动重载)"
+        echo -e "${gl_bufan}11. ${gl_bai}证书作用站点预览       ${gl_bufan}12. ${gl_bai}证书加固(续期自动重载)"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回Web管理            ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -62005,6 +62216,21 @@ mf_ssl_trow() {
         i=$((i + 1))
     done
     printf '%s\n' "$line"
+}
+
+# 按显示宽度截断（超宽时末尾加省略号，中文按 2 列算）
+mf_cut_disp() {
+    local text="${1:-}" width="${2:-0}" out n
+    ((width > 0)) || { printf '%s' "$text"; return; }
+    (($(mf_disp_width "$text") <= width)) && { printf '%s' "$text"; return; }
+    n=$(printf '%s' "$text" | LC_ALL=C.UTF-8 wc -m 2>/dev/null) || n=0
+    n="${n//[!0-9]/}"
+    while ((n > 1)); do
+        n=$((n - 1))
+        out=$(printf '%s' "$text" | LC_ALL=C.UTF-8 cut -c1-"$n")
+        (($(mf_disp_width "${out}…") <= width)) && { printf '%s…' "$out"; return; }
+    done
+    printf '…'
 }
 
 # 分页显示：终端交给 less，非终端按 40 行分段
