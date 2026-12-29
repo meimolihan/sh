@@ -1,5 +1,5 @@
 #!/bin/bash
-sh_v="2.6.1"
+sh_v="2.6.5"
 
 # ===== 统一退出码常量（E01）=====
 readonly MF_EXIT_OK=0
@@ -15032,6 +15032,7 @@ docker_app() {
         docker_app_capture_install
         return $?
     fi
+    local rc=0
     while true; do
         clear
         mkdir -pm 755 /home/docker
@@ -15058,6 +15059,22 @@ docker_app() {
             docker_port=$(cat "/home/docker/${docker_name}_port.conf")
             check_docker_app_ip
         fi
+        local app_pub_urls="" app_pub_count=0 one_url=""
+        app_pub_urls=$(mf_compose_public_urls "$docker_name" 2>/dev/null) || app_pub_urls=""
+        if [[ -n "$app_pub_urls" ]]; then
+            app_pub_count=$(printf '%s\n' "$app_pub_urls" | grep -c . 2>/dev/null)
+            if (( app_pub_count > 1 )); then
+                echo -e "${gl_bai}公网访问链接：${gl_bai}"
+                while IFS= read -r one_url; do
+                    [[ -n "$one_url" ]] || continue
+                    echo -e "  ${gl_lv}${one_url}${gl_bai}"
+                done <<< "$app_pub_urls"
+            else
+                echo -e "${gl_bai}公网访问链接：${gl_lv}${app_pub_urls}${gl_bai}"
+            fi
+        else
+            echo -e "${gl_bai}公网访问链接：${gl_bai}"
+        fi
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_bufan}1.  ${gl_bai}安装             ${gl_bufan}2.  ${gl_bai}更新"
         echo -e "${gl_bufan}3.  ${gl_bai}卸载             ${gl_bufan}4.  ${gl_bai}日志"
@@ -15065,6 +15082,7 @@ docker_app() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_bufan}11. ${gl_bai}添加域名访问     ${gl_bufan}12. ${gl_bai}删除域名访问"
         echo -e "${gl_bufan}13. ${gl_bai}允许IP+端口访问  ${gl_bufan}14. ${gl_bai}阻止IP+端口访问"
+        echo -e "${gl_bufan}15. ${gl_bai}配置公网基础域名与端口"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单   ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -15135,16 +15153,13 @@ docker_app() {
             break_end
             ;;
         11)
-            echo "${docker_name}域名访问设置"
-            add_yuming
-            ldnmp_Proxy "${yuming}" 127.0.0.1 "${docker_port}"
-            block_container_port "$docker_name" "$ipv4_address"
-            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            break_end
+            mf_docker_app_domain "$docker_name"
+            mf_nginx_proxy_finish || continue
             ;;
         12)
-            echo "域名格式 example.com 不带https://"
-            web_del
+            mf_compose_del_domain "$docker_name"
+            rc=$?
+            [[ "$rc" -eq 3 || "$rc" -eq 130 ]] && continue
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
             ;;
@@ -15155,6 +15170,15 @@ docker_app() {
             ;;
         14)
             block_container_port "$docker_name" "$ipv4_address"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            break_end
+            ;;
+        15)
+            mf_compose_setup_menu_domain "$docker_name"
+            rc=$?
+            # 0=正常完成：直接回上级菜单刷新，跳过「操作完成 / 按任意键继续」
+            [[ "$rc" -eq 0 ]] && continue
+            [[ "$rc" -eq 3 || "$rc" -eq 130 ]] && continue
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
             ;;
@@ -15186,6 +15210,7 @@ docker_app_plus() {
         docker_app_plus_capture_install
         return $?
     fi
+    local rc=0
     while true; do
         clear
         check_docker_app
@@ -15205,11 +15230,28 @@ docker_app_plus() {
             check_docker_app_ip
         fi
         echo ""
+        local app_pub_urls="" app_pub_count=0 one_url=""
+        app_pub_urls=$(mf_compose_public_urls "$docker_name" 2>/dev/null) || app_pub_urls=""
+        if [[ -n "$app_pub_urls" ]]; then
+            app_pub_count=$(printf '%s\n' "$app_pub_urls" | grep -c . 2>/dev/null)
+            if (( app_pub_count > 1 )); then
+                echo -e "${gl_bai}公网访问链接：${gl_bai}"
+                while IFS= read -r one_url; do
+                    [[ -n "$one_url" ]] || continue
+                    echo -e "  ${gl_lv}${one_url}${gl_bai}"
+                done <<< "$app_pub_urls"
+            else
+                echo -e "${gl_bai}公网访问链接：${gl_lv}${app_pub_urls}${gl_bai}"
+            fi
+        else
+            echo -e "${gl_bai}公网访问链接：${gl_bai}"
+        fi
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_bufan}1.  ${gl_bai}安装             ${gl_bufan}2.  ${gl_bai}更新             ${gl_bufan}3.  ${gl_bai}卸载"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_bufan}5.  ${gl_bai}添加域名访问     ${gl_bufan}6.  ${gl_bai}删除域名访问"
         echo -e "${gl_bufan}7.  ${gl_bai}允许IP+端口访问  ${gl_bufan}8.  ${gl_bai}阻止IP+端口访问"
+        echo -e "${gl_bufan}9.  ${gl_bai}配置公网基础域名与端口"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单   ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -15240,20 +15282,30 @@ docker_app_plus() {
             sed -i "/\b${app_id}\b/d" /home/docker/appno.txt
             ;;
         5)
-            echo "${docker_name}域名访问设置"
-            add_yuming
-            ldnmp_Proxy "${yuming}" 127.0.0.1 "${docker_port}"
-            block_container_port "$docker_name" "$ipv4_address"
+            mf_docker_app_domain "$docker_name"
+            mf_nginx_proxy_finish || continue
             ;;
         6)
-            echo "域名格式 example.com 不带https://"
-            web_del
+            mf_compose_del_domain "$docker_name"
+            rc=$?
+            [[ "$rc" -eq 3 || "$rc" -eq 130 ]] && continue
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            break_end
             ;;
         7)
             clear_container_rules "$docker_name" "$ipv4_address"
             ;;
         8)
             block_container_port "$docker_name" "$ipv4_address"
+            ;;
+        9)
+            mf_compose_setup_menu_domain "$docker_name"
+            rc=$?
+            # 0=正常完成：直接回上级菜单刷新，跳过「操作完成 / 按任意键继续」
+            [[ "$rc" -eq 0 ]] && continue
+            [[ "$rc" -eq 3 || "$rc" -eq 130 ]] && continue
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            break_end
             ;;
         0) cancel_return; break ;;
         00 | 000 | 0000) exit_script ;;
@@ -25612,7 +25664,8 @@ docker_install_n8n() {
     local docker_port=8065
 
     docker_rum() {
-        add_yuming
+        mf_docker_app_ask_domain "$docker_name" "$docker_port" || return
+        local yuming="$MF_DOCKER_APP_DOMAIN"
         mkdir -p /home/docker/n8n
         chmod -R 777 /home/docker/n8n
         docker run -d --name n8n \
@@ -25624,8 +25677,7 @@ docker_install_n8n() {
             -e N8N_PROTOCOL=https \
             -e WEBHOOK_URL=https://"${yuming}"/ \
             docker.n8n.io/n8nio/n8n
-        ldnmp_Proxy "${yuming}" 127.0.0.1 "${docker_port}"
-        block_container_port "$docker_name" "$ipv4_address"
+        mf_docker_app_domain_finish "$docker_name" "$docker_port"
     }
     local docker_describe="是一款功能强大的自动化工作流平台，支持低代码方式构建自动化流程，集成数百种应用和服务。"
     local docker_url="官网介绍: https://github.com/n8n-io/n8n"
@@ -26046,7 +26098,8 @@ docker_install_jitsi() {
     local app_size="3"
 
     docker_app_install() {
-        add_yuming
+        mf_docker_app_ask_domain "$docker_name" "$docker_port" || return
+        local yuming="$MF_DOCKER_APP_DOMAIN"
         mkdir -p /home/docker/jitsi && cd /home/docker/jitsi || return
         # API 保持直连；失败时回退 releases 页面解析，避免空 URL 传给 wget
         local jitsi_zip_url=""
@@ -26079,8 +26132,7 @@ docker_install_jitsi() {
         sed -i "s|^HTTP_PORT=.*|HTTP_PORT=${docker_port}|" .env
         sed -i "s|^#PUBLIC_URL=https://meet.example.com:\${HTTPS_PORT}|PUBLIC_URL=https://$yuming:443|" .env
         mf_compose_exec up -d
-        ldnmp_Proxy "${yuming}" 127.0.0.1 "${docker_port}"
-        block_container_port "$docker_name" "$ipv4_address"
+        mf_docker_app_domain_finish "$docker_name" "$docker_port"
     }
 
     docker_app_update() {
@@ -26317,7 +26369,8 @@ docker_install_matrix() {
     local docker_port=8090
 
     docker_rum() {
-        add_yuming
+        mf_docker_app_ask_domain "$docker_name" "$docker_port" || return
+        local yuming="$MF_DOCKER_APP_DOMAIN"
         if [ ! -d /home/docker/matrix/data ]; then
             docker run -it --rm \
                 -v /home/docker/matrix/data:/data \
@@ -26341,8 +26394,7 @@ docker_install_matrix() {
         sed -i '/^enable_registration_without_verification:/d' /home/docker/matrix/data/homeserver.yaml
         sed -i '/^# vim:ft=yaml/i enable_registration_without_verification: true' /home/docker/matrix/data/homeserver.yaml
         docker restart matrix
-        ldnmp_Proxy "${yuming}" 127.0.0.1 "${docker_port}"
-        block_container_port "$docker_name" "$ipv4_address"
+        mf_docker_app_domain_finish "$docker_name" "$docker_port"
     }
     local docker_describe="Matrix是一个去中心化的聊天协议，支持端到端加密、群组聊天和文件共享。"
     local docker_url="官网介绍: https://matrix.org/"
@@ -26515,7 +26567,8 @@ docker_install_2fauth() {
     local app_size="1"
 
     docker_app_install() {
-        add_yuming
+        mf_docker_app_ask_domain "$docker_name" "$docker_port" || return
+        local yuming="$MF_DOCKER_APP_DOMAIN"
         mkdir -p /home/docker/2fauth
         mkdir -p /home/docker/2fauth/data
         chmod -R 777 /home/docker/2fauth/
@@ -26525,8 +26578,7 @@ docker_install_2fauth() {
         sed -i "s/yuming.com/${yuming}/g" /home/docker/2fauth/docker-compose.yml
         cd /home/docker/2fauth || return
         mf_compose_exec up -d
-        ldnmp_Proxy "${yuming}" 127.0.0.1 "${docker_port}"
-        block_container_port "$docker_name" "$ipv4_address"
+        mf_docker_app_domain_finish "$docker_name" "$docker_port"
         clear
         echo "已经安装完成"
         check_docker_app_ip
@@ -27857,6 +27909,7 @@ docker_app_compose() {
     local dir yml
     dir=$(mf_compose_app_dir "$app_name") || { log_error "无法确定 Compose 项目目录"; return 1; }
     yml="$dir/docker-compose.yml"
+    local rc=0
 
     while true; do
         clear
@@ -27877,6 +27930,22 @@ docker_app_compose() {
         else
             echo -e "${gl_bai}容器状态: ${gl_hui}未安装${gl_bai}"
         fi
+        local app_pub_urls="" app_pub_count=0 one_url=""
+        app_pub_urls=$(mf_compose_public_urls "$app_name" 2>/dev/null) || app_pub_urls=""
+        if [[ -n "$app_pub_urls" ]]; then
+            app_pub_count=$(printf '%s\n' "$app_pub_urls" | grep -c . 2>/dev/null)
+            if (( app_pub_count > 1 )); then
+                echo -e "${gl_bai}公网访问链接：${gl_bai}"
+                while IFS= read -r one_url; do
+                    [[ -n "$one_url" ]] || continue
+                    echo -e "  ${gl_lv}${one_url}${gl_bai}"
+                done <<< "$app_pub_urls"
+            else
+                echo -e "${gl_bai}公网访问链接：${gl_lv}${app_pub_urls}${gl_bai}"
+            fi
+        else
+            echo -e "${gl_bai}公网访问链接：${gl_bai}"
+        fi
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_bufan}1.  ${gl_bai}安装             ${gl_bufan}2.  ${gl_bai}更新"
         echo -e "${gl_bufan}3.  ${gl_bai}卸载             ${gl_bufan}4.  ${gl_bai}日志"
@@ -27885,6 +27954,7 @@ docker_app_compose() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_bufan}9.  ${gl_bai}添加域名访问     ${gl_bufan}10. ${gl_bai}删除域名访问"
         echo -e "${gl_bufan}11. ${gl_bai}允许IP+端口访问  ${gl_bufan}12. ${gl_bai}阻止IP+端口访问"
+        echo -e "${gl_bufan}13. ${gl_bai}配置公网基础域名与端口"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单   ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -27956,37 +28026,49 @@ docker_app_compose() {
             ;;
         9)
             [[ -f "$yml" ]] || { log_error "${app_name} 尚未安装"; continue; }
-            local docker_port docker_name
-            docker_port=$(cat "/home/docker/${app_name}_port.conf" 2>/dev/null)
-            docker_name="$app_name"
-            echo "${app_name}域名访问设置"
-            add_yuming
-            ldnmp_Proxy "${yuming}" 127.0.0.1 "${docker_port}"
-            block_container_port "$docker_name" "$ipv4_address"
-            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            break_end
+            local app_svc="$app_name"
+            if [[ "$(mf_compose_role_get "$app_svc")" == "nginx" ]]; then
+                mf_compose_add_domain "$app_svc" "$yml"
+            else
+                mf_compose_add_domain_light "$app_svc"
+            fi
+            mf_nginx_proxy_finish || continue
             ;;
         10)
             [[ -f "$yml" ]] || { log_error "${app_name} 尚未安装"; continue; }
-            echo "域名格式 example.com 不带https://"
-            web_del
+            local app_svc="$app_name"
+            mf_compose_del_domain "$app_svc"
+            rc=$?
+            [[ "$rc" -eq 3 || "$rc" -eq 130 ]] && continue
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
             ;;
         11)
             [[ -f "$yml" ]] || { log_error "${app_name} 尚未安装"; continue; }
-            local docker_name
-            docker_name="$app_name"
-            clear_container_rules "$docker_name" "$ipv4_address"
+            local app_svc="$app_name"
+            mf_compose_port_access "$app_svc" allow "$yml"
+            rc=$?
+            [[ "$rc" -eq 3 || "$rc" -eq 130 ]] && continue
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
             ;;
         12)
             [[ -f "$yml" ]] || { log_error "${app_name} 尚未安装"; continue; }
-            local docker_name
-            docker_name="$app_name"
-            block_container_port "$docker_name" "$ipv4_address"
+            local app_svc="$app_name"
+            mf_compose_port_access "$app_svc" block "$yml"
+            rc=$?
+            [[ "$rc" -eq 3 || "$rc" -eq 130 ]] && continue
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            break_end
+            ;;
+        13)
+            [[ -f "$yml" ]] || { log_error "${app_name} 尚未安装"; continue; }
+            local app_svc="$app_name"
+            mf_compose_setup_menu_domain "$app_svc"
+            rc=$?
+            # 0=正常完成：直接回上级菜单刷新，跳过「操作完成 / 按任意键继续」
+            [[ "$rc" -eq 0 ]] && continue
+            [[ "$rc" -eq 3 || "$rc" -eq 130 ]] && continue
             break_end
             ;;
         0) cancel_return; return 0 ;;
@@ -49465,11 +49547,9 @@ mf_compose_setup_menu_domain() {
         fi
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_bufan}1.${gl_bai} 添加基础域名与端口      ${gl_bufan}2.${gl_bai} 删除指定组"
-        echo -e "${gl_bufan}3.${gl_bai} 清空全部组             ${gl_bufan}4.${gl_bai} 设置本机角色"
+        echo -e "${gl_bufan}3.${gl_bai} 清空全部组              ${gl_bufan}4.${gl_bai} 设置本机角色"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        echo -e "${gl_huang}0.${gl_bai} 完成返回"
-        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" choice || return 130
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择(${gl_huang}0${gl_bai}返回): ")" choice || return 130
         case "$choice" in
             1)
                 echo -e ""
@@ -49538,8 +49618,8 @@ mf_compose_setup_menu_domain() {
 
 # 21 添加域名访问：预填项目名与内网后端地址后调用反代向导(纯转发)
 mf_compose_add_domain() {
-    local svc="$1" parsed="" inner_ip="" inner_port=""
-    if parsed=$(mf_compose_inner_url_parts "docker-compose.yml"); then
+    local svc="$1" yml="${2:-docker-compose.yml}" parsed="" inner_ip="" inner_port=""
+    if parsed=$(mf_compose_inner_url_parts "$yml"); then
         read -r inner_ip inner_port <<< "$parsed"
     fi
     MF_PROXY_PRESET_PREFIX="$svc"
@@ -49662,8 +49742,8 @@ mf_compose_del_domain() {
 
 # 23/24 允许或阻止 IP+端口访问：默认带入当前项目的内网端口与 IP
 mf_compose_port_access() {
-    local svc="$1" action="$2" parsed="" inner_ip="" inner_port="" input_port="" input_ip="" tip=""
-    if parsed=$(mf_compose_inner_url_parts "docker-compose.yml"); then
+    local svc="$1" action="$2" yml="${3:-docker-compose.yml}" parsed="" inner_ip="" inner_port="" input_port="" input_ip="" tip=""
+    if parsed=$(mf_compose_inner_url_parts "$yml"); then
         read -r inner_ip inner_port <<< "$parsed"
     fi
     echo -e ""
@@ -49690,6 +49770,120 @@ mf_compose_port_access() {
     else
         block_host_port "$input_port" "$input_ip"
     fi
+    return 0
+}
+
+# Docker Run 应用：读取记录的对外端口（/home/docker/<容器>_port.conf，缺失时回退 docker port 探测）
+mf_docker_app_port() {
+    local name="$1" port=""
+    [[ -n "$name" ]] || return 1
+    if [[ -f "/home/docker/${name}_port.conf" ]]; then
+        port=$(tr -dc '0-9' < "/home/docker/${name}_port.conf" 2>/dev/null)
+    fi
+    if [[ -z "$port" ]] && command -v docker &>/dev/null; then
+        port=$(docker port "$name" 2>/dev/null | head -n1 | awk -F'[:]' '/->/ {print $NF; exit}')
+    fi
+    [[ "$port" =~ ^[0-9]+$ ]] && (( 10#$port >= 1 && 10#$port <= 65535 )) || return 1
+    printf '%s' "$port"
+}
+
+# Docker Run 应用的 添加域名访问：与 Compose 项目菜单同款按本机角色分流
+# nginx=本机反代（预填容器名做前缀、内网 IP + 对外端口做后端）；其它=只记录公网域名映射
+mf_docker_app_domain() {
+    local svc="${1:-}" port="" inner_ip=""
+    [[ -n "$svc" ]] || { log_error "缺少服务名"; return 2; }
+    port=$(mf_docker_app_port "$svc") || port=""
+    if [[ "$(mf_compose_role_get "$svc")" == "nginx" ]]; then
+        inner_ip=$(get_internal_ip 2>/dev/null) || inner_ip=""
+        [[ -n "$inner_ip" ]] || inner_ip="127.0.0.1"
+        MF_PROXY_PRESET_PREFIX="$svc"
+        MF_PROXY_PRESET_BACKEND_IP="$inner_ip"
+        [[ "$port" =~ ^[0-9]+$ ]] && MF_PROXY_PRESET_BACKEND_PORT="$port"
+        echo -e ""
+        echo -e "${gl_bai}域名前缀默认值：${gl_lv}${svc}${gl_bai}（回车沿用，可手动修改）"
+        if [[ "$port" =~ ^[0-9]+$ ]]; then
+            echo -e "${gl_bai}后端地址默认值：${gl_lv}http://${inner_ip}:${port}${gl_bai}"
+        else
+            echo -e "${gl_hui}未读取到该容器的对外端口，请手动输入后端端口${gl_bai}"
+        fi
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        mf_nginx_proxy_wizard domain
+    else
+        mf_compose_add_domain_light "$svc"
+    fi
+}
+
+# 安装期先确定公网域名（域名要写进容器配置的应用：n8n/jitsi/matrix/2fauth）
+# nginx 角色：选证书 + 前缀，域名与证书匹配；remote 角色：只问基础域名，域名固定为 <容器名>.<基础域名>
+# 结果放全局：MF_DOCKER_APP_DOMAIN / MF_DOCKER_APP_BASE / MF_DOCKER_APP_ROLE / MF_DOCKER_APP_BACKEND_PORT
+mf_docker_app_ask_domain() {
+    local svc="${1:-}" port="${2:-}" base="" prefix="" domain="" input="" eff="" eff_base=""
+    MF_DOCKER_APP_DOMAIN=""; MF_DOCKER_APP_BASE=""; MF_DOCKER_APP_ROLE=""; MF_DOCKER_APP_BACKEND_PORT="$port"
+    [[ -n "$svc" ]] || { log_error "缺少服务名"; return 2; }
+    if [[ "$(mf_compose_role_get "$svc")" == "nginx" ]]; then
+        root_use || return 1
+        command -v nginx &>/dev/null || { log_error "未检测到 Nginx，请先在主菜单安装 Nginx（菜单 66）"; return 1; }
+        mf_ssl_pick_cert_for_proxy || return $?
+        base="$MF_PROXY_BASE_DOMAIN"
+        echo -e ""
+        echo -e "${gl_bai}证书基础域名：${gl_lv}${base}${gl_bai}"
+        read -r -e -p "$(echo -e "${gl_bai}请输入域名前缀（如 ${gl_huang}${svc}${gl_bai} → ${gl_huang}${svc}.${base}${gl_bai}；留空用 ${gl_huang}${svc}${gl_bai}，含点视为完整域名，${gl_huang}0${gl_bai}返回）: ")" input || return 130
+        [[ "$input" == "0" ]] && return 3
+        prefix="${input// /}"
+        prefix="${prefix:-$svc}"
+        if [[ "$prefix" == *.* ]]; then
+            domain="$prefix"
+        else
+            domain="${prefix}.${base}"
+        fi
+        MF_DOCKER_APP_ROLE="nginx"
+    else
+        eff=$(mf_compose_effective_domain_port)
+        eff_base="${eff%% *}"
+        echo -e ""
+        echo -e "${gl_huang}>>> 公网域名（本机仅运行容器，不生成 Nginx 配置）${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        echo -e "${gl_hui}该应用要把域名写进容器配置，反代请在承担反代的机器上配置${gl_bai}"
+        [[ -n "$eff_base" ]] && echo -e "${gl_bai}上次基础域名：${gl_lv}${eff_base}${gl_bai}（回车沿用）"
+        read -r -e -p "$(echo -e "${gl_bai}请输入基础域名（如 ${gl_huang}example.com${gl_bai}，自动拼接 ${gl_huang}${svc}.基础域名${gl_bai}，${gl_huang}0${gl_bai}返回）: ")" input || return 130
+        [[ "$input" == "0" ]] && return 3
+        base="${input:-$eff_base}"
+        base="${base// /}"
+        base="${base#https://}"; base="${base#http://}"
+        base="${base%%/*}"; base="${base%%:*}"
+        [[ "$base" =~ ^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$ ]] || { log_error "基础域名格式不合法：${input:-$eff_base}"; return 1; }
+        domain="${svc}.${base}"
+        MF_DOCKER_APP_ROLE="remote"
+    fi
+    [[ "$domain" =~ ^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$ ]] || { log_error "域名格式不合法：$domain"; return 1; }
+    MF_DOCKER_APP_DOMAIN="$domain"
+    MF_DOCKER_APP_BASE="$base"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    log_ok "公网域名：https://${domain}"
+    return 0
+}
+
+# 容器起来后收尾：nginx 角色交给反代向导（证书/前缀/后端端口全部预填），remote 角色只写域名映射记录
+mf_docker_app_domain_finish() {
+    local svc="${1:-}" port="${2:-${MF_DOCKER_APP_BACKEND_PORT:-}}" inner_ip="" base="" sport="443" url=""
+    [[ -n "$svc" && -n "${MF_DOCKER_APP_DOMAIN:-}" ]] || { log_warn "未选择公网域名，已跳过域名配置"; return 0; }
+    if [[ "${MF_DOCKER_APP_ROLE:-}" == "nginx" ]]; then
+        inner_ip=$(get_internal_ip 2>/dev/null) || inner_ip=""
+        [[ -n "$inner_ip" ]] || inner_ip="127.0.0.1"
+        MF_PROXY_PRESET_PREFIX="${MF_DOCKER_APP_DOMAIN}"
+        MF_PROXY_PRESET_BACKEND_IP="$inner_ip"
+        [[ "$port" =~ ^[0-9]+$ ]] && MF_PROXY_PRESET_BACKEND_PORT="$port"
+        mf_nginx_proxy_wizard domain
+        return $?
+    fi
+    base="${MF_DOCKER_APP_BASE:-}"
+    [[ -n "$base" ]] || return 1
+    mf_compose_domain_record_set "$svc" "$base" "$sport" || return 1
+    mf_compose_pairs_add "$base" "$sport" >/dev/null 2>&1 || true
+    url="https://${svc}.${base}"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    log_ok "已记录公网访问链接：${url}"
+    echo -e "${gl_hui}请在承担反代的机器上按该域名与端口配置转发${gl_bai}"
     return 0
 }
 
@@ -50326,6 +50520,8 @@ show_compose_commands_menu() {
         25)
             mf_compose_setup_menu_domain "$current_dir_name"
             rc=$?
+            # 0=正常完成：直接回上级菜单刷新，跳过「操作完成 / 按任意键继续」
+            [[ "$rc" -eq 0 ]] && continue
             [[ "$rc" -eq 3 || "$rc" -eq 130 ]] && continue
             break_end
             ;;
