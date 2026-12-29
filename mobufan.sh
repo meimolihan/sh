@@ -1,5 +1,5 @@
 #!/bin/bash
-sh_v="2.7.9"
+sh_v="2.8.0"
 
 # ===== 统一退出码常量（E01）=====
 readonly MF_EXIT_OK=0
@@ -61298,7 +61298,7 @@ mf_certbot_menu() {
         echo -e "${gl_bufan}5.  ${gl_bai}查看证书与到期时间     ${gl_bufan}6.  ${gl_bai}测试/强制续签"
         echo -e "${gl_bufan}7.  ${gl_bai}配置自动续签与重载     ${gl_bufan}8.  ${gl_bai}删除证书 / 查看日志"
         echo -e "${gl_bufan}9.  ${gl_bai}管理已申请证书目录     ${gl_bufan}10. ${gl_bai}安装证书到Nginx"
-        echo -e "${gl_bufan}11. ${gl_bai}证书加固(续期自动重载)"
+        echo -e "${gl_bufan}11. ${gl_bai}证书作用站点预览     ${gl_bufan}12. ${gl_bai}证书加固(续期自动重载)"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回Web管理            ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -61314,7 +61314,8 @@ mf_certbot_menu() {
         8) mf_certbot_manage ;;
         9) mf_ssl_cert_dir_menu "/etc/letsencrypt/live" ;;
         10) mf_ssl_pick_deploy "/etc/letsencrypt/live"; mf_ssl_menu_finish ;;
-        11) mf_ssl_harden_menu ;;
+        11) mf_ssl_conf_preview_menu; mf_ssl_menu_finish ;;
+        12) mf_ssl_harden_menu ;;
         0|"") cancel_return "Web 管理"; return 3 ;;
         00|000|0000) exit_script ;;
         *) handle_invalid_input ;;
@@ -61613,7 +61614,8 @@ mf_acme_menu() {
         echo -e "${gl_bufan}3.  ${gl_bai}Webroot模式签发    ${gl_bufan}4.  ${gl_bai}DNS API签发(泛域名)"
         echo -e "${gl_bufan}5.  ${gl_bai}安装证书到Nginx    ${gl_bufan}6.  ${gl_bai}查看已管理证书"
         echo -e "${gl_bufan}7.  ${gl_bai}续期证书           ${gl_bufan}8.  ${gl_bai}设置CA / 删除证书"
-        echo -e "${gl_bufan}9.  ${gl_bai}管理已申请证书目录  ${gl_bufan}10. ${gl_bai}证书加固(复制+续期自动重载)"
+        echo -e "${gl_bufan}9.  ${gl_bai}管理已申请证书目录 ${gl_bufan}10. ${gl_bai}证书加固(复制+续期自动重载)"
+        echo -e "${gl_bufan}11. ${gl_bai}证书作用站点预览"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回Web管理        ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -61629,6 +61631,7 @@ mf_acme_menu() {
         8) mf_acme_manage ;;
         9) mf_ssl_cert_dir_menu "$HOME/.acme.sh" ;;
         10) mf_ssl_harden_menu ;;
+        11) mf_ssl_conf_preview_menu; mf_ssl_menu_finish ;;
         0|"") cancel_return "Web 管理"; return 3 ;;
         00|000|0000) exit_script ;;
         *) handle_invalid_input ;;
@@ -61758,6 +61761,7 @@ mf_ssl_harden_cert() {
 
 # 菜单入口：选证书 → 加固
 mf_ssl_harden_menu() {
+    echo -e ""
     mf_ui_section "证书加固（续期自动重载）"
     mf_ssl_pick_cert_for_proxy || return $?
     local rc=0
@@ -61765,6 +61769,453 @@ mf_ssl_harden_menu() {
     mf_ssl_menu_finish
     return "$rc"
 }
+
+# ===== 证书作用站点预览（v2.8.0）：路径优先 + 证书指纹兜底 =====
+
+# 证书 SHA256 指纹；失败返回非零
+mf_ssl_fp() {
+    local f="${1:-}" out
+    command -v openssl &>/dev/null || return 1
+    [[ -f "$f" ]] || return 1
+    out=$(openssl x509 -noout -fingerprint -sha256 -in "$f" 2>/dev/null) || return 1
+    out="${out#*=}"
+    out="${out//:/}"
+    out="${out// /}"
+    [[ -n "$out" ]] || return 1
+    printf '%s' "$out"
+}
+
+# conf 内首个 ssl_certificate 的证书路径（去引号、分号、首尾空白）
+mf_ssl_conf_cert_of() {
+    local f="${1:-}" p
+    [[ -f "$f" ]] || return 1
+    p=$(grep -hE '^[[:space:]]*ssl_certificate[[:space:]]+' "$f" 2>/dev/null | head -1) || return 1
+    [[ -n "$p" ]] || return 1
+    p="${p#*ssl_certificate}"
+    p="${p#"${p%%[![:space:]]*}"}"
+    p="${p%%;*}"
+    p="${p//\"/}"
+    p="${p//\'/}"
+    p="${p%"${p##*[![:space:]]}"}"
+    [[ -n "$p" ]] || return 1
+    printf '%s' "$p"
+}
+
+# conf 摘要：server_name|监听|证书路径
+mf_ssl_conf_meta() {
+    local f="${1:-}" sn listen cert
+    [[ -f "$f" ]] || return 1
+    sn=$(grep -hE '^[[:space:]]*server_name[[:space:]]+' "$f" 2>/dev/null | head -1)
+    sn="${sn#*server_name}"
+    sn="${sn%%;*}"
+    sn=$(printf '%s' "$sn" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//; s/[[:space:]]+/ /g')
+    listen=$(grep -hE '^[[:space:]]*listen[[:space:]]+' "$f" 2>/dev/null \
+        | sed -E 's/^[[:space:]]*listen[[:space:]]+//; s/;.*//; s/[[:space:]]+$//' \
+        | grep -E '443|ssl' | head -1)
+    if [[ -z "$listen" ]]; then
+        listen=$(grep -hE '^[[:space:]]*listen[[:space:]]+' "$f" 2>/dev/null | head -1)
+        listen="${listen#*listen}"
+        listen="${listen%%;*}"
+        listen=$(printf '%s' "$listen" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
+    fi
+    cert=$(mf_ssl_conf_cert_of "$f") || cert=""
+    printf '%s|%s|%s' "${sn:--}" "${listen:--}" "${cert:--}"
+}
+
+# conf 引用的证书指纹：先按 conf 里的原始路径，再按 readlink 解析后的路径
+mf_ssl_conf_cert_fp() {
+    local p="${1:-}" real fp=""
+    [[ -n "$p" ]] || return 1
+    fp=$(mf_ssl_fp "$p" 2>/dev/null) || fp=""
+    if [[ -z "$fp" ]]; then
+        real=$(readlink -f "$p" 2>/dev/null) || real=""
+        if [[ -n "$real" && "$real" != "$p" ]]; then
+            fp=$(mf_ssl_fp "$real" 2>/dev/null) || fp=""
+        fi
+    fi
+    [[ -n "$fp" ]] || return 1
+    printf '%s' "$fp"
+}
+
+# 第一轮：路径精确匹配（证书 / 私钥 / keyfile 约定副本名）
+mf_ssl_conf_usage_path() {
+    local cert="${1:-}" key="${2:-}" conf_dir="${MF_NGINX_CONFD:-/etc/nginx/conf.d}"
+    local f base=""
+    [[ -n "$cert" ]] || return 1
+    base=$(mf_ssl_base_domain_from_cert "$cert" 2>/dev/null) || base=""
+    for f in "$conf_dir"/*.conf; do
+        [[ -f "$f" ]] || continue
+        if grep -qF -- "$cert" "$f" 2>/dev/null; then printf '%s\n' "$f"; continue; fi
+        if [[ -n "$key" ]] && grep -qF -- "$key" "$f" 2>/dev/null; then printf '%s\n' "$f"; continue; fi
+        if [[ -n "$base" ]] && grep -qF -- "/etc/nginx/keyfile/${base}_cert.pem" "$f" 2>/dev/null; then
+            printf '%s\n' "$f"
+        fi
+    done
+    return 0
+}
+
+# 第二轮：证书指纹匹配（副本、改名、跨路径场景兜底）
+mf_ssl_conf_usage_fp() {
+    local cert="${1:-}" conf_dir="${MF_NGINX_CONFD:-/etc/nginx/conf.d}"
+    local target f p fp
+    target=$(mf_ssl_fp "$cert") || return 1
+    for f in "$conf_dir"/*.conf; do
+        [[ -f "$f" ]] || continue
+        p=$(mf_ssl_conf_cert_of "$f") || continue
+        fp=$(mf_ssl_conf_cert_fp "$p") || continue
+        [[ "$fp" == "$target" ]] && printf '%s\n' "$f"
+    done
+    return 0
+}
+
+# 收集某证书作用的 conf：结果放全局数组 MF_CONF_FILES，命中方式放 MF_CONF_MATCH
+# 必须在本 shell 调用（不要套 $() / <()，否则全局拿不到）
+# 命中方式：path / path+fingerprint / fingerprint / none
+mf_ssl_conf_collect() {
+    local cert="${1:-}" key="${2:-}" conf_dir="${MF_NGINX_CONFD:-/etc/nginx/conf.d}"
+    local f p target has_path=0
+    local -A seen=()
+    MF_CONF_FILES=()
+    MF_CONF_MATCH="none"
+    [[ -n "$cert" ]] || return 0
+    while IFS= read -r f; do
+        [[ -n "$f" ]] || continue
+        seen["$f"]=1
+        has_path=1
+        MF_CONF_FILES+=("$f")
+    done < <(mf_ssl_conf_usage_path "$cert" "$key")
+    (( has_path == 1 )) && MF_CONF_MATCH="path"
+    # 只对路径没命中的 conf 逐条算指纹，正常情况下不产生额外开销
+    target=$(mf_ssl_fp "$cert" 2>/dev/null) || target=""
+    if [[ -n "$target" ]]; then
+        for f in "$conf_dir"/*.conf; do
+            [[ -f "$f" ]] || continue
+            [[ -n "${seen[$f]:-}" ]] && continue
+            p=$(mf_ssl_conf_cert_of "$f") || continue
+            [[ "$(mf_ssl_conf_cert_fp "$p" 2>/dev/null)" == "$target" ]] || continue
+            seen["$f"]=1
+            MF_CONF_FILES+=("$f")
+            if (( has_path == 1 )); then
+                MF_CONF_MATCH="path+fingerprint"
+            else
+                MF_CONF_MATCH="fingerprint"
+            fi
+        done
+    fi
+    return 0
+}
+
+# 输出收集结果（供 $( ) 计数或按行处理）
+mf_ssl_conf_usage() {
+    mf_ssl_conf_collect "${1:-}" "${2:-}"
+    (( ${#MF_CONF_FILES[@]} )) && printf '%s\n' "${MF_CONF_FILES[@]}"
+    return 0
+}
+
+# 未被任何证书覆盖的站点：无 ssl_certificate / 证书文件不存在 / 证书无法解析
+mf_ssl_conf_uncovered() {
+    local conf_dir="${MF_NGINX_CONFD:-/etc/nginx/conf.d}" f p real found=0
+    for f in "$conf_dir"/*.conf; do
+        [[ -f "$f" ]] || continue
+        p=$(mf_ssl_conf_cert_of "$f") || p=""
+        if [[ -z "$p" ]]; then
+            printf '%s|无 ssl_certificate\n' "$f"
+            found=1
+            continue
+        fi
+        real=$(readlink -f "$p" 2>/dev/null) || real=""
+        if [[ ! -f "$p" && ( -z "$real" || ! -f "$real" ) ]]; then
+            printf '%s|证书文件不存在：%s\n' "$f" "$p"
+            found=1
+        elif [[ -z "$(mf_ssl_conf_cert_fp "$p" 2>/dev/null)" ]]; then
+            printf '%s|证书无法解析：%s\n' "$f" "$p"
+            found=1
+        fi
+    done
+    [[ "$found" -eq 1 ]] || log_info "所有站点都引用了可解析的证书"
+    return 0
+}
+
+# 证书 ⇄ 站点覆盖矩阵
+mf_ssl_conf_matrix() {
+    local conf_dir="${MF_NGINX_CONFD:-/etc/nginx/conf.d}"
+    local line cert key name cnt total=0 cited=0 confs
+    mf_ui_section "证书 ⇄ 站点覆盖矩阵"
+    while IFS= read -r line; do
+        [[ -n "$line" ]] || continue
+        cert="${line%%|*}"
+        key="${line##*|}"
+        name=$(mf_ssl_display_name "$cert" "$(basename "$(dirname "$cert")")")
+        mf_ssl_conf_collect "$cert" "$key"
+        cnt=${#MF_CONF_FILES[@]}
+        total=$((total + 1))
+        cited=$((cited + cnt))
+        printf "%s%-32s\t%3s 个站点\t%s%s\n" "$gl_bai" "$name" "$cnt" "${MF_CONF_MATCH:-path}" "$gl_bai"
+    done < <(mf_ssl_scan_cert_pairs)
+    confs=$(ls -1 "$conf_dir"/*.conf 2>/dev/null | grep -c . || true)
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    echo -e "${gl_bai}证书 ${total} 张，站点引用 ${cited} 处，conf.d 站点 ${confs} 个${gl_bai}"
+    if [[ "${cited:-0}" -lt "${confs:-0}" ]]; then
+        echo -e "${gl_huang}有 $((confs - cited)) 个站点未被上述证书覆盖，可用 u 查看${gl_bai}"
+    fi
+    return 0
+}
+
+# 分页显示：终端交给 less，非终端按 40 行分段
+mf_ssl_conf_page() {
+    local f="${1:-}" total start=1 end n
+    [[ -f "$f" ]] || { log_error "文件不存在：$f"; return 1; }
+    total=$(wc -l < "$f" 2>/dev/null || echo 0)
+    total="${total//[!0-9]/}"
+    total="${total:-0}"
+    if command -v less &>/dev/null && [[ -t 0 && -t 1 ]]; then
+        less -R -N "$f"
+        return 0
+    fi
+    while (( start <= total )); do
+        end=$((start + 39))
+        awk -v s="$start" -v e="$end" 'NR>=s && NR<=e {printf "%6d  %s\n", NR, $0}' "$f"
+        if (( end >= total )); then
+            echo -e "${gl_hui}（共 ${total} 行，已到末尾）${gl_bai}"
+            break
+        fi
+        echo -e "${gl_hui}（共 ${total} 行，当前 ${end}/${total}；回车继续，q 退出）${gl_bai}"
+        read -r -n 1 n || break
+        echo -e ""
+        [[ "$n" == "q" || "$n" == "Q" ]] && break
+        start=$((end + 1))
+    done
+    return 0
+}
+
+# 单文件预览：摘要 + 分页正文
+mf_ssl_conf_preview_one() {
+    local f="${1:-}" meta sn listen cert size
+    [[ -f "$f" ]] || { log_error "配置文件不存在：$f"; return 1; }
+    meta=$(mf_ssl_conf_meta "$f")
+    sn="${meta%%|*}"
+    meta="${meta#*|}"
+    listen="${meta%%|*}"
+    cert="${meta#*|}"
+    size=$(wc -l < "$f" 2>/dev/null || echo "?")
+    echo -e ""
+    echo -e "${gl_zi}>>> 预览：${f##*/}${gl_bai}"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    echo -e "${gl_huang}server_name：${gl_bai}${sn}"
+    echo -e "${gl_huang}监听端口  ：${gl_bai}${listen}"
+    echo -e "${gl_huang}证书      ：${gl_bai}${cert}"
+    echo -e "${gl_huang}行数      ：${gl_bai}${size}"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    mf_ssl_conf_page "$f"
+    return 0
+}
+
+# 多文件只看证书与监听相关行
+mf_ssl_conf_show_ssl_lines() {
+    local f
+    for f in "$@"; do
+        [[ -f "$f" ]] || continue
+        echo -e "${gl_zi}### ${f##*/}${gl_bai}"
+        grep -n -E '^[[:space:]]*(server_name|listen|ssl_certificate|ssl_certificate_key|ssl_protocols|ssl_ciphers|ssl_session_cache|return|proxy_pass|include)' "$f" 2>/dev/null
+        echo -e ""
+    done
+    return 0
+}
+
+# 第二层：某证书的作用站点列表 + 预览
+mf_ssl_conf_sites_menu() {
+    local cert="${1:-}" key="${2:-}" name="${3:-}"
+    local -a files=()
+    local line choice i cnt meta sn listen certline tmp
+    clear
+    mf_ssl_conf_collect "$cert" "$key"
+    files=("${MF_CONF_FILES[@]}")
+    cnt=${#files[@]}
+    if (( cnt == 0 )); then
+        mf_ui_section "作用站点：${name}（0 个）"
+        log_warn "conf.d 内没有引用该证书的站点（已按路径、证书指纹两轮匹配）"
+        echo -e "${gl_hui}匹配目录：${MF_NGINX_CONFD:-/etc/nginx/conf.d}${gl_bai}"
+        mf_ssl_menu_finish
+        return 0
+    fi
+    while true; do
+        clear
+        mf_ui_section "作用站点：${name}（共 ${cnt} 个）"
+        case "${MF_CONF_MATCH:-path}" in
+        path+fingerprint)
+            echo -e "${gl_huang}匹配方式：路径精确匹配 + 证书指纹兜底（副本/改名站点已按证书内容归档）${gl_bai}"
+            ;;
+        fingerprint)
+            echo -e "${gl_huang}匹配方式：证书指纹（conf 引用的路径与证书本体不同，按证书内容归类）${gl_bai}"
+            ;;
+        *)
+            echo -e "${gl_hui}匹配方式：路径精确匹配${gl_bai}"
+            ;;
+        esac
+        printf "%s%-6s\t%-30s\t%-24s\t%-8s\t%s%s\n" "$gl_hui" "序号" "配置文件" "server_name" "监听" "证书行" "$gl_bai"
+        printf "%s%-6s\t%-30s\t%-24s\t%-8s\t%s%s\n" "$gl_hui" "------" "------------------------------" "------------------------" "--------" "------" "$gl_bai"
+        i=0
+        for line in "${files[@]}"; do
+            i=$((i + 1))
+            meta=$(mf_ssl_conf_meta "$line")
+            sn="${meta%%|*}"
+            meta="${meta#*|}"
+            listen="${meta%%|*}"
+            certline="${meta#*|}"
+            [[ "${#sn}" -gt 22 ]] && sn="${sn:0:21}…"
+            printf "%s%-6s\t%-30s\t%-24s\t%-8s\t%s%s\n" "$gl_bai" "$i" "${line##*/}" "$sn" "$listen" "${certline##*/}" "$gl_bai"
+        done
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        echo -e "${gl_hui}序号=预览全文  s=只看证书/监听行  a=合并预览全部  e=nginx -t 校验  m=配置文件管理器  0=返回${gl_bai}"
+        read -r -e -p "$(echo -e "${gl_bai}输入序号或命令: ")" choice || return 130
+        case "$choice" in
+        s | S)
+            tmp=$(mktemp 2>/dev/null) || tmp="/tmp/mf_ssl_lines.$$"
+            : >"$tmp"
+            mf_ssl_conf_show_ssl_lines "${files[@]}" >"$tmp" 2>&1
+            mf_ssl_conf_page "$tmp"
+            rm -f "$tmp"
+            ;;
+        a | A)
+            tmp=$(mktemp 2>/dev/null) || tmp="/tmp/mf_ssl_all.$$"
+            : >"$tmp"
+            for line in "${files[@]}"; do
+                printf '===== %s =====\n' "${line##*/}" >>"$tmp"
+                cat "$line" >>"$tmp" 2>/dev/null
+                printf '\n' >>"$tmp"
+            done
+            mf_ssl_conf_page "$tmp"
+            rm -f "$tmp"
+            ;;
+        e | E)
+            mf_ui_section "Nginx 配置校验"
+            if nginx -t 2>&1; then
+                log_ok "配置语法检查通过"
+            else
+                log_error "nginx -t 校验失败，请按上方提示修改"
+            fi
+            mf_ssl_menu_finish
+            ;;
+        m | M)
+            config_file_manager
+            ;;
+        0 | "")
+            return 0
+            ;;
+        q | Q)
+            return 130
+            ;;
+        *)
+            if [[ "$choice" =~ ^[0-9]+$ ]] && ((choice >= 1 && choice <= cnt)); then
+                mf_ssl_conf_preview_one "${files[$((choice - 1))]}"
+                echo -e "${gl_hui}按任意键返回列表...${gl_bai}"
+                read -r -n 1 _ || true
+            else
+                handle_invalid_input
+            fi
+            ;;
+        esac
+    done
+}
+
+# 第一层：证书列表（含来源与站点数）→ 选择 → 第二层
+mf_ssl_conf_preview_menu() {
+    local -a ocerts=() okeys=() onames=() osrcs=() ocounts=()
+    local -A fp_pos=()
+    local line cert key idx name src cnt days days_txt choice fp pos
+    while IFS= read -r line; do
+        [[ -n "$line" ]] || continue
+        cert="${line%%|*}"
+        key="${line##*|}"
+        name=$(mf_ssl_display_name "$cert" "$(basename "$(dirname "$cert")")")
+        case "$cert" in
+        /etc/letsencrypt/live/*) src="Certbot" ;;
+        "$HOME/.acme.sh"/*) src="acme.sh" ;;
+        /etc/nginx/keyfile/*) src="keyfile" ;;
+        *) src="其它" ;;
+        esac
+        mf_ssl_conf_collect "$cert" "$key"
+        cnt=${#MF_CONF_FILES[@]}
+        fp=$(mf_ssl_fp "$cert" 2>/dev/null) || fp=""
+        pos=""
+        [[ -n "$fp" && -n "${fp_pos[$fp]:-}" ]] && pos="${fp_pos[$fp]}"
+        if [[ -n "$pos" ]]; then
+            # 同一张证书的原件与 keyfile 副本：合并为一条，保留站点多的路径
+            if (( cnt > ${ocounts[$((pos - 1))]:-0} )); then
+                ocerts[$((pos - 1))]="$cert"
+                okeys[$((pos - 1))]="$key"
+                onames[$((pos - 1))]="$name"
+                ocounts[$((pos - 1))]="$cnt"
+            fi
+            case " ${osrcs[$((pos - 1))]} " in
+            *" $src "*) : ;;
+            *) osrcs[$((pos - 1))]="${osrcs[$((pos - 1))]}/${src}" ;;
+            esac
+            continue
+        fi
+        ocerts+=("$cert")
+        okeys+=("$key")
+        onames+=("$name")
+        osrcs+=("$src")
+        ocounts+=("$cnt")
+        [[ -n "$fp" ]] && fp_pos["$fp"]=${#onames[@]}
+    done < <(mf_ssl_scan_cert_pairs)
+    if [[ "${#onames[@]}" -eq 0 ]]; then
+        mf_ui_section "证书作用站点预览"
+        log_warn "未扫描到任何证书（/etc/nginx/keyfile、/etc/letsencrypt/live、\$HOME/.acme.sh）"
+        echo -e "${gl_hui}请先用菜单 17 / 18 申请证书${gl_bai}"
+        mf_ssl_menu_finish
+        return 0
+    fi
+    while true; do
+        clear
+        mf_ui_section "证书作用站点预览"
+        printf "%s%-6s\t%-32s\t%-14s\t%-14s\t%s%s\n" "$gl_hui" "序号" "证书域名" "剩余天数" "来源" "站点" "$gl_bai"
+        printf "%s%-6s\t%-32s\t%-14s\t%-14s\t%s%s\n" "$gl_hui" "------" "--------------------------------" "--------------" "--------------" "----" "$gl_bai"
+        idx=0
+        while (( idx < ${#onames[@]} )); do
+            if days=$(mf_ssl_days_left "${ocerts[$idx]}" 2>/dev/null); then
+                if ((days <= 15)); then
+                    days_txt="${gl_huang}剩余 ${days} 天${gl_bai}"
+                else
+                    days_txt="${gl_lv}剩余 ${days} 天${gl_bai}"
+                fi
+            else
+                days_txt="${gl_huang}到期未知${gl_bai}"
+            fi
+            printf "%s%-6s\t%-32s\t%-14s\t%-14s\t%s%s\n" "$gl_bai" "$((idx + 1))" "${onames[$idx]}" "$days_txt" "${osrcs[$idx]}" "${ocounts[$idx]}" "$gl_bai"
+            idx=$((idx + 1))
+        done
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        echo -e "${gl_hui}序号=查看该证书的作用站点  c=覆盖矩阵  u=未覆盖站点  0=返回  q=取消${gl_bai}"
+        read -r -e -p "$(echo -e "${gl_bai}请输入证书序号或命令: ")" choice || return 130
+        case "$choice" in
+        c | C)
+            mf_ssl_conf_matrix
+            ;;
+        u | U)
+            mf_ui_section "未被证书覆盖的站点"
+            mf_ssl_conf_uncovered | sed -E 's/^(.*)\|(.*)$/  \1  \2/'
+            mf_ssl_menu_finish
+            ;;
+        0 | "")
+            return 0
+            ;;
+        q | Q)
+            return 130
+            ;;
+        *)
+            if [[ "$choice" =~ ^[0-9]+$ ]] && ((choice >= 1 && choice <= ${#onames[@]})); then
+                mf_ssl_conf_sites_menu "${ocerts[$((choice - 1))]}" "${okeys[$((choice - 1))]}" "${onames[$((choice - 1))]}"
+                [[ "$?" -eq 130 ]] && return 130
+            else
+                handle_invalid_input
+            fi
+            ;;
+        esac
+    done
+}
+
 
 # ===== 反代向导：证书枚举与选择 =====
 
