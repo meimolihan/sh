@@ -1,5 +1,5 @@
 #!/bin/bash
-sh_v="2.7.3"
+sh_v="2.7.4"
 
 # ===== 统一退出码常量（E01）=====
 readonly MF_EXIT_OK=0
@@ -60695,24 +60695,44 @@ mf_acme_bin() {
 
 # 按目录类型定位证书与私钥路径，输出 "证书路径|私钥路径"
 mf_ssl_cert_paths() {
-    local dir="$1" name="$2" cert="" key=""
+    local dir="$1" name="$2" base="$2" cert="" key="" d k
     [[ -n "$name" && "$name" != */* && "$name" != *..* ]] || return 1
-    if [[ -f "$dir/$name/fullchain.pem" && -f "$dir/$name/privkey.pem" ]]; then
-        cert="$dir/$name/fullchain.pem"; key="$dir/$name/privkey.pem"
-    elif [[ -f "$dir/$name/fullchain.cer" && -f "$dir/$name/${name}.key" ]]; then
-        cert="$dir/$name/fullchain.cer"; key="$dir/$name/${name}.key"
-    elif [[ -f "$dir/$name/${name}.cer" && -f "$dir/$name/${name}.key" ]]; then
-        cert="$dir/$name/${name}.cer"; key="$dir/$name/${name}.key"
-    elif [[ -f "$dir/${name}_cert.pem" && -f "$dir/${name}_key.pem" ]]; then
-        cert="$dir/${name}_cert.pem"; key="$dir/${name}_key.pem"
-    elif [[ -f "$dir/${name}.crt" && -f "$dir/${name}.key" ]]; then
-        cert="$dir/${name}.crt"; key="$dir/${name}.key"
-    elif [[ -f "$dir/${name}.pem" && -f "$dir/${name}.key" ]]; then
-        cert="$dir/${name}.pem"; key="$dir/${name}.key"
-    else
-        return 1
+    # acme.sh 的 ECC 证书目录带 _ecc 后缀，匹配文件时要去掉
+    base="${base%_ecc}"
+    local -a cands=()
+    # 目录名可能含通配符（*.example.com），交给 compgen 做 glob 展开
+    while IFS= read -r d; do
+        [[ -n "$d" ]] && cands+=("$d")
+    done < <(compgen -G "$dir/$name" 2>/dev/null || true)
+    if [[ "${#cands[@]}" -eq 0 && -d "$dir/$base" ]]; then
+        cands+=("$dir/$base")
     fi
-    printf '%s|%s' "$cert" "$key"
+    [[ "${#cands[@]}" -gt 0 ]] || return 1
+    for d in "${cands[@]}"; do
+        [[ -d "$d" ]] || continue
+        cert=""; key=""
+        if [[ -f "$d/fullchain.pem" && -f "$d/privkey.pem" ]]; then
+            cert="$d/fullchain.pem"; key="$d/privkey.pem"
+        elif [[ -f "$d/fullchain.cer" ]]; then
+            cert="$d/fullchain.cer"
+            # acme.sh 的私钥名跟目录名一致（含通配符），直接取目录内第一个 *.key
+            for k in "$d"/*.key; do
+                [[ -f "$k" ]] && { key="$k"; break; }
+            done
+            [[ -n "$key" ]] || { [[ -f "$d/${base}.key" ]] && key="$d/${base}.key"; }
+            [[ -n "$key" ]] || { [[ -f "$d/${name}.key" ]] && key="$d/${name}.key"; }
+        elif [[ -f "$d/${base}.cer" && -f "$d/${base}.key" ]]; then
+            cert="$d/${base}.cer"; key="$d/${base}.key"
+        elif [[ -f "$d/${base}_cert.pem" && -f "$d/${base}_key.pem" ]]; then
+            cert="$d/${base}_cert.pem"; key="$d/${base}_key.pem"
+        elif [[ -f "$d/${base}.crt" && -f "$d/${base}.key" ]]; then
+            cert="$d/${base}.crt"; key="$d/${base}.key"
+        elif [[ -f "$d/${base}.pem" && -f "$d/${base}.key" ]]; then
+            cert="$d/${base}.pem"; key="$d/${base}.key"
+        fi
+        [[ -n "$cert" && -n "$key" ]] && { printf '%s|%s' "$cert" "$key"; return 0; }
+    done
+    return 1
 }
 
 # 列出证书目录中的条目（名称、剩余天数、证书路径）
@@ -61407,14 +61427,20 @@ mf_ssl_base_domain_from_cert() {
 
 # 根据证书路径推导私钥路径，找不到返回 1
 mf_ssl_infer_key_path() {
-    local cert_file="$1" key="" cert_dir cert_name
+    local cert_file="$1" key="" cert_dir cert_name k
     [[ -f "$cert_file" ]] || return 1
     cert_dir=$(dirname "$cert_file")
     cert_name=$(basename "$cert_file")
     case "$cert_name" in
         *_cert.pem) key="${cert_file%_cert.pem}_key.pem" ;;
         fullchain.pem) key="$cert_dir/privkey.pem" ;;
-        fullchain.cer) key="$cert_dir/$(basename "$cert_dir").key" ;;
+        fullchain.cer)
+            # acme.sh 的私钥名带 _ecc / 通配符差异，先取目录内第一个 *.key
+            for k in "$cert_dir"/*.key; do
+                [[ -f "$k" ]] && { key="$k"; break; }
+            done
+            [[ -n "$key" ]] || key="$cert_dir/$(basename "$cert_dir").key"
+            ;;
         *.crt|*.cer|*.pem) key="${cert_file%.*}.key" ;;
     esac
     [[ -n "$key" && -s "$key" ]] && { printf '%s' "$key"; return 0; }
@@ -61431,6 +61457,10 @@ mf_ssl_scan_cert_pairs() {
             [[ -e "$entry" ]] || continue
             name=$(basename "$entry")
             [[ "$name" == .* ]] && continue
+            # acme.sh 家目录里的非证书项（CA/部署钩子/配置）跳过
+            case "$name" in
+                ca | ca_ecc | deploy | notify | dnsapi | acme.sh | account.conf | http.header) continue ;;
+            esac
             norm="$name"
             if [[ -f "$entry" ]]; then
                 norm="${norm%_cert.pem}"
