@@ -329,17 +329,11 @@ distro_pretty=$(mf_os_field PRETTY_NAME)  # 字段不存在时返回空串并返
 
 **N64** 容器操作前先 `mf_docker_ready`（已落地，`command -v docker &>/dev/null && docker info &>/dev/null`，两者都通过才继续）；探测重定向统一用 `&>/dev/null`（不混用 `>/dev/null 2>&1`）。远程 SSH 命令字符串不套本机封装。
 
-**N65** Compose 命令统一走 `mf_compose_cmd`（已落地）：优先 `docker compose`（v2），回退 `docker-compose`（v1），未安装返回 `1` 且不输出；**不在本机执行处硬编码单一二进制**。
+**N65** Compose 命令统一走 `mf_compose_exec`（已落地）：内部由 `mf_compose_cmd` 解析，优先 `docker compose`（v2），回退 `docker-compose`（v1），未安装输出错误并返回 `1`；**不在本机执行处硬编码单一二进制，也禁止 `"$(mf_compose_cmd)"` / `"$compose_cmd"` 加引号执行**（v2 返回两词，引号会阻止分词，导致 `docker compose: 未找到命令`）。
 ```bash
-"$(mf_compose_cmd)" up -d
-# 需要显式错误提示时
-local compose_cmd
-if compose_cmd=$(mf_compose_cmd); then
-    "$compose_cmd" down
-else
-    log_error "未找到 docker-compose 命令"
-    return 1
-fi
+mf_compose_exec up -d
+mf_compose_exec down
+```
 ```
 - 保留例外：`docker-compose` 安装/升级/版本探测段、生成给远程执行的脚本文本、文件名（`docker-compose.yml`）、包名与提示文本。
 
@@ -580,7 +574,7 @@ N26 / N27 / N29 / N62 / N63 / N64 / N65 / N70 已收敛（`sshpass -p`、`Strict
 - [ ] 系统字段识别走 `mf_os_field`，展示名走 `get_os_info`（N62）
 - [ ] 服务启停走 `mf_service_ctl <名称> <动作>`，不裸写 `systemctl` / `service` / `/etc/init.d/`（N63）
 - [ ] 容器操作前置探测用 `mf_docker_ready`（N64）
-- [ ] Compose 命令走 `"$(mf_compose_cmd)" <子命令>`，不硬编码 v1/v2（N65）
+- [ ] Compose 命令走 `mf_compose_exec <子命令>`，不硬编码 v1/v2、不加引号包命令替换（N65）
 - [ ] 容器操作前先 `command -v docker && docker info`（N64）
 - [ ] 下载加静默 + 超时，GitHub 来源走 `mf_gh_download`（N66）
 - [ ] 备份时间戳用 `date +%Y%m%d_%H%M%S`（N67）

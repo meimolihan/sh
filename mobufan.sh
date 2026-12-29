@@ -1,5 +1,5 @@
 #!/bin/bash
-sh_v="2.7.6"
+sh_v="2.7.8"
 
 # ===== 统一退出码常量（E01）=====
 readonly MF_EXIT_OK=0
@@ -60627,6 +60627,84 @@ linux_nginx_menu() {
 
 # ===== Certbot / acme.sh 证书申请菜单（参考 certbot-dns / certbot-api / acme.sh 文档）=====
 
+# 二级操作页头：>>> 标题 + 分隔线，保证每个具体动作都有明确落点
+mf_ui_section() {
+    local title="${1:-操作}"
+    echo -e "${gl_zi}>>> ${title}${gl_bai}"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+}
+
+# acme.sh 已签发证书数量（按 fullchain.cer 计）
+mf_acme_cert_count() {
+    local dir name c=0
+    for dir in "$HOME/.acme.sh"/*; do
+        [[ -d "$dir" ]] || continue
+        name=$(basename "$dir")
+        [[ "$name" == .* ]] && continue
+        case "$name" in
+            ca | ca_ecc | deploy | notify | dnsapi | http.header) continue ;;
+        esac
+        [[ -f "$dir/fullchain.cer" ]] && c=$((c + 1))
+    done
+    echo "$c"
+}
+
+# 全量证书简报：名称 + 剩余天数，最多 N 行，超出折叠
+mf_ssl_certs_brief() {
+    local max="${1:-6}"
+    local le_dir="${MF_LE_LIVE_DIR:-/etc/letsencrypt/live}"
+    local dir name cert days total=0 shown=0 more=0
+    local -a rows=()
+    for dir in "$le_dir"/*; do
+        [[ -d "$dir" && -f "$dir/fullchain.pem" ]] || continue
+        cert="$dir/fullchain.pem"
+        name=$(basename "$dir")
+        total=$((total + 1))
+        if days=$(mf_ssl_days_left "$cert"); then
+            if (( days <= 15 )); then
+                rows+=("$(printf '%s%s%s 剩余 %s 天%s' "$gl_bai" "$name" "$gl_huang" "$days" "$gl_bai")")
+            else
+                rows+=("$(printf '%s%s%s 剩余 %s 天%s' "$gl_bai" "$name" "$gl_lv" "$days" "$gl_bai")")
+            fi
+        else
+            rows+=("$(printf '%s%s%s 到期未知%s' "$gl_bai" "$name" "$gl_huang" "$gl_bai")")
+        fi
+    done
+    for dir in "$HOME/.acme.sh"/*; do
+        [[ -d "$dir" ]] || continue
+        name=$(basename "$dir")
+        [[ "$name" == .* ]] && continue
+        case "$name" in
+            ca | ca_ecc | deploy | notify | dnsapi | http.header) continue ;;
+        esac
+        cert="$dir/fullchain.cer"
+        [[ -f "$cert" ]] || continue
+        name="${name%_ecc}"
+        total=$((total + 1))
+        if days=$(mf_ssl_days_left "$cert"); then
+            if (( days <= 15 )); then
+                rows+=("$(printf '%s%s%s 剩余 %s 天%s' "$gl_bai" "$name" "$gl_huang" "$days" "$gl_bai")")
+            else
+                rows+=("$(printf '%s%s%s 剩余 %s 天%s' "$gl_bai" "$name" "$gl_lv" "$days" "$gl_bai")")
+            fi
+        else
+            rows+=("$(printf '%s%s%s 到期未知%s' "$gl_bai" "$name" "$gl_huang" "$gl_bai")")
+        fi
+    done
+    for name in ${rows[@]+"${rows[@]}"}; do
+        if (( shown >= max )); then
+            more=$((total - max))
+            break
+        fi
+        echo -e "  $name"
+        shown=$((shown + 1))
+    done
+    if (( more > 0 )); then
+        echo -e "  ${gl_hui}… 另有 ${more} 张，进 17 / 18 查看详情${gl_bai}"
+    fi
+    return 0
+}
+
 # 顶部状态摘要：证书工具安装情况 + Let's Encrypt 证书数量
 mf_ssl_tools_summary() {
     local certbot_state="${gl_hong}未安装${gl_bai}" acme_state="${gl_hong}未安装${gl_bai}" cert_count=0
@@ -60637,10 +60715,19 @@ mf_ssl_tools_summary() {
     if acme_bin=$(mf_acme_bin); then
         acme_state="${gl_lv}$("$acme_bin" --version 2>/dev/null | head -n1)${gl_bai}"
     fi
-    [[ -d /etc/letsencrypt/live ]] && cert_count=$(find /etc/letsencrypt/live -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l)
+    local le_dir="${MF_LE_LIVE_DIR:-/etc/letsencrypt/live}"
+    local certbot_count=0 acme_count
+    [[ -d "$le_dir" ]] && certbot_count=$(find "$le_dir" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l)
+    acme_count=$(mf_acme_cert_count)
+    cert_count=$((certbot_count + acme_count))
     echo -e "${gl_bai}证书 工具：Certbot ${certbot_state}"
     echo -e "${gl_bai}证书 工具：acme.sh ${acme_state}"
-    echo -e "${gl_bai}LE   证书：${gl_huang}${cert_count}${gl_bai}"
+    if [[ "$cert_count" -gt 0 ]]; then
+        echo -e "${gl_bai}LE   证书：${gl_lv}${cert_count}${gl_bai} (Certbot ${certbot_count} · acme.sh ${acme_count})"
+        mf_ssl_certs_brief 6
+    else
+        echo -e "${gl_bai}LE   证书：${gl_huang}0${gl_bai}  按 17 / 18 申请"
+    fi
 }
 
 # 子菜单分支统一收尾：主动取消(3/130)不暂停，其余补分隔线并暂停
@@ -60809,6 +60896,7 @@ mf_ssl_deploy_to_nginx() {
 
 # 从指定证书目录选择条目并部署到 Nginx
 mf_ssl_pick_deploy() {
+    mf_ui_section "选择要部署到 Nginx 的证书"
     local dir="$1" name paths cert_file key_file
     [[ -d "$dir" ]] || { log_error "证书目录不存在：$dir"; return 1; }
     mf_ssl_list_cert_entries "$dir"
@@ -60971,6 +61059,7 @@ mf_certbot_status() {
 }
 
 mf_certbot_install() {
+    mf_ui_section "安装 Certbot 及 DNS 插件"
     mf_is_root || { log_error "该操作需要 root 权限"; return 1; }
     if command -v certbot &>/dev/null; then
         log_ok "Certbot 已安装：$(certbot --version 2>/dev/null | head -n1)"
@@ -60992,6 +61081,7 @@ mf_certbot_install() {
 }
 
 mf_certbot_cf_credentials() {
+    mf_ui_section "配置 Cloudflare API 凭据 (Certbot)"
     mf_is_root || { log_error "该操作需要 root 权限"; return 1; }
     log_info "请在 Cloudflare API Tokens 创建 Token，权限设为 Zone - DNS - Edit，资源指定目标域名"
     local token tmp
@@ -61008,6 +61098,7 @@ mf_certbot_cf_credentials() {
 }
 
 mf_certbot_issue_api() {
+    mf_ui_section "Cloudflare DNS API 申请证书"
     mf_is_root || { log_error "该操作需要 root 权限"; return 1; }
     command -v certbot &>/dev/null || { log_error "未安装 Certbot，请先按 1 安装"; return 1; }
     [[ -f /etc/letsencrypt/cloudflare.ini ]] || { log_error "未配置 Cloudflare 凭据，请先按 2 配置"; return 1; }
@@ -61042,6 +61133,7 @@ mf_certbot_issue_api() {
 }
 
 mf_certbot_issue_manual() {
+    mf_ui_section "手动 DNS 验证申请证书"
     mf_is_root || { log_error "该操作需要 root 权限"; return 1; }
     command -v certbot &>/dev/null || { log_error "未安装 Certbot，请先按 1 安装"; return 1; }
     local domains
@@ -61061,6 +61153,7 @@ mf_certbot_issue_manual() {
 }
 
 mf_certbot_view_certs() {
+    mf_ui_section "已申请证书与到期时间"
     if command -v certbot &>/dev/null; then
         certbot certificates 2>/dev/null || mf_letsencrypt_cert_list
     else
@@ -61102,6 +61195,7 @@ mf_certbot_renew() {
 }
 
 mf_certbot_auto_renew() {
+    mf_ui_section "配置自动续签与重载"
     mf_is_root || { log_error "该操作需要 root 权限"; return 1; }
     local cron_job="0 3 * * * certbot renew --quiet"
     mf_certbot_deploy_hook || { log_error "创建续签钩子失败"; return 1; }
@@ -61198,6 +61292,42 @@ mf_certbot_menu() {
 
 # ===== acme.sh 子面板 =====
 
+# 列出 acme.sh 已签发证书的剩余天数与到期日期（绿>15、黄<=15、红已过期）
+mf_acme_cert_list_days() {
+    local dir="$HOME/.acme.sh" entry name disp paths cert days end_iso found=0 color
+    [[ -d "$dir" ]] || { log_info "未找到 $dir，尚无 acme.sh 证书"; return 0; }
+    for entry in "$dir"/*; do
+        [[ -d "$entry" ]] || continue
+        name=$(basename "$entry")
+        [[ "$name" == .* ]] && continue
+        case "$name" in
+            ca | ca_ecc | deploy | notify | dnsapi | http.header) continue ;;
+        esac
+        paths=$(mf_ssl_cert_paths "$dir" "$name") || continue
+        cert="${paths%%|*}"
+        [[ -f "$cert" ]] || continue
+        found=1
+        disp="${name%_ecc}"
+        end_iso=$(date -d "$(openssl x509 -enddate -noout -in "$cert" 2>/dev/null | cut -d= -f2)" +%Y-%m-%d 2>/dev/null)
+        if days=$(mf_ssl_days_left "$cert"); then
+            if (( days < 0 )); then
+                color="$gl_hong"
+                printf "%s%-24s\t%s已过期 %s 天%s\t%s%s%s\n" "$gl_bai" "$disp" "$color" "${days#-}" "$gl_bai" "$gl_hui" "${end_iso:-未知}" "$gl_bai"
+            elif (( days <= 15 )); then
+                color="$gl_huang"
+                printf "%s%-24s\t%s剩余 %s 天%s\t%s%s%s\n" "$gl_bai" "$disp" "$color" "$days" "$gl_bai" "$gl_hui" "${end_iso:-未知}" "$gl_bai"
+            else
+                color="$gl_lv"
+                printf "%s%-24s\t%s剩余 %s 天%s\t%s%s%s\n" "$gl_bai" "$disp" "$color" "$days" "$gl_bai" "$gl_hui" "${end_iso:-未知}" "$gl_bai"
+            fi
+        else
+            printf "%s%-24s\t到期未知\t%s%s%s\n" "$gl_bai" "$disp" "$gl_hui" "${cert}" "$gl_bai"
+        fi
+    done
+    (( found == 1 )) || log_info "$dir 下暂无可识别的证书"
+    return 0
+}
+
 mf_acme_status() {
     local acme_bin
     echo -e "${gl_huang}>>> 当前状态${gl_bai}"
@@ -61218,6 +61348,7 @@ mf_acme_status() {
             echo -e "${gl_bai}CF API凭据：${gl_huang}未配置${gl_bai}"
         fi
         echo -e "${gl_bai}已管理证书：${gl_huang}$("$acme_bin" --list 2>/dev/null | tail -n +2 | grep -c '^[^[:space:]]' || echo 0)${gl_bai}"
+        mf_acme_cert_list_days
         local cf inst=0
         for cf in "$HOME"/.acme.sh/*/*.conf; do
             [[ -f "$cf" ]] || continue
@@ -61240,6 +61371,7 @@ mf_acme_status() {
 }
 
 mf_acme_install() {
+    mf_ui_section "安装 acme.sh"
     mf_is_root || { log_error "该操作需要 root 权限"; return 1; }
     local acme_bin
     if acme_bin=$(mf_acme_bin); then
@@ -61278,6 +61410,7 @@ mf_acme_install() {
 }
 
 mf_acme_cf_credentials() {
+    mf_ui_section "配置 Cloudflare DNS API (acme.sh)"
     mf_is_root || { log_error "该操作需要 root 权限"; return 1; }
     mf_acme_bin >/dev/null || { log_error "未安装 acme.sh，请先按 1 安装"; return 1; }
     local cf_key cf_email tmp account_conf="$HOME/.acme.sh/account.conf"
@@ -61299,6 +61432,7 @@ mf_acme_cf_credentials() {
 }
 
 mf_acme_issue_webroot() {
+    mf_ui_section "Webroot 模式签发证书"
     mf_is_root || { log_error "该操作需要 root 权限"; return 1; }
     local acme_bin
     acme_bin=$(mf_acme_bin) || { log_error "未安装 acme.sh，请先按 1 安装"; return 1; }
@@ -61321,6 +61455,7 @@ mf_acme_issue_webroot() {
 }
 
 mf_acme_issue_dns() {
+    mf_ui_section "DNS API 签发证书（泛域名）"
     mf_is_root || { log_error "该操作需要 root 权限"; return 1; }
     local acme_bin
     acme_bin=$(mf_acme_bin) || { log_error "未安装 acme.sh，请先按 1 安装"; return 1; }
@@ -61342,6 +61477,7 @@ mf_acme_issue_dns() {
 }
 
 mf_acme_install_cert() {
+    mf_ui_section "安装证书到 Nginx"
     mf_is_root || { log_error "该操作需要 root 权限"; return 1; }
     mf_acme_bin >/dev/null || { log_error "未安装 acme.sh，请先按 1 安装"; return 1; }
     local domain paths cert_file key_file
@@ -61362,12 +61498,17 @@ mf_acme_install_cert() {
 }
 
 mf_acme_list_certs() {
+    mf_ui_section "查看已管理证书"
     local acme_bin
     acme_bin=$(mf_acme_bin) || { log_error "未安装 acme.sh，请先按 1 安装"; return 1; }
     "$acme_bin" --list
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    echo -e "${gl_huang}证书剩余有效期：${gl_bai}"
+    mf_acme_cert_list_days
 }
 
 mf_acme_renew() {
+    mf_ui_section "续期证书"
     mf_is_root || { log_error "该操作需要 root 权限"; return 1; }
     local acme_bin
     acme_bin=$(mf_acme_bin) || { log_error "未安装 acme.sh，请先按 1 安装"; return 1; }
@@ -61585,6 +61726,7 @@ mf_ssl_harden_cert() {
 
 # 菜单入口：选证书 → 加固
 mf_ssl_harden_menu() {
+    mf_ui_section "证书加固（续期自动重载）"
     mf_ssl_pick_cert_for_proxy || return $?
     local rc=0
     mf_ssl_harden_cert "$MF_PROXY_CERT" "$MF_PROXY_KEY" "$MF_PROXY_BASE_DOMAIN" || rc=$?
