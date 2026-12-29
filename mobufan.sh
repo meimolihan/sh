@@ -1,5 +1,5 @@
 #!/bin/bash
-sh_v="2.8.0"
+sh_v="2.8.1"
 
 # ===== 统一退出码常量（E01）=====
 readonly MF_EXIT_OK=0
@@ -61961,6 +61961,52 @@ mf_ssl_conf_matrix() {
     return 0
 }
 
+# 显示宽度：ASCII 记 1 列，中文/全角记 2 列（LC_ALL=C.UTF-8 保证按字符计数）
+mf_disp_width() {
+    local s="${1:-}" chars wide
+    chars=$(printf '%s' "$s" | LC_ALL=C.UTF-8 wc -m 2>/dev/null) || chars=0
+    wide=$(printf '%s' "$s" | LC_ALL=C.UTF-8 tr -d '\000-\177' 2>/dev/null | LC_ALL=C.UTF-8 wc -m 2>/dev/null) || wide=0
+    chars="${chars//[!0-9]/}"
+    wide="${wide//[!0-9]/}"
+    printf '%s' $((${chars:-0} + ${wide:-0}))
+}
+
+# 按显示宽度右补空格（忽略颜色转义，列宽才对得上）
+mf_pad() {
+    local text="${1:-}" width="${2:-0}" plain w pad
+    plain=$(printf '%s' "$text" | sed -E 's/\x1b\[[0-9;]*m//g')
+    w=$(mf_disp_width "$plain")
+    pad=$((width - w))
+    (( pad > 0 )) || pad=0
+    printf '%s%*s' "$text" "$pad" ""
+}
+
+# 生成 n 个半角减号（作表头下横线）
+mf_dashes() {
+    local n="${1:-0}" out=""
+    while (( n > 0 )); do
+        out+="-"
+        n=$((n - 1))
+    done
+    printf '%s' "$out"
+}
+
+# 表格行：mf_ssl_trow "<列宽 空格分隔>" <单元格...>（单元格可带颜色）
+mf_ssl_trow() {
+    local widths="${1:-}" line=""
+    shift
+    local -a w=()
+    local i=0 cell
+    for cell in $widths; do
+        w+=("$cell")
+    done
+    for cell in "$@"; do
+        line+="$(mf_pad "$cell" "${w[$i]:-0}")"
+        i=$((i + 1))
+    done
+    printf '%s\n' "$line"
+}
+
 # 分页显示：终端交给 less，非终端按 40 行分段
 mf_ssl_conf_page() {
     local f="${1:-}" total start=1 end n
@@ -62052,8 +62098,8 @@ mf_ssl_conf_sites_menu() {
             echo -e "${gl_hui}匹配方式：路径精确匹配${gl_bai}"
             ;;
         esac
-        printf "%s%-6s\t%-30s\t%-24s\t%-8s\t%s%s\n" "$gl_hui" "序号" "配置文件" "server_name" "监听" "证书行" "$gl_bai"
-        printf "%s%-6s\t%-30s\t%-24s\t%-8s\t%s%s\n" "$gl_hui" "------" "------------------------------" "------------------------" "--------" "------" "$gl_bai"
+        mf_ssl_trow "8 30 26 12 0" "$gl_hui序号" "$gl_hui配置文件" "$gl_hui"server_name "$gl_hui监听" "$gl_hui证书行"
+        mf_ssl_trow "8 30 26 12 0" "$gl_hui$(mf_dashes 6)" "$gl_hui$(mf_dashes 28)" "$gl_hui$(mf_dashes 24)" "$gl_hui$(mf_dashes 10)" "$gl_hui$(mf_dashes 20)"
         i=0
         for line in "${files[@]}"; do
             i=$((i + 1))
@@ -62063,7 +62109,7 @@ mf_ssl_conf_sites_menu() {
             listen="${meta%%|*}"
             certline="${meta#*|}"
             [[ "${#sn}" -gt 22 ]] && sn="${sn:0:21}…"
-            printf "%s%-6s\t%-30s\t%-24s\t%-8s\t%s%s\n" "$gl_bai" "$i" "${line##*/}" "$sn" "$listen" "${certline##*/}" "$gl_bai"
+            mf_ssl_trow "8 30 26 12 0" "$gl_bai$i" "$gl_bai${line##*/}" "$gl_bai$sn" "$gl_bai$listen" "$gl_bai${certline##*/}"
         done
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_hui}序号=预览全文  s=只看证书/监听行  a=合并预览全部  e=nginx -t 校验  m=配置文件管理器  0=返回${gl_bai}"
@@ -62170,8 +62216,8 @@ mf_ssl_conf_preview_menu() {
     while true; do
         clear
         mf_ui_section "证书作用站点预览"
-        printf "%s%-6s\t%-32s\t%-14s\t%-14s\t%s%s\n" "$gl_hui" "序号" "证书域名" "剩余天数" "来源" "站点" "$gl_bai"
-        printf "%s%-6s\t%-32s\t%-14s\t%-14s\t%s%s\n" "$gl_hui" "------" "--------------------------------" "--------------" "--------------" "----" "$gl_bai"
+        mf_ssl_trow "8 34 16 16 0" "$gl_hui序号" "$gl_hui证书域名" "$gl_hui剩余天数" "$gl_hui来源" "$gl_hui站点"
+        mf_ssl_trow "8 34 16 16 0" "$gl_hui$(mf_dashes 6)" "$gl_hui$(mf_dashes 32)" "$gl_hui$(mf_dashes 14)" "$gl_hui$(mf_dashes 14)" "$gl_hui$(mf_dashes 4)"
         idx=0
         while (( idx < ${#onames[@]} )); do
             if days=$(mf_ssl_days_left "${ocerts[$idx]}" 2>/dev/null); then
@@ -62183,7 +62229,7 @@ mf_ssl_conf_preview_menu() {
             else
                 days_txt="${gl_huang}到期未知${gl_bai}"
             fi
-            printf "%s%-6s\t%-32s\t%-14s\t%-14s\t%s%s\n" "$gl_bai" "$((idx + 1))" "${onames[$idx]}" "$days_txt" "${osrcs[$idx]}" "${ocounts[$idx]}" "$gl_bai"
+            mf_ssl_trow "8 34 16 16 0" "$gl_bai$((idx + 1))" "$gl_bai${onames[$idx]}" "$days_txt" "$gl_bai${osrcs[$idx]}" "$gl_bai${ocounts[$idx]}"
             idx=$((idx + 1))
         done
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -62199,7 +62245,7 @@ mf_ssl_conf_preview_menu() {
             mf_ssl_menu_finish
             ;;
         0 | "")
-            return 0
+            return 3
             ;;
         q | Q)
             return 130
