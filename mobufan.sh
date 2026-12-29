@@ -1,5 +1,5 @@
 #!/bin/bash
-sh_v="2.7.5"
+sh_v="2.7.6"
 
 # ===== 统一退出码常量（E01）=====
 readonly MF_EXIT_OK=0
@@ -60835,7 +60835,7 @@ mf_ssl_cert_dir_menu() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}【目录与部署】${gl_bai}"
         echo -e "${gl_bufan}1.  ${gl_bai}切换证书目录          ${gl_bufan}2.  ${gl_bai}文件管理器管理目录"
-        echo -e "${gl_bufan}3.  ${gl_bai}安装证书到Nginx        ${gl_bufan}4.  ${gl_bai}查看证书到期详情"
+        echo -e "${gl_bufan}3.  ${gl_bai}安装证书到Nginx       ${gl_bufan}4.  ${gl_bai}查看证书到期详情"
         echo -e "${gl_bufan}5.  ${gl_bai}删除证书条目"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回上级菜单          ${gl_hong}00. ${gl_bai}退出脚本"
@@ -60937,8 +60937,32 @@ mf_certbot_status() {
     else
         echo -e "${gl_bai}CF凭据：${gl_huang}未配置${gl_bai} (按 2 写入 Cloudflare API Token)"
     fi
+    local hook_dir="${MF_LE_HOOK_DIR:-/etc/letsencrypt/renewal-hooks/deploy}"
+    local hook_new="$hook_dir/99-mobufan-nginx.sh"
+    local hook_ok=0 hook_any=0 timer_ok=0 cron_ok=0 src=""
+    if [[ -f "$hook_new" ]] && grep -q 'nginx -t' "$hook_new" 2>/dev/null; then
+        hook_ok=1
+    fi
+    if compgen -G "$hook_dir/*" >/dev/null 2>&1; then
+        hook_any=1
+    fi
+    if systemctl list-unit-files certbot.timer &>/dev/null \
+        && systemctl list-unit-files certbot.timer 2>/dev/null | grep -q '^certbot\.timer'; then
+        timer_ok=1
+    fi
     if crontab -l 2>/dev/null | grep -qF 'certbot renew'; then
-        echo -e "${gl_bai}自动续签：${gl_lv}已配置${gl_bai}"
+        cron_ok=1
+    fi
+    if (( timer_ok )) || (( cron_ok )); then
+        (( timer_ok )) && src="certbot.timer"
+        (( cron_ok )) && src="${src:+$src + 每日 cron}"
+        if (( hook_ok )); then
+            echo -e "${gl_bai}自动续签：${gl_lv}已配置${gl_bai} (${src}；续期后先检测再重载)"
+        elif (( hook_any )); then
+            echo -e "${gl_bai}自动续签：${gl_lv}已配置${gl_bai} (${src}) ${gl_huang}续期钩子缺配置检测，按 7 重建${gl_bai}"
+        else
+            echo -e "${gl_bai}自动续签：${gl_lv}已配置${gl_bai} (${src}) ${gl_huang}续期后不重载，按 7 配置${gl_bai}"
+        fi
     else
         echo -e "${gl_bai}自动续签：${gl_huang}未配置${gl_bai} (按 7 配置)"
     fi
@@ -61194,6 +61218,16 @@ mf_acme_status() {
             echo -e "${gl_bai}CF API凭据：${gl_huang}未配置${gl_bai}"
         fi
         echo -e "${gl_bai}已管理证书：${gl_huang}$("$acme_bin" --list 2>/dev/null | tail -n +2 | grep -c '^[^[:space:]]' || echo 0)${gl_bai}"
+        local cf inst=0
+        for cf in "$HOME"/.acme.sh/*/*.conf; do
+            [[ -f "$cf" ]] || continue
+            grep -q '^Le_ReloadCmd=' "$cf" 2>/dev/null && inst=$((inst + 1))
+        done
+        if (( inst > 0 )); then
+            echo -e "${gl_bai}续期自动刷新：${gl_lv}已配置${gl_bai} (${inst} 张证书已注册 install-cert)"
+        else
+            echo -e "${gl_bai}续期自动刷新：${gl_huang}未配置${gl_bai} (按 10 证书加固，续期自动写入并重载)"
+        fi
     else
         echo -e "${gl_bai}acme.sh：${gl_hong}未安装${gl_bai}  ${gl_huang}按 1 安装${gl_bai}"
     fi
@@ -61400,16 +61434,15 @@ mf_acme_menu() {
         echo -e "${gl_zi}>>> ACME 证书申请 (acme.sh)${gl_bai}"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}【安装与凭据】${gl_bai}"
-        echo -e "${gl_bufan}1.  ${gl_bai}安装acme.sh         ${gl_bufan}2.  ${gl_bai}配置Cloudflare DNS API"
+        echo -e "${gl_bufan}1.  ${gl_bai}安装acme.sh        ${gl_bufan}2.  ${gl_bai}配置Cloudflare DNS API"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}【签发与部署】${gl_bai}"
-        echo -e "${gl_bufan}3.  ${gl_bai}Webroot模式签发     ${gl_bufan}4.  ${gl_bai}DNS API签发(泛域名)"
-        echo -e "${gl_bufan}5.  ${gl_bai}安装证书到Nginx路径 ${gl_bufan}6.  ${gl_bai}查看已管理证书"
-        echo -e "${gl_bufan}7.  ${gl_bai}续期证书            ${gl_bufan}8.  ${gl_bai}设置CA / 删除证书"
-        echo -e "${gl_bufan}9.  ${gl_bai}管理已申请证书目录"
-        echo -e "${gl_bufan}10. ${gl_bai}证书加固(复制+续期自动重载)"
+        echo -e "${gl_bufan}3.  ${gl_bai}Webroot模式签发    ${gl_bufan}4.  ${gl_bai}DNS API签发(泛域名)"
+        echo -e "${gl_bufan}5.  ${gl_bai}安装证书到Nginx    ${gl_bufan}6.  ${gl_bai}查看已管理证书"
+        echo -e "${gl_bufan}7.  ${gl_bai}续期证书           ${gl_bufan}8.  ${gl_bai}设置CA / 删除证书"
+        echo -e "${gl_bufan}9.  ${gl_bai}管理已申请证书目录  ${gl_bufan}10. ${gl_bai}证书加固(复制+续期自动重载)"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        echo -e "${gl_huang}0.  ${gl_bai}返回Web管理         ${gl_hong}00. ${gl_bai}退出脚本"
+        echo -e "${gl_huang}0.  ${gl_bai}返回Web管理        ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" choice || return 130
         case "$choice" in
