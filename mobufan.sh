@@ -1,5 +1,5 @@
 #!/bin/bash
-sh_v="2.7.4"
+sh_v="2.7.5"
 
 # ===== 统一退出码常量（E01）=====
 readonly MF_EXIT_OK=0
@@ -60693,6 +60693,19 @@ mf_acme_bin() {
 
 # ===== 证书目录管理与 Nginx 部署 =====
 
+# 校验域名列表：允许 *.example.com 形式，非法则逐条报错并返回 1
+mf_ssl_check_domains() {
+    local d bad=0
+    for d in "$@"; do
+        [[ -n "$d" ]] || continue
+        if [[ ! "$d" =~ ^(\*\.)?[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ || "$d" == *..* ]]; then
+            log_error "域名不合法：$d（示例：example.com 或 *.example.com）"
+            bad=1
+        fi
+    done
+    return "$bad"
+}
+
 # 按目录类型定位证书与私钥路径，输出 "证书路径|私钥路径"
 mf_ssl_cert_paths() {
     local dir="$1" name="$2" base="$2" cert="" key="" d k
@@ -60706,6 +60719,20 @@ mf_ssl_cert_paths() {
     done < <(compgen -G "$dir/$name" 2>/dev/null || true)
     if [[ "${#cands[@]}" -eq 0 && -d "$dir/$base" ]]; then
         cands+=("$dir/$base")
+    fi
+    if [[ "${#cands[@]}" -eq 0 ]]; then
+        # acme.sh 泛域名目录名常为 *.example.com_ecc，按后缀补一次 glob 并只保留同名候选
+        local -a filtered=() bn
+        while IFS= read -r d; do
+            [[ -n "$d" ]] || continue
+            bn=$(basename "$d")
+            bn="${bn#\*.}"
+            bn="${bn%_ecc}"
+            [[ "$bn" == "$base" ]] && filtered+=("$d")
+        done < <(compgen -G "$dir/*${base}*" 2>/dev/null || true)
+        if [[ "${#filtered[@]}" -gt 0 ]]; then
+            cands=("${filtered[@]}")
+        fi
     fi
     [[ "${#cands[@]}" -gt 0 ]] || return 1
     for d in "${cands[@]}"; do
@@ -60770,15 +60797,10 @@ mf_ssl_deploy_to_nginx() {
     chmod 644 "$dest_crt"
     chmod 600 "$dest_key"
     log_ok "已部署证书：${gl_huang}$dest_crt${gl_bai} / ${gl_huang}$dest_key${gl_bai}"
-    if command -v nginx &>/dev/null; then
-        if nginx -t 2>/dev/null; then
-            mf_service_ctl nginx reload 2>/dev/null && log_ok "Nginx 已重载" || log_warn "Nginx 重载失败，请手动重载"
-        else
-            log_warn "Nginx 配置测试未通过，请检查后再重载"
-        fi
-    else
-        log_warn "未检测到 nginx 命令，证书已复制，请手动配置并重载 Web 服务"
+    if [[ "$cert_file" == "$HOME/.acme.sh/"* ]]; then
+        log_warn "此方式不会随续期刷新副本；要让续期自动更新，请用「证书加固」或 ACME 菜单 5"
     fi
+    mf_ssl_reload_nginx
     echo -e "${gl_huang}Nginx SSL 配置片段：${gl_bai}"
     echo -e "  ssl_certificate     ${dest_crt};"
     echo -e "  ssl_certificate_key ${dest_key};"
@@ -60984,11 +61006,15 @@ mf_certbot_issue_api() {
     [[ "$confirm" =~ ^[Yy]$ ]] && args+=(--test-cert)
     read -r -a domain_arr <<< "$domains"
     [[ "${#domain_arr[@]}" -gt 0 ]] || { log_error "未解析到有效域名"; return 1; }
+    mf_ssl_check_domains "${domain_arr[@]}" || return 1
     local d
     for d in "${domain_arr[@]}"; do args+=(-d "$d"); done
     log_info "正在通过 Cloudflare DNS-01 申请证书，传播等待 60 秒..."
     certbot "${args[@]}" || { log_error "证书申请失败，请检查 Token 权限、DNS 传播与 Let's Encrypt 频率限制"; return 1; }
     log_ok "证书申请完成，证书路径：/etc/letsencrypt/live/<主域名>/"
+    if [[ "$confirm" =~ ^[Yy]$ ]]; then
+        log_warn "本次为测试(staging)证书，浏览器不信任、不能用于生产；正式申请请选 N，并用 8 删除该测试证书"
+    fi
 }
 
 mf_certbot_issue_manual() {
@@ -61002,6 +61028,7 @@ mf_certbot_issue_manual() {
         --register-unsafely-without-email --agree-tos)
     read -r -a domain_arr <<< "$domains"
     [[ "${#domain_arr[@]}" -gt 0 ]] || { log_error "未解析到有效域名"; return 1; }
+    mf_ssl_check_domains "${domain_arr[@]}" || return 1
     local d
     for d in "${domain_arr[@]}"; do args+=(-d "$d"); done
     log_info "按提示在 DNS 面板添加 _acme-challenge 的 TXT 记录，验证生效后回车继续"
@@ -61052,19 +61079,13 @@ mf_certbot_renew() {
 
 mf_certbot_auto_renew() {
     mf_is_root || { log_error "该操作需要 root 权限"; return 1; }
-    local hook_dir="/etc/letsencrypt/renewal-hooks/deploy"
-    local hook_file="$hook_dir/reload.sh"
     local cron_job="0 3 * * * certbot renew --quiet"
-    mkdir -p "$hook_dir" || { log_error "创建续签钩子目录失败"; return 1; }
-    local tmp
-    tmp=$(mktemp) || { log_error "创建临时文件失败"; return 1; }
-    cat > "$tmp" <<'EOF'
-#!/bin/bash
-nginx -s reload 2>/dev/null
-EOF
-    chmod 755 "$tmp" || { rm -f "$tmp"; log_error "设置钩子权限失败"; return 1; }
-    mv -f "$tmp" "$hook_file" || { rm -f "$tmp"; log_error "保存续签钩子失败"; return 1; }
-    log_ok "已配置续签后重载 Nginx 钩子：$hook_file"
+    mf_certbot_deploy_hook || { log_error "创建续签钩子失败"; return 1; }
+    if systemctl list-unit-files certbot.timer &>/dev/null \
+        && systemctl list-unit-files certbot.timer 2>/dev/null | grep -q '^certbot\.timer'; then
+        log_info "检测到系统自带 certbot.timer 定时续签，已由其负责，无需再写 cron"
+        return 0
+    fi
     if crontab -l 2>/dev/null | grep -qF "$cron_job"; then
         log_ok "每日续签检查任务已存在"
     else
@@ -61127,6 +61148,7 @@ mf_certbot_menu() {
         echo -e "${gl_bufan}5.  ${gl_bai}查看证书与到期时间     ${gl_bufan}6.  ${gl_bai}测试/强制续签"
         echo -e "${gl_bufan}7.  ${gl_bai}配置自动续签与重载     ${gl_bufan}8.  ${gl_bai}删除证书 / 查看日志"
         echo -e "${gl_bufan}9.  ${gl_bai}管理已申请证书目录     ${gl_bufan}10. ${gl_bai}安装证书到Nginx"
+        echo -e "${gl_bufan}11. ${gl_bai}证书加固(续期自动重载)"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回Web管理            ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -61142,6 +61164,7 @@ mf_certbot_menu() {
         8) mf_certbot_manage ;;
         9) mf_ssl_cert_dir_menu "/etc/letsencrypt/live" ;;
         10) mf_ssl_pick_deploy "/etc/letsencrypt/live"; mf_ssl_menu_finish ;;
+        11) mf_ssl_harden_menu ;;
         0|"") cancel_return "Web 管理"; return 3 ;;
         00|000|0000) exit_script ;;
         *) handle_invalid_input ;;
@@ -61256,6 +61279,7 @@ mf_acme_issue_webroot() {
     local -a domain_arr=() args=("$acme_bin" --issue -w "$webroot")
     read -r -a domain_arr <<< "$domains"
     [[ "${#domain_arr[@]}" -gt 0 ]] || { log_error "未解析到有效域名"; return 1; }
+    mf_ssl_check_domains "${domain_arr[@]}" || return 1
     local d
     for d in "${domain_arr[@]}"; do args+=(-d "$d"); done
     "${args[@]}" || { log_error "Webroot 模式签发失败，请确认 80 端口可访问且域名已解析"; return 1; }
@@ -61275,6 +61299,7 @@ mf_acme_issue_dns() {
     local -a domain_arr=() args=("$acme_bin" --issue --dns dns_cf)
     read -r -a domain_arr <<< "$domains"
     [[ "${#domain_arr[@]}" -gt 0 ]] || { log_error "未解析到有效域名"; return 1; }
+    mf_ssl_check_domains "${domain_arr[@]}" || return 1
     local d
     for d in "${domain_arr[@]}"; do args+=(-d "$d"); done
     log_info "正在通过 Cloudflare DNS API 签发证书..."
@@ -61284,20 +61309,22 @@ mf_acme_issue_dns() {
 
 mf_acme_install_cert() {
     mf_is_root || { log_error "该操作需要 root 权限"; return 1; }
-    local acme_bin
-    acme_bin=$(mf_acme_bin) || { log_error "未安装 acme.sh，请先按 1 安装"; return 1; }
-    local domain key_file crt_file
+    mf_acme_bin >/dev/null || { log_error "未安装 acme.sh，请先按 1 安装"; return 1; }
+    local domain paths cert_file key_file
     read -r -e -p "$(echo -e "${gl_bai}请输入已签发证书的主域名 (${gl_huang}0${gl_bai}返回): ")" domain || return 130
     [[ "$domain" == "00" || "$domain" == "000" || "$domain" == "0000" ]] && exit_script
     [[ -z "$domain" || "$domain" == "0" ]] && return 3
-    mkdir -p /etc/nginx/keyfile || { log_error "创建证书目录失败"; return 1; }
-    key_file="/etc/nginx/keyfile/${domain}.key"
-    crt_file="/etc/nginx/keyfile/${domain}.crt"
-    "$acme_bin" --install-cert -d "$domain" \
-        --key-file "$key_file" \
-        --fullchain-file "$crt_file" \
-        --reloadcmd "nginx -s reload" || { log_error "安装证书失败，请确认该域名已签发"; return 1; }
-    log_ok "证书已安装：${gl_huang}$crt_file${gl_bai} / ${gl_huang}$key_file${gl_bai}"
+    domain="${domain#\*.}"
+    domain="${domain%/}"
+    mf_ssl_check_domains "$domain" || return 1
+    paths=$(mf_ssl_cert_paths "$HOME/.acme.sh" "$domain") || {
+        log_error "未在 $HOME/.acme.sh 找到 $domain 的证书，请先按 3/4 签发"
+        return 1
+    }
+    cert_file="${paths%%|*}"
+    key_file="${paths##*|}"
+    log_info "走证书加固流程：ECC 自动识别、续期直接刷新 keyfile、重载前做配置检测"
+    mf_ssl_harden_cert "$cert_file" "$key_file" "$domain"
 }
 
 mf_acme_list_certs() {
@@ -61380,6 +61407,7 @@ mf_acme_menu() {
         echo -e "${gl_bufan}5.  ${gl_bai}安装证书到Nginx路径 ${gl_bufan}6.  ${gl_bai}查看已管理证书"
         echo -e "${gl_bufan}7.  ${gl_bai}续期证书            ${gl_bufan}8.  ${gl_bai}设置CA / 删除证书"
         echo -e "${gl_bufan}9.  ${gl_bai}管理已申请证书目录"
+        echo -e "${gl_bufan}10. ${gl_bai}证书加固(复制+续期自动重载)"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回Web管理         ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -61394,11 +61422,141 @@ mf_acme_menu() {
         7) mf_acme_renew; mf_ssl_menu_finish ;;
         8) mf_acme_manage ;;
         9) mf_ssl_cert_dir_menu "$HOME/.acme.sh" ;;
+        10) mf_ssl_harden_menu ;;
         0|"") cancel_return "Web 管理"; return 3 ;;
         00|000|0000) exit_script ;;
         *) handle_invalid_input ;;
         esac
     done
+}
+
+
+# ===== 证书加固（v2.7.5）：续期自动刷新 + 配置改指向 + 安全重载 =====
+
+# 宿主 Nginx 安全重载：先 -t 再 reload（systemd 优先，退回 nginx -s reload）
+mf_ssl_reload_nginx() {
+    if command -v nginx &>/dev/null; then
+        nginx -t 2>/dev/null || { log_error "Nginx 配置检测未通过，已跳过重载"; return 1; }
+        if mf_service_ctl nginx reload 2>/dev/null; then log_ok "Nginx 已重载"; return 0; fi
+        nginx -s reload 2>/dev/null && { log_ok "Nginx 已重载"; return 0; }
+        log_warn "Nginx 重载失败，请手动执行 systemctl reload nginx"
+        return 1
+    fi
+    mf_nginx_reload && return 0
+    log_warn "未检测到 Nginx，跳过重载"
+    return 0
+}
+
+# Certbot 续期钩子：续期成功后先 -t 再重载，配置写坏时不动线上
+mf_certbot_deploy_hook() {
+    local dir="${MF_LE_HOOK_DIR:-/etc/letsencrypt/renewal-hooks/deploy}"
+    local f="$dir/99-mobufan-nginx.sh" tmp
+    mkdir -p "$dir" || { log_error "创建 $dir 失败"; return 1; }
+    tmp=$(mktemp) || { log_error "创建临时文件失败"; return 1; }
+    cat > "$tmp" <<'HOOKEOF'
+#!/bin/bash
+# 由 mobufan.sh 写入：证书续期后安全重载 Nginx（配置检测不通过则不重载）
+command -v nginx >/dev/null 2>&1 || exit 0
+nginx -t >/dev/null 2>&1 || exit 0
+systemctl reload nginx >/dev/null 2>&1 || nginx -s reload >/dev/null 2>&1 || true
+HOOKEOF
+    if chmod 755 "$tmp" && mv -f "$tmp" "$f"; then
+        log_ok "已配置续期后重载钩子：$f"
+        return 0
+    fi
+    rm -f "$tmp"
+    log_error "写入续期钩子失败"
+    return 1
+}
+
+# 把 conf.d 里引用旧证书/私钥路径的站点改指到新路径（改前留 .bak）
+mf_ssl_conf_repoint() {
+    local old_cert="$1" old_key="$2" new_cert="$3" new_key="$4"
+    local f esc_c esc_k hit=0
+    local conf_dir="${MF_NGINX_CONFD:-/etc/nginx/conf.d}"
+    esc_c=$(mf_sed_escape "$old_cert")
+    esc_k=$(mf_sed_escape "$old_key")
+    for f in "$conf_dir"/*.conf; do
+        [[ -f "$f" ]] || continue
+        grep -qF -- "$old_cert" "$f" 2>/dev/null || grep -qF -- "$old_key" "$f" 2>/dev/null || continue
+        cp -f "$f" "$f.bak.$(date +%Y%m%d_%H%M%S)" 2>/dev/null || true
+        sed -i "s|${esc_c}|${new_cert}|g; s|${esc_k}|${new_key}|g" "$f"
+        hit=$((hit + 1))
+        log_ok "已改指向：${f##*/}"
+    done
+    if (( hit > 0 )); then
+        return 0
+    fi
+    log_info "conf.d 内没有引用旧证书路径的站点，无需改指向"
+    return 0
+}
+
+# 加固主流程：mf_ssl_harden_cert <证书> <私钥> <基础域名>
+mf_ssl_harden_cert() {
+    local cert="${1:-}" key="${2:-}" base="${3:-}"
+    mf_is_root || { log_error "该操作需要 root 权限"; return 1; }
+    [[ -s "$cert" && -s "$key" ]] || { log_error "证书或私钥不存在：$cert / $key"; return 1; }
+    [[ -n "$base" ]] || base=$(mf_ssl_base_domain_from_cert "$cert") || { log_error "无法从证书解析域名"; return 1; }
+    local name="${base//[^A-Za-z0-9._-]/_}"
+    local dest_dir="${MF_NGINX_KEYDIR:-/etc/nginx/keyfile}"
+    local dest_crt="$dest_dir/${name}_cert.pem"
+    local dest_key="$dest_dir/${name}_key.pem"
+    local acme_home="$HOME/.acme.sh" certname="" ecc=0 acme_bin
+    mkdir -p "$dest_dir" || { log_error "创建 $dest_dir 失败"; return 1; }
+
+    case "$cert" in
+    "$acme_home"/*)
+        certname="${cert#"$acme_home"/}"
+        certname="${certname%%/*}"
+        if [[ "$certname" == *_ecc ]]; then
+            certname="${certname%_ecc}"
+            ecc=1
+        fi
+        acme_bin=$(mf_acme_bin) || { log_error "未找到 acme.sh 可执行文件"; return 1; }
+        log_info "来源 acme.sh（$certname）：注册续期直接写入 $dest_dir 并自动重载"
+        local -a a=("$acme_bin" --install-cert -d "$certname")
+        (( ecc )) && a+=(--ecc)
+        a+=(--key-file "$dest_key" --fullchain-file "$dest_crt"
+            --reloadcmd "nginx -t && (systemctl reload nginx 2>/dev/null || nginx -s reload 2>/dev/null)")
+        "${a[@]}" || { log_error "acme.sh --install-cert 执行失败，请核对证书名与 acme.sh 状态"; return 1; }
+        log_ok "已注册自动续期刷新：$dest_crt / $dest_key"
+        mf_ssl_conf_repoint "$cert" "$key" "$dest_crt" "$dest_key"
+        ;;
+    /etc/letsencrypt/live/*)
+        # Certbot 的 live 目录是软链，站点直接引用即可随续期更新，复制反而会变旧
+        log_info "来源 Certbot：站点应直接引用 /etc/letsencrypt/live/ 下的路径（软链随续期更新）"
+        mf_certbot_deploy_hook || return 1
+        ;;
+    *)
+        cp -f "$cert" "$dest_crt" || { log_error "复制证书失败"; return 1; }
+        cp -f "$key" "$dest_key" || { log_error "复制私钥失败"; return 1; }
+        chmod 644 "$dest_crt"
+        chmod 600 "$dest_key"
+        log_ok "已复制证书：$dest_crt / $dest_key"
+        log_warn "该证书不由 acme.sh/Certbot 管理，续期后需重新执行本加固"
+        mf_ssl_conf_repoint "$cert" "$key" "$dest_crt" "$dest_key"
+        ;;
+    esac
+
+    mf_ssl_reload_nginx
+    echo -e "${gl_huang}Nginx 配置片段：${gl_bai}"
+    if [[ "$cert" == /etc/letsencrypt/live/* ]]; then
+        echo -e "  ssl_certificate     ${cert};"
+        echo -e "  ssl_certificate_key ${key};"
+    else
+        echo -e "  ssl_certificate     ${dest_crt};"
+        echo -e "  ssl_certificate_key ${dest_key};"
+    fi
+    return 0
+}
+
+# 菜单入口：选证书 → 加固
+mf_ssl_harden_menu() {
+    mf_ssl_pick_cert_for_proxy || return $?
+    local rc=0
+    mf_ssl_harden_cert "$MF_PROXY_CERT" "$MF_PROXY_KEY" "$MF_PROXY_BASE_DOMAIN" || rc=$?
+    mf_ssl_menu_finish
+    return "$rc"
 }
 
 # ===== 反代向导：证书枚举与选择 =====
