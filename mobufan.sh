@@ -1,5 +1,5 @@
 #!/bin/bash
-sh_v="2.7.2"
+sh_v="2.7.3"
 
 # ===== 统一退出码常量（E01）=====
 readonly MF_EXIT_OK=0
@@ -481,6 +481,7 @@ handle_y_n() {
 
 # 退出脚本
 exit_script() {
+    mf_is_interactive || exit 0
     local frames=("⠋" "⠙" "⠹" "⠸" "⠼" "⠴" "⠦" "⠧" "⠇" "⠏")
     local dots=(
         "${gl_hong}."
@@ -2261,7 +2262,7 @@ get_default_gateway() {
 # 获取磁盘占用
 get_disk_usage() {
         local disk_info
-        disk_info=$(df -h / 2>/dev/null | awk 'NR==2 {print $3"/"$2 " ("$5")"}')
+        disk_info=$(df -P -h / 2>/dev/null | awk 'NR==2 {print $3"/"$2 " ("$5")"}')
         if [ -n "$disk_info" ]; then
                 echo "$disk_info"
         else
@@ -4259,7 +4260,7 @@ check_disk_space() {
     local required_space_mb
     required_space_mb=$((required_gb * 1024))
     local available_space_mb
-    available_space_mb=$(df -m "$path" | awk 'NR==2 {print $4}')
+    available_space_mb=$(df -P -m "$path" | awk 'NR==2 {print $4}')
 
     if [ "$available_space_mb" -lt "$required_space_mb" ]; then
         echo -e "${gl_huang}提示: ${gl_bai}磁盘空间不足！"
@@ -4370,6 +4371,177 @@ mf_compose_exec() {
     compose_bin=$(mf_compose_cmd) || { log_error "未找到 docker-compose 或 docker compose 命令"; return 1; }
     read -r -a compose_arr <<< "$compose_bin"
     "${compose_arr[@]}" "$@"
+}
+
+# ===== 兼容与安全 helper（v2.7.2 起）=====
+# A3: grep -oP 的 busybox 兼容封装。脚本内 '前缀\K后缀' 取值统一走这里：
+#     GNU grep 可用时与 grep -oP 行为一致；busybox/Alpine 上退化为 sed 提取，
+#     避免取值静默为空（曾导致 MySQL 密码被替换成空串）。
+MF_GREP_PCRE_OK=""
+mf_grep_pcre() {
+    local pat="" pre="" suf="" k='\K'
+    pat="${1:-}"
+    [[ -n "$pat" ]] || return 2
+    shift
+    if [[ -z "$MF_GREP_PCRE_OK" ]]; then
+        if printf 'x\n' | grep -oP 'x' >/dev/null 2>&1; then
+            MF_GREP_PCRE_OK=1
+        else
+            MF_GREP_PCRE_OK=0
+        fi
+    fi
+    if [[ "$MF_GREP_PCRE_OK" == "1" ]]; then
+        grep -oP -- "$pat" "$@"
+        return $?
+    fi
+    if [[ "$pat" == *"$k"* ]]; then
+        pre="${pat%%"$k"*}"
+        suf="${pat#*"$k"}"
+    else
+        suf="$pat"
+    fi
+    pre="${pre//\\s/[[:space:]]}"
+    suf="${suf//\\s/[[:space:]]}"
+    pre="${pre//\\S/[^[:space:]]}"
+    suf="${suf//\\S/[^[:space:]]}"
+    pre="${pre//\\d/[0-9]}"
+    suf="${suf//\\d/[0-9]}"
+    pre="${pre//\//\\/}"
+    suf="${suf//\//\\/}"
+    if [[ -z "$pre" ]]; then
+        # 无 \K 时等价于 grep -o：直接用 grep -Eo 保证取最左匹配
+        grep -Eo -- "$suf" "$@"
+        return $?
+    fi
+    sed -nE "s/.*${pre}(${suf}).*/\1/p" "$@"
+}
+
+# A5: crontab 写入保护。原写法 crontab -l | grep -v X | crontab - 在读取旧表失败时
+#     会用空表覆盖，清空整机定时任务。这里拒绝「旧表非空、新表为空」的写入，并先备份。
+mf_crontab_install() {
+    local new="" old="" bak=""
+    new=$(cat)
+    old=$(crontab -l 2>/dev/null) || old=""
+    if [[ -z "$new" && -n "$old" ]]; then
+        log_error "拒绝写入空 crontab（可能读取旧任务失败），已保留原有任务"
+        return 1
+    fi
+    if [[ -n "$old" ]]; then
+        bak="${MF_CACHE_DIR:-$HOME/.mobufan/cache}/crontab.bak.$(date +%Y%m%d_%H%M%S)"
+        mkdir -p "${bak%/*}" 2>/dev/null || true
+        printf '%s\n' "$old" >"$bak" 2>/dev/null || true
+    fi
+    printf '%s\n' "$new" | crontab -
+}
+
+# B4/C2: nginx 容器名探测（compose 里服务名可能不是 nginx）
+#        以及「先 -t 再 reload」的统一重载入口，避免配置写坏时静默失败。
+mf_nginx_container() {
+    local c="${NGINX_CONTAINER:-${MF_NGINX_CONTAINER_CACHE:-}}"
+    if [[ -z "$c" ]] && command -v docker &>/dev/null; then
+        c=$(docker ps --format '{{.Names}}' 2>/dev/null | grep -E '(^|-)nginx(-|$)' | head -n1)
+    fi
+    c="${c:-nginx}"
+    MF_NGINX_CONTAINER_CACHE="$c"
+    printf '%s' "$c"
+}
+
+mf_nginx_reload() {
+    local c=""
+    c=$(mf_nginx_container)
+    if docker exec "$c" nginx -t &>/dev/null; then
+        docker exec "$c" nginx -s reload &>/dev/null && return 0
+        log_warn "Nginx 重载失败（容器 $c），请手动执行 nginx -s reload"
+        return 1
+    fi
+    log_error "Nginx 配置语法检测未通过（容器 $c），已保留原配置"
+    return 1
+}
+
+# B5: sed 模式转义（把 . * [ ] ^ $ \ 等元字符当字面量，避免域名里的点号通配）
+mf_sed_escape() {
+    local v="${1:-}"
+    v="${v//\\/\\\\}"
+    v="${v//./\\.}"
+    v="${v//\*/\\*}"
+    v="${v//\[/\\[}"
+    v="${v//\]/\\]}"
+    v="${v//^/\\^}"
+    v="${v//\$/\\$}"
+    printf '%s' "$v"
+}
+
+# A6: docker run 空端口兜底。'-p ":80"' 会被 docker 拒绝（invalid publish opts format），
+#     且报错与端口无关，用户很难定位。这里统一补全：优先用应用已记录端口，其次询问，
+#     非交互环境退化为随机端口（0），绝不把空端口交给 docker。
+MF_DOCKER_FIXED=()
+mf_docker_portfix() {
+    MF_DOCKER_FIXED=()
+    local -a a=("$@")
+    local i=0 n=${#a[@]} cur="" nxt="" cport="" hport=""
+    while (( i < n )); do
+        cur="${a[i]}"
+        case "$cur" in
+        -p | --publish)
+            nxt="${a[i + 1]:-}"
+            if [[ "$nxt" == :* ]]; then
+                cport="${nxt#:}"
+                hport=$(mf_app_port_get "${docker_name:-}" 2>/dev/null || true)
+                [[ "$hport" == "0000" ]] && hport=""
+                if [[ -z "$hport" ]] && mf_is_interactive && [[ "${MF_CAPTURE_ENABLED:-0}" != "1" ]]; then
+                    read -r -e -p "应用 ${docker_name:-} 未指定对外端口（容器端口 ${cport}），请输入对外端口: " hport
+                fi
+                if [[ -z "$hport" ]]; then
+                    hport="0"
+                    log_warn "未指定对外端口，已交给 Docker 随机分配（容器端口 ${cport}）"
+                fi
+                MF_DOCKER_FIXED+=("-p" "${hport}:${cport}")
+                (( i += 2 ))
+                continue
+            fi
+            ;;
+        -p:*)
+            cport="${cur#-p:}"
+            hport=$(mf_app_port_get "${docker_name:-}" 2>/dev/null || true)
+            [[ "$hport" == "0000" ]] && hport=""
+            if [[ -z "$hport" ]]; then
+                hport="0"
+                log_warn "未指定对外端口，已交给 Docker 随机分配（容器端口 ${cport}）"
+            fi
+            MF_DOCKER_FIXED+=("-p" "${hport}:${cport}")
+            (( i += 1 ))
+            continue
+            ;;
+        --publish=:*)
+            cport="${cur#--publish=:}"
+            hport=$(mf_app_port_get "${docker_name:-}" 2>/dev/null || true)
+            [[ "$hport" == "0000" ]] && hport=""
+            if [[ -z "$hport" ]]; then
+                hport="0"
+                log_warn "未指定对外端口，已交给 Docker 随机分配（容器端口 ${cport}）"
+            fi
+            MF_DOCKER_FIXED+=("-p" "${hport}:${cport}")
+            (( i += 1 ))
+            continue
+            ;;
+        esac
+        MF_DOCKER_FIXED+=("$cur")
+        (( i += 1 ))
+    done
+}
+
+# docker 命令外壳：仅对 run 子命令做空端口修正，其余原样透传
+mf_docker_dispatch() {
+    if [[ "${1:-}" == "run" ]]; then
+        mf_docker_portfix "$@"
+        command docker "${MF_DOCKER_FIXED[@]}"
+        return $?
+    fi
+    command docker "$@"
+}
+
+mf_docker_wrap_install() {
+    eval 'docker() { mf_docker_dispatch "$@"; }'
 }
 
 # 通用 systemctl 函数，适用于各种发行版
@@ -5643,7 +5815,7 @@ manual_file_search_and_process() {
                 fi
 
                 if [[ "$info_file" =~ \.(txt|sh|bash|zsh|py|js|html|css|json|xml|md|yml|yaml)$ ]]; then
-                    echo -e "${gl_bai}文件编码: ${gl_lv}$(file -bi "$info_file" 2>/dev/null | grep -oP 'charset=\K[^;]+' || echo "未知")${gl_bai}"
+                    echo -e "${gl_bai}文件编码: ${gl_lv}$(file -bi "$info_file" 2>/dev/null | mf_grep_pcre 'charset=\K[^;]+' || echo "未知")${gl_bai}"
                 fi
 
                 echo -e "${gl_bai}${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -7011,7 +7183,7 @@ linux_script_manager() {
                     (
                         crontab -l 2>/dev/null | grep -v " $full_path$"
                         echo "$cron_expr $full_path"
-                    ) | crontab -
+                    ) | mf_crontab_install
                     if [ $? -eq 0 ]; then
                         log_ok "已添加定时任务: $selected_script"
                     else
@@ -7051,7 +7223,7 @@ linux_script_manager() {
 
             case "$choice" in
             [Yy])
-                if crontab -l 2>/dev/null | grep -v "$SCRIPT_DIR" | crontab -; then
+                if crontab -l 2>/dev/null | grep -v "$SCRIPT_DIR" | mf_crontab_install; then
                     log_ok "已删除所有脚本定时任务"
                 else
                     log_error "删除定时任务失败"
@@ -7399,7 +7571,10 @@ tv_rename_ultimate() {
             fi
         fi
 
-        printf "$format" "$number"
+        case "$format" in
+        "%d" | "%02d" | "%03d") printf "$format" "$number" ;;
+        *) printf '%s' "$number" ;;
+        esac
     }
 
     enhanced_extract_episode_info() {
@@ -7631,7 +7806,10 @@ tv_rename_ultimate() {
                     number=0
                 fi
             fi
-            printf "$format" "$number"
+            case "$format" in
+        "%d" | "%02d" | "%03d") printf "$format" "$number" ;;
+        *) printf '%s' "$number" ;;
+        esac
         }
 
         enhanced_extract_episode_info() {
@@ -9578,7 +9756,7 @@ rz_view_transfer_history() {
     find . -maxdepth 1 -type f -printf "%T+ %p\n" 2>/dev/null | sort -r | head -10 | while read -r line; do
         local file_date file_name
         file_date=$(echo "$line" | awk '{print $1" "$2}' | cut -d'.' -f1)
-        file_name=$(echo "$line" | awk '{for(i=2;i<=NF;i++) printf $i" "}' | sed 's/ $//')
+        file_name=$(echo "$line" | awk '{for(i=2;i<=NF;i++) printf "%s ", $i}' | sed 's/ $//')
         local file_size
         file_size=$(stat -c%s "$file_name" 2>/dev/null || echo "0")
         local size_display
@@ -10352,7 +10530,7 @@ safe_read() {
         file)
             local expanded
             expanded="${raw/#\~/$HOME}"
-            [[ -f $expanded ]] || {
+            [[ -f "$expanded" ]] || {
                 echo "错误：文件 '$raw' 不存在"
                 return 2
             }
@@ -10360,7 +10538,7 @@ safe_read() {
         dir)
             local expanded
             expanded="${raw/#\~/$HOME}"
-            [[ -d $expanded ]] || {
+            [[ -d "$expanded" ]] || {
                 echo "错误：目录 '$raw' 不存在"
                 return 2
             }
@@ -11204,12 +11382,12 @@ docker_download_load() {
 
         echo -e "${gl_bai}[诊断] 检查磁盘空间{gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
         local avail_space
-        if avail_space=$(df -h / 2>/dev/null | awk 'NR==2 {print $4}'); then
+        if avail_space=$(df -P -h / 2>/dev/null | awk 'NR==2 {print $4}'); then
             echo -e "${gl_bai}  / 分区可用空间: ${gl_huang}${avail_space}${gl_bai}"
         fi
 
         if df -h /vol1 2>/dev/null | grep -q "^/"; then
-            avail_space=$(df -h /vol1 2>/dev/null | awk 'NR==2 {print $4}')
+            avail_space=$(df -P -h /vol1 2>/dev/null | awk 'NR==2 {print $4}')
             echo -e "${gl_bai}  /vol1分区可用空间: ${gl_huang}${avail_space}${gl_bai}"
         fi
     fi
@@ -11242,7 +11420,7 @@ docker_download_load() {
         echo -e "${gl_lv}✓ 镜像加载成功${gl_bai}"
 
         local loaded_image
-        loaded_image=$(echo "$load_output" | grep -oP "Loaded image: \K.*" || echo "")
+        loaded_image=$(echo "$load_output" | mf_grep_pcre "Loaded image: \K.*" || echo "")
         if [[ -n "$loaded_image" ]]; then
             echo -e "${gl_bai}加载的镜像: ${gl_huang}${loaded_image}${gl_bai}"
         fi
@@ -11541,7 +11719,7 @@ docker_image() {
                 echo -e "${gl_lv}✓ 镜像加载成功${gl_bai}"
 
                 local loaded_image
-                loaded_image=$(echo "$load_output" | grep -oP "Loaded image: \K.*" || echo "")
+                loaded_image=$(echo "$load_output" | mf_grep_pcre "Loaded image: \K.*" || echo "")
 
                 if [[ -n "$loaded_image" ]]; then
                     echo -e "${gl_bai}加载的镜像: ${gl_huang}${loaded_image}${gl_bai}"
@@ -11851,7 +12029,7 @@ docker_image() {
                 log_ok "镜像加载成功!"
 
                 local loaded_image
-                loaded_image=$(echo "$load_output" | grep -oP "Loaded image: \K.*" || echo "")
+                loaded_image=$(echo "$load_output" | mf_grep_pcre "Loaded image: \K.*" || echo "")
                 if [[ -n "$loaded_image" ]]; then
                     echo -e "${gl_bai}加载的镜像: ${gl_lv}${loaded_image}${gl_bai}"
                 fi
@@ -12067,17 +12245,16 @@ save_iptables_rules() {
     touch /etc/iptables/rules.v4
     iptables-save >/etc/iptables/rules.v4
     check_crontab_installed
-    crontab -l | grep -v 'iptables-restore' | crontab - >/dev/null 2>&1
+    crontab -l | grep -v 'iptables-restore' | mf_crontab_install >/dev/null 2>&1
     (
         crontab -l
         echo '@reboot iptables-restore < /etc/iptables/rules.v4'
-    ) | crontab - >/dev/null 2>&1
+    ) | mf_crontab_install >/dev/null 2>&1
 
 }
 
 iptables_open() {
     mf_pkg_install iptables
-    save_iptables_rules
     iptables -P INPUT ACCEPT
     iptables -P FORWARD ACCEPT
     iptables -P OUTPUT ACCEPT
@@ -12087,6 +12264,19 @@ iptables_open() {
     ip6tables -P FORWARD ACCEPT
     ip6tables -P OUTPUT ACCEPT
     ip6tables -F
+
+    # 放到最后落盘：否则持久化的是「打开之前」的规则，重启后会被 @reboot 恢复回去
+    save_iptables_rules
+    if command -v ip6tables-save &>/dev/null; then
+        mkdir -p /etc/iptables
+        ip6tables-save >/etc/iptables/rules.v6 2>/dev/null || true
+        crontab -l 2>/dev/null | grep -v 'iptables-restore < /etc/iptables/rules.v6' |
+            mf_crontab_install >/dev/null 2>&1 || true
+        {
+            crontab -l 2>/dev/null
+            printf '%s\n' '@reboot ip6tables-restore < /etc/iptables/rules.v6'
+        } | mf_crontab_install >/dev/null 2>&1 || true
+    fi
 }
 
 open_port() {
@@ -12103,13 +12293,20 @@ open_port() {
         iptables -D INPUT -p tcp --dport "$port" -j DROP 2>/dev/null
         iptables -D INPUT -p udp --dport "$port" -j DROP 2>/dev/null
 
+        local changed=0
         if ! iptables -C INPUT -p tcp --dport "$port" -j ACCEPT 2>/dev/null; then
             iptables -I INPUT 1 -p tcp --dport "$port" -j ACCEPT
+            changed=1
         fi
 
         if ! iptables -C INPUT -p udp --dport "$port" -j ACCEPT 2>/dev/null; then
             iptables -I INPUT 1 -p udp --dport "$port" -j ACCEPT
+            changed=1
+        fi
+        if (( changed )); then
             echo "已打开端口 ${port}"
+        else
+            echo "端口 ${port} 已是放行状态"
         fi
     done
     save_iptables_rules
@@ -12129,13 +12326,20 @@ close_port() {
         iptables -D INPUT -p tcp --dport "$port" -j ACCEPT 2>/dev/null
         iptables -D INPUT -p udp --dport "$port" -j ACCEPT 2>/dev/null
 
+        local changed=0
         if ! iptables -C INPUT -p tcp --dport "$port" -j DROP 2>/dev/null; then
             iptables -I INPUT 1 -p tcp --dport "$port" -j DROP
+            changed=1
         fi
 
         if ! iptables -C INPUT -p udp --dport "$port" -j DROP 2>/dev/null; then
             iptables -I INPUT 1 -p udp --dport "$port" -j DROP
-            echo "已关闭端口 $port"
+            changed=1
+        fi
+        if (( changed )); then
+            echo "已关闭端口 ${port}"
+        else
+            echo "端口 ${port} 已是阻止状态"
         fi
     done
 
@@ -12456,7 +12660,7 @@ add_swap() {
 check_swap() {
 
     local swap_total
-    swap_total=$(free -m | awk 'NR==3{print $2}')
+    swap_total=$(free -m | awk '/^Swap:/{print $2}')
 
     [ "$swap_total" -gt 0 ] || add_swap 1024
 
@@ -12464,21 +12668,21 @@ check_swap() {
 
 ldnmp_v() {
     local nginx_version
-    nginx_version=$(nginx -v 2>&1 | grep -oP 'nginx/\K[0-9]+\.[0-9]+\.[0-9]+')
+    nginx_version=$(nginx -v 2>&1 | mf_grep_pcre 'nginx/\K[0-9]+\.[0-9]+\.[0-9]+')
     echo -n -e "nginx : ${gl_huang}v$nginx_version${gl_bai}"
 
     local dbrootpasswd
-    dbrootpasswd=$(grep -oP 'password=\K.*' /root/.my.cnf 2>/dev/null)
+    dbrootpasswd=$(mf_grep_pcre 'password=\K.*' /root/.my.cnf 2>/dev/null)
     local mysql_version
     mysql_version=$(MYSQL_PWD="$dbrootpasswd" mysql -u root -e 'SELECT VERSION();' 2>/dev/null | tail -n 1)
     echo -n -e "            mysql : ${gl_huang}v$mysql_version${gl_bai}"
 
     local php_version
-    php_version=$(php -v 2>/dev/null | grep -oP 'PHP \K[0-9]+\.[0-9]+\.[0-9]+')
+    php_version=$(php -v 2>/dev/null | mf_grep_pcre 'PHP \K[0-9]+\.[0-9]+\.[0-9]+')
     echo -n -e "            php : ${gl_huang}v$php_version${gl_bai}"
 
     local redis_version
-    redis_version=$(redis-server -v 2>&1 | grep -oP 'v=?\K[0-9]+\.[0-9]+')
+    redis_version=$(redis-server -v 2>&1 | mf_grep_pcre 'v=?\K[0-9]+\.[0-9]+')
     echo -e "            redis : ${gl_huang}v$redis_version${gl_bai}"
 
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -12510,9 +12714,13 @@ update_docker_compose_with_db_creds() {
     if ! grep -q "stream" /etc/nginx/docker-compose.yml; then
         wget -O /etc/nginx/docker-compose.yml "${gh_proxy}raw.githubusercontent.com/kejilion/docker/main/LNMP-docker-compose-10.yml"
 
-        dbrootpasswd=$(grep -oP 'MYSQL_ROOT_PASSWORD:\s*\K.*' /etc/nginx/docker-compose1.yml | tr -d '[:space:]')
-        dbuse=$(grep -oP 'MYSQL_USER:\s*\K.*' /etc/nginx/docker-compose1.yml | tr -d '[:space:]')
-        dbusepasswd=$(grep -oP 'MYSQL_PASSWORD:\s*\K.*' /etc/nginx/docker-compose1.yml | tr -d '[:space:]')
+        dbrootpasswd=$(mf_grep_pcre 'MYSQL_ROOT_PASSWORD:\s*\K.*' /etc/nginx/docker-compose1.yml | tr -d '[:space:]')
+        dbuse=$(mf_grep_pcre 'MYSQL_USER:\s*\K.*' /etc/nginx/docker-compose1.yml | tr -d '[:space:]')
+        dbusepasswd=$(mf_grep_pcre 'MYSQL_PASSWORD:\s*\K.*' /etc/nginx/docker-compose1.yml | tr -d '[:space:]')
+        if [[ -z "$dbrootpasswd" || -z "$dbuse" || -z "$dbusepasswd" ]]; then
+            log_error "未能从 compose 解析数据库账号密码，已中止（避免写入空密码）"
+            return 1
+        fi
 
         sed -i "s#webroot#$dbrootpasswd#g" /etc/nginx/docker-compose.yml
         sed -i "s#kejilionYYDS#$dbusepasswd#g" /etc/nginx/docker-compose.yml
@@ -12557,11 +12765,11 @@ install_ldnmp() {
 
     cd /etc/nginx && mf_compose_exec up -d
     sleep_fractional 1
-    crontab -l 2>/dev/null | grep -v 'logrotate' | crontab -
+    crontab -l 2>/dev/null | grep -v 'logrotate' | mf_crontab_install
     (
         crontab -l 2>/dev/null
         echo '0 2 * * * docker exec nginx apk add logrotate && docker exec nginx logrotate -f /etc/logrotate.conf'
-    ) | crontab -
+    ) | mf_crontab_install
 
     fix_phpfpm_conf php
     fix_phpfpm_conf php74
@@ -12586,11 +12794,11 @@ install_certbot() {
 
     check_crontab_installed
     local cron_job="0 0 * * * ~/auto_cert_renewal.sh"
-    crontab -l 2>/dev/null | grep -vF "$cron_job" | crontab -
+    crontab -l 2>/dev/null | grep -vF "$cron_job" | mf_crontab_install
     (
         crontab -l 2>/dev/null
         echo "$cron_job"
-    ) | crontab -
+    ) | mf_crontab_install
     echo "续签任务已更新"
 }
 
@@ -12727,10 +12935,11 @@ add_yuming() {
 add_db() {
     dbname="${yuming//[^A-Za-z0-9]/_}"
 
-    dbrootpasswd=$(grep -oP 'MYSQL_ROOT_PASSWORD:\s*\K.*' /etc/nginx/docker-compose.yml | tr -d '[:space:]')
-    dbuse=$(grep -oP 'MYSQL_USER:\s*\K.*' /etc/nginx/docker-compose.yml | tr -d '[:space:]')
-    dbusepasswd=$(grep -oP 'MYSQL_PASSWORD:\s*\K.*' /etc/nginx/docker-compose.yml | tr -d '[:space:]')
+    dbrootpasswd=$(mf_grep_pcre 'MYSQL_ROOT_PASSWORD:\s*\K.*' /etc/nginx/docker-compose.yml | tr -d '[:space:]')
+    dbuse=$(mf_grep_pcre 'MYSQL_USER:\s*\K.*' /etc/nginx/docker-compose.yml | tr -d '[:space:]')
+    dbusepasswd=$(mf_grep_pcre 'MYSQL_PASSWORD:\s*\K.*' /etc/nginx/docker-compose.yml | tr -d '[:space:]')
     [[ "$dbname" =~ ^[A-Za-z0-9_]+$ && "$dbuse" =~ ^[A-Za-z0-9_]+$ ]] || { log_error "数据库名或用户名含非法字符，已中止"; return 1; }
+    [[ -n "$dbrootpasswd" && -n "$dbusepasswd" ]] || { log_error "未能解析数据库密码，已中止"; return 1; }
     docker exec -e MYSQL_PWD="$dbrootpasswd" mysql mysql -u root -e "CREATE DATABASE $dbname; GRANT ALL PRIVILEGES ON $dbname.* TO \"$dbuse\"@\"%\";"
 }
 
@@ -12741,7 +12950,7 @@ reverse_proxy() {
     sed -i "s/0.0.0.0/$ipv4_address/g" /etc/nginx/conf.d/"$yuming".conf
     sed -i "s|0000|$duankou|g" /etc/nginx/conf.d/"$yuming".conf
     nginx_http_on
-    docker exec nginx nginx -s reload
+    mf_nginx_reload
 }
 
 restart_redis() {
@@ -12751,11 +12960,11 @@ restart_redis() {
 
 restart_ldnmp() {
     restart_redis
-    docker exec nginx chown -R nginx:nginx /var/www/html >/dev/null 2>&1
-    docker exec nginx mkdir -p /var/cache/nginx/proxy >/dev/null 2>&1
-    docker exec nginx mkdir -p /var/cache/nginx/fastcgi >/dev/null 2>&1
-    docker exec nginx chown -R nginx:nginx /var/cache/nginx/proxy >/dev/null 2>&1
-    docker exec nginx chown -R nginx:nginx /var/cache/nginx/fastcgi >/dev/null 2>&1
+    docker exec "$(mf_nginx_container)" chown -R nginx:nginx /var/www/html >/dev/null 2>&1
+    docker exec "$(mf_nginx_container)" mkdir -p /var/cache/nginx/proxy >/dev/null 2>&1
+    docker exec "$(mf_nginx_container)" mkdir -p /var/cache/nginx/fastcgi >/dev/null 2>&1
+    docker exec "$(mf_nginx_container)" chown -R nginx:nginx /var/cache/nginx/proxy >/dev/null 2>&1
+    docker exec "$(mf_nginx_container)" chown -R nginx:nginx /var/cache/nginx/fastcgi >/dev/null 2>&1
     docker exec php chown -R www-data:www-data /var/www/html >/dev/null 2>&1
     docker exec php74 chown -R www-data:www-data /var/www/html >/dev/null 2>&1
     cd /etc/nginx && mf_compose_exec restart nginx php php74
@@ -12769,16 +12978,16 @@ nginx_upgrade() {
     docker images --filter=reference="kjlion/${ldnmp_pods}*" -q | xargs docker rmi >/dev/null 2>&1
     docker images --filter=reference="${ldnmp_pods}*" -q | xargs docker rmi >/dev/null 2>&1
     mf_compose_exec up -d --force-recreate $ldnmp_pods
-    crontab -l 2>/dev/null | grep -v 'logrotate' | crontab -
+    crontab -l 2>/dev/null | grep -v 'logrotate' | mf_crontab_install
     (
         crontab -l 2>/dev/null
         echo '0 2 * * * docker exec nginx apk add logrotate && docker exec nginx logrotate -f /etc/logrotate.conf'
-    ) | crontab -
-    docker exec nginx chown -R nginx:nginx /var/www/html
-    docker exec nginx mkdir -p /var/cache/nginx/proxy
-    docker exec nginx mkdir -p /var/cache/nginx/fastcgi
-    docker exec nginx chown -R nginx:nginx /var/cache/nginx/proxy
-    docker exec nginx chown -R nginx:nginx /var/cache/nginx/fastcgi
+    ) | mf_crontab_install
+    docker exec "$(mf_nginx_container)" chown -R nginx:nginx /var/www/html
+    docker exec "$(mf_nginx_container)" mkdir -p /var/cache/nginx/proxy
+    docker exec "$(mf_nginx_container)" mkdir -p /var/cache/nginx/fastcgi
+    docker exec "$(mf_nginx_container)" chown -R nginx:nginx /var/cache/nginx/proxy
+    docker exec "$(mf_nginx_container)" chown -R nginx:nginx /var/cache/nginx/fastcgi
     docker restart $ldnmp_pods >/dev/null 2>&1
 
     echo "更新${ldnmp_pods}完成"
@@ -12842,14 +13051,15 @@ web_del() {
         rm "/etc/nginx/keyfile/${yuming}_cert.pem" >/dev/null 2>&1
 
         dbname="${yuming//[^A-Za-z0-9]/_}"
-        dbrootpasswd=$(grep -oP 'MYSQL_ROOT_PASSWORD:\s*\K.*' /etc/nginx/docker-compose.yml | tr -d '[:space:]')
+        dbrootpasswd=$(mf_grep_pcre 'MYSQL_ROOT_PASSWORD:\s*\K.*' /etc/nginx/docker-compose.yml | tr -d '[:space:]')
 
         echo "正在删除数据库: $dbname"
         [[ "$dbname" =~ ^[A-Za-z0-9_]+$ ]] || { log_error "数据库名含非法字符，已跳过"; continue; }
+        [[ -n "$dbrootpasswd" ]] || { log_warn "未能解析数据库密码，已跳过删除数据库"; continue; }
         docker exec -e MYSQL_PWD="$dbrootpasswd" mysql mysql -u root -e "DROP DATABASE ${dbname};" >/dev/null 2>&1
     done
 
-    docker exec nginx nginx -s reload
+    mf_nginx_reload
 }
 
 nginx_waf() {
@@ -12873,7 +13083,7 @@ nginx_waf() {
     fi
 
     if grep -q "kjlion/nginx:alpine" /etc/nginx/docker-compose.yml; then
-        docker exec nginx nginx -s reload
+        mf_nginx_reload
     else
         sed -i 's|nginx:alpine|kjlion/nginx:alpine|g' /etc/nginx/docker-compose.yml
         nginx_upgrade
@@ -12992,7 +13202,7 @@ nginx_br() {
     fi
 
     if grep -q "kjlion/nginx:alpine" /etc/nginx/docker-compose.yml; then
-        docker exec nginx nginx -s reload
+        mf_nginx_reload
     else
         sed -i 's|nginx:alpine|kjlion/nginx:alpine|g' /etc/nginx/docker-compose.yml
         nginx_upgrade
@@ -13039,7 +13249,7 @@ nginx_zstd() {
     fi
 
     if grep -q "kjlion/nginx:alpine" /etc/nginx/docker-compose.yml; then
-        docker exec nginx nginx -s reload
+        mf_nginx_reload
     else
         sed -i 's|nginx:alpine|kjlion/nginx:alpine|g' /etc/nginx/docker-compose.yml
         nginx_upgrade
@@ -13058,7 +13268,7 @@ nginx_gzip() {
         return 1
     fi
 
-    docker exec nginx nginx -s reload
+    mf_nginx_reload
 }
 
 # 函数_初始化iptables（Docker 兼容版）
@@ -13351,7 +13561,7 @@ show_port_rules() {
 
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     local policy
-    policy=$(iptables -L INPUT -n | grep -oP 'policy \K[^)]+')
+    policy=$(iptables -L INPUT -n | mf_grep_pcre 'policy \K[^)]+')
     echo -e "${gl_bai}规则总计:${gl_zi}${total} ${gl_hong}|${gl_bai}允许:${gl_lv}${allowed} ${gl_hong}|${gl_bai}禁止/拒绝:${gl_hong}${blocked}${gl_hong} |${gl_bai}默认策略:${gl_zi}$policy${gl_bai}"
 
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -13414,9 +13624,9 @@ check_iptables_status_enhanced() {
     fi
 
     local input_policy output_policy forward_policy
-    input_policy=$(iptables -L INPUT -n 2>/dev/null | grep -oP 'policy \K\S+' || echo "未知")
-    forward_policy=$(iptables -L FORWARD -n 2>/dev/null | grep -oP 'policy \K\S+' || echo "未知")
-    output_policy=$(iptables -L OUTPUT -n 2>/dev/null | grep -oP 'policy \K\S+' || echo "未知")
+    input_policy=$(iptables -L INPUT -n 2>/dev/null | mf_grep_pcre 'policy \K\S+' || echo "未知")
+    forward_policy=$(iptables -L FORWARD -n 2>/dev/null | mf_grep_pcre 'policy \K\S+' || echo "未知")
+    output_policy=$(iptables -L OUTPUT -n 2>/dev/null | mf_grep_pcre 'policy \K\S+' || echo "未知")
 
     echo -e "${gl_bai}默认策略: INPUT[${gl_huang}$input_policy${gl_bai}] FORWARD[${gl_huang}$forward_policy${gl_bai}] OUTPUT[${gl_huang}$output_policy${gl_bai}]"
 
@@ -13998,7 +14208,7 @@ fail2ban_config_cloudflare() {
     read -r -e -p "输入CF的Global API Key: " cftoken
 
     wget -O /etc/nginx/conf.d/default.conf "${gh_proxy}raw.githubusercontent.com/kejilion/nginx/main/default11.conf"
-    docker exec nginx nginx -s reload
+    mf_nginx_reload
 
     cd /etc/fail2ban/jail.d/ || return
     curl -sS -O https://gitee.com/meimolihan/fail2ban/raw/master/nginx-docker-cc.conf
@@ -14070,7 +14280,7 @@ fail2ban_auto_under_attack() {
         (
             crontab -l 2>/dev/null
             echo "$cron_job"
-        ) | crontab -
+        ) | mf_crontab_install
         echo "高负载自动开盾脚本已添加"
     else
         echo "自动开盾脚本已存在，无需添加"
@@ -14261,7 +14471,7 @@ fail2ban_uninstall() {
         echo -e ""
         remove fail2ban
         rm -rf /etc/fail2ban
-        crontab -l | grep -v "CF-Under-Attack.sh" | crontab - 2>/dev/null
+        crontab -l | grep -v "CF-Under-Attack.sh" | mf_crontab_install 2>/dev/null
         log_ok "Fail2Ban防御程序已卸载"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         break_end
@@ -14494,7 +14704,7 @@ web_optimization() {
 }
 
 check_docker_app() {
-    if docker ps -a --format '{{.Names}}' 2>/dev/null | grep -q "$docker_name"; then
+    if docker ps -a --format '{{.Names}}' 2>/dev/null | grep -qx "$docker_name"; then
         check_docker="${gl_lv}已安装${gl_bai}"
     else
         check_docker="${gl_hui}未安装${gl_bai}"
@@ -14505,6 +14715,10 @@ check_docker_app_ip() {
 echo -e ""
 echo -e "${gl_bai}访问地址:${gl_lv}"
 ip_address
+if [[ -z "${docker_port:-}" || "${docker_port}" == "0000" ]]; then
+    echo -e "${gl_hui}（未记录对外端口，无法生成访问链接；可重新安装应用以写入端口记录）${gl_bai}"
+    return 0
+fi
 if [ -n "$ipv4_address" ]; then
     echo "http://$ipv4_address:${docker_port}"
 fi
@@ -14758,6 +14972,8 @@ MF_CAPTURE_FILES=()
 # 拦截 docker 命令：run 子命令只捕获不执行，其余子命令放行
 mf_docker_intercept() {
     if [[ "${1:-}" == "run" ]]; then
+        mf_docker_portfix "$@"
+        set -- "${MF_DOCKER_FIXED[@]}"
         shift
         if [[ -n "$MF_CAPTURE_FILE" ]]; then
             local f="${MF_CAPTURE_FILE}.${#MF_CAPTURE_FILES[@]}"
@@ -14785,6 +15001,7 @@ mf_docker_capture_off() {
     MF_CAPTURE_ENABLED=0
     MF_CAPTURE_ARGS=()
     unset -f docker 2>/dev/null
+    mf_docker_wrap_install 2>/dev/null || true
 }
 
 # 从参数文件读取 docker run 参数到指定数组名
@@ -15184,7 +15401,7 @@ docker_app() {
     local rc=0
     while true; do
         clear
-        mkdir -pm 755 /home/docker
+        mkdir -pm 755 /home/docker 2>/dev/null
         check_docker_app
         check_docker_image_update "$docker_name"
         echo -e "$docker_name $check_docker $update_status"
@@ -15197,7 +15414,7 @@ docker_app() {
         )"
 
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        if docker ps -a --format '{{.Names}}' 2>/dev/null | grep -q "$docker_name"; then
+        if docker ps -a --format '{{.Names}}' 2>/dev/null | grep -qx "$docker_name"; then
             if ! mf_app_port_get "$docker_name" >/dev/null 2>&1; then
                 local docker_port
                 docker_port=$(docker port "$docker_name" | head -n1 | awk -F'[:]' '/->/ {print $NF; exit}')
@@ -15368,7 +15585,7 @@ docker_app_plus() {
         echo -e "$app_name $check_docker $update_status"
         echo "$app_text"
         echo "$app_url"
-        if docker ps -a --format '{{.Names}}' 2>/dev/null | grep -q "$docker_name"; then
+        if docker ps -a --format '{{.Names}}' 2>/dev/null | grep -qx "$docker_name"; then
             if ! mf_app_port_get "$docker_name" >/dev/null 2>&1; then
                 local docker_port
                 docker_port=$(docker port "$docker_name" | head -n1 | awk -F'[:]' '/->/ {print $NF; exit}')
@@ -15787,9 +16004,9 @@ nginx_install_all() {
     nginx_upgrade
     clear
     local nginx_version
-    nginx_version=$(docker exec nginx nginx -v 2>&1)
+    nginx_version=$(docker exec "$(mf_nginx_container)" nginx -v 2>&1)
     local nginx_version
-    nginx_version=$(echo "$nginx_version" | grep -oP "nginx/\K[0-9]+\.[0-9]+\.[0-9]+")
+    nginx_version=$(echo "$nginx_version" | mf_grep_pcre "nginx/\K[0-9]+\.[0-9]+\.[0-9]+")
     echo "nginx已安装完成"
     echo -e "当前版本: ${gl_huang}v$nginx_version${gl_bai}"
     echo ""
@@ -15888,7 +16105,7 @@ ldnmp_Proxy() {
     sed -i "s/0.0.0.0/$reverseproxy/g" /etc/nginx/conf.d/"$yuming".conf
     sed -i "s|0000|$port|g" "/etc/nginx/conf.d/${yuming}.conf"
     nginx_http_on
-    docker exec nginx nginx -s reload
+    mf_nginx_reload
     nginx_web_on
 }
 
@@ -15926,7 +16143,7 @@ ldnmp_Proxy_backend() {
     sed -i "s/# 动态添加/$upstream_servers/g" /etc/nginx/conf.d/"$yuming".conf
 
     nginx_http_on
-    docker exec nginx nginx -s reload
+    mf_nginx_reload
     nginx_web_on
 }
 
@@ -16094,7 +16311,7 @@ ldnmp_Proxy_backend_stream() {
 
     sed -i "s/# 动态添加/$upstream_servers/g" /etc/nginx/stream.d/"$proxy_name".conf
 
-    docker exec nginx nginx -s reload
+    mf_nginx_reload
     clear
     echo "您的 $webname 搭建好了！"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -16129,7 +16346,7 @@ ldnmp_web_status() {
         local db_count=0
         if command -v mysql &>/dev/null; then
             local dbrootpasswd
-            dbrootpasswd=$(grep -oP 'password=\K.*' /root/.my.cnf 2>/dev/null)
+            dbrootpasswd=$(mf_grep_pcre 'password=\K.*' /root/.my.cnf 2>/dev/null)
             db_count=$(MYSQL_PWD="$dbrootpasswd" mysql -u root -e 'SHOW DATABASES;' 2>/dev/null |
                 grep -Ev 'Database|information_schema|mysql|performance_schema|sys' | wc -l)
         fi
@@ -16204,6 +16421,8 @@ ldnmp_web_status() {
             read -r -e -p "请输入旧域名: " oddyuming
             [ "$oddyuming" = "0" ] && continue
             [ -z "$oddyuming" ] && continue
+            local odd_esc=""
+            odd_esc=$(mf_sed_escape "$oddyuming")
             read -r -e -p "请输入新域名: " yuming
             [ "$yuming" = "0" ] && continue
             [ -z "$yuming" ] && continue
@@ -16234,12 +16453,12 @@ ldnmp_web_status() {
 
             cp -r /etc/nginx/html/"$oddyuming" /etc/nginx/html/"$yuming"
             find /etc/nginx/html/"$yuming" -type f -exec sed -i "s/$odd_dbname/$dbname/g" {} +
-            find /etc/nginx/html/"$yuming" -type f -exec sed -i "s/$oddyuming/$yuming/g" {} +
+            find /etc/nginx/html/"$yuming" -type f -exec sed -i "s/${odd_esc}/${yuming}/g" {} +
 
             cp /etc/nginx/conf.d/"$oddyuming".conf /etc/nginx/conf.d/"$yuming".conf
-            sed -i "s/$oddyuming/$yuming/g" /etc/nginx/conf.d/"$yuming".conf
-            sed -i "s|/etc/nginx/keyfile/${oddyuming}_cert.pem|/etc/nginx/keyfile/${yuming}_cert.pem|g" /etc/nginx/conf.d/"$yuming".conf
-            sed -i "s|/etc/nginx/keyfile/${oddyuming}_key.pem|/etc/nginx/keyfile/${yuming}_key.pem|g" /etc/nginx/conf.d/"$yuming".conf
+            sed -i "s/${odd_esc}/${yuming}/g" /etc/nginx/conf.d/"$yuming".conf
+            sed -i "s|/etc/nginx/keyfile/${odd_esc}_cert.pem|/etc/nginx/keyfile/${yuming}_cert.pem|g" /etc/nginx/conf.d/"$yuming".conf
+            sed -i "s|/etc/nginx/keyfile/${odd_esc}_key.pem|/etc/nginx/keyfile/${yuming}_key.pem|g" /etc/nginx/conf.d/"$yuming".conf
 
             nginx_ops_apply systemd reload site-mgmt "$site_pre_backup" || echo -e "${gl_hong}配置生效失败，请查看上方回滚结果${gl_bai}"
             ;;
@@ -16251,6 +16470,8 @@ ldnmp_web_status() {
             read -r -e -p "请输入现有的域名: " oddyuming
             [ "$oddyuming" = "0" ] && continue
             [ -z "$oddyuming" ] && continue
+            local odd_esc=""
+            odd_esc=$(mf_sed_escape "$oddyuming")
             read -r -e -p "请输入新域名: " yuming
             [ "$yuming" = "0" ] && continue
             [ -z "$yuming" ] && continue
@@ -16262,9 +16483,9 @@ ldnmp_web_status() {
             /usr/bin/install -m 600 "/etc/letsencrypt/live/$yuming/privkey.pem" "/etc/nginx/keyfile/${yuming}_key.pem"
 
             cp /etc/nginx/conf.d/"$oddyuming".conf /etc/nginx/conf.d/"$yuming".conf
-            sed -i "s|server_name $oddyuming|server_name $yuming|g" /etc/nginx/conf.d/"$yuming".conf
-            sed -i "s|/etc/nginx/keyfile/${oddyuming}_cert.pem|/etc/nginx/keyfile/${yuming}_cert.pem|g" /etc/nginx/conf.d/"$yuming".conf
-            sed -i "s|/etc/nginx/keyfile/${oddyuming}_key.pem|/etc/nginx/keyfile/${yuming}_key.pem|g" /etc/nginx/conf.d/"$yuming".conf
+            sed -i "s|server_name ${odd_esc}|server_name $yuming|g" /etc/nginx/conf.d/"$yuming".conf
+            sed -i "s|/etc/nginx/keyfile/${odd_esc}_cert.pem|/etc/nginx/keyfile/${yuming}_cert.pem|g" /etc/nginx/conf.d/"$yuming".conf
+            sed -i "s|/etc/nginx/keyfile/${odd_esc}_key.pem|/etc/nginx/keyfile/${yuming}_key.pem|g" /etc/nginx/conf.d/"$yuming".conf
 
             nginx_ops_apply systemd reload site-mgmt "$site_pre_backup" || echo -e "${gl_hong}配置生效失败，请查看上方回滚结果${gl_bai}"
             ;;
@@ -16677,7 +16898,7 @@ frps_panel() {
             echo "FRP服务端已经安装完成"
             ;;
         2)
-            crontab -l | grep -v 'frps' | crontab - >/dev/null 2>&1
+            crontab -l | grep -v 'frps' | mf_crontab_install >/dev/null 2>&1
             tmux kill-session -t frps >/dev/null 2>&1
             docker rm -f frps && docker rmi kjlion/frp:alpine >/dev/null 2>&1
             [ -f /home/frp/frps.toml ] || cp /home/frp/frp_0.61.0_linux_amd64/frps.toml /home/frp/frps.toml
@@ -16687,7 +16908,7 @@ frps_panel() {
             echo "FRP服务端已经更新完成"
             ;;
         3)
-            crontab -l | grep -v 'frps' | crontab - >/dev/null 2>&1
+            crontab -l | grep -v 'frps' | mf_crontab_install >/dev/null 2>&1
             tmux kill-session -t frps >/dev/null 2>&1
             docker rm -f frps && docker rmi kjlion/frp:alpine
             rm -rf /home/frp
@@ -16769,7 +16990,7 @@ frpc_panel() {
             echo "FRP客户端已经安装完成"
             ;;
         2)
-            crontab -l | grep -v 'frpc' | crontab - >/dev/null 2>&1
+            crontab -l | grep -v 'frpc' | mf_crontab_install >/dev/null 2>&1
             tmux kill-session -t frpc >/dev/null 2>&1
             docker rm -f frpc && docker rmi kjlion/frp:alpine >/dev/null 2>&1
             [ -f /home/frp/frpc.toml ] || cp /home/frp/frp_0.61.0_linux_amd64/frpc.toml /home/frp/frpc.toml
@@ -16779,7 +17000,7 @@ frpc_panel() {
             echo "FRP客户端已经更新完成"
             ;;
         3)
-            crontab -l | grep -v 'frpc' | crontab - >/dev/null 2>&1
+            crontab -l | grep -v 'frpc' | mf_crontab_install >/dev/null 2>&1
             tmux kill-session -t frpc >/dev/null 2>&1
             docker rm -f frpc && docker rmi kjlion/frp:alpine
             rm -rf /home/frp
@@ -19592,7 +19813,7 @@ mf_cron_resync_after_delete() {
         out+=("$line")
     done
     if [[ $changed -eq 1 ]]; then
-        printf '%s\n' "${out[@]}" | crontab - 2>/dev/null || return 1
+        printf '%s\n' "${out[@]}" | mf_crontab_install 2>/dev/null || return 1
     fi
     return 0
 }
@@ -21798,7 +22019,7 @@ remote_schedule_task() {
         echo "# 远程Rsync定时任务: $task_name"
         echo "$cron_job"
         echo ""
-    ) | crontab -
+    ) | mf_crontab_install
     echo -e "${gl_lv}✓ 定时任务已创建：${gl_huang}$cron_job${gl_bai}"
     echo -e "${gl_bai}任务名称: ${gl_huang}$task_name${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -23440,9 +23661,12 @@ docker_ssh_migration() {
                     echo -e "${gl_huang}未找到 docker-compose.yml，跳过此容器 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
                 fi
             else
-                local VOL_PATHS
-                VOL_PATHS=$(docker inspect "$c" --format '{{range .Mounts}}{{.Source}} {{end}}')
-                for path in $VOL_PATHS; do
+                local -a VOL_PATHS=()
+                local vp=""
+                while IFS= read -r vp; do
+                    [[ -n "$vp" ]] && VOL_PATHS+=("$vp")
+                done < <(docker inspect "$c" --format '{{range .Mounts}}{{.Source}}{{"\n"}}{{end}}' 2>/dev/null)
+                for path in "${VOL_PATHS[@]}"; do
                     echo "打包卷: $path"
                     tar -czpf "${BACKUP_DIR}/${c}_$(basename "$path").tar.gz" -C / "$(echo "$path" | sed 's/^\///')"
                 done
@@ -23460,7 +23684,7 @@ docker_ssh_migration() {
                     printf 'docker run -d --name %q' "$c"
                     for p in "${PORTS[@]}"; do [[ -n "$p" ]] && printf ' -p %q' "$p"; done
                     for e in "${ENVS[@]}"; do printf ' -e %q' "$e"; done
-                    for path in $VOL_PATHS; do printf ' -v %q' "$path:$path"; done
+                    for path in "${VOL_PATHS[@]}"; do printf ' -v %q' "$path:$path"; done
                     printf ' %q\n' "$IMAGE"
                 } >> "$RESTORE_SCRIPT"
             fi
@@ -24448,7 +24672,7 @@ ldnmp_tato() {
     local db_count=0
     if command -v mysql &>/dev/null; then
         local dbrootpasswd
-        dbrootpasswd=$(grep -oP 'password=\K.*' /root/.my.cnf 2>/dev/null)
+        dbrootpasswd=$(mf_grep_pcre 'password=\K.*' /root/.my.cnf 2>/dev/null)
         db_count=$(MYSQL_PWD="$dbrootpasswd" mysql -u root -e 'SHOW DATABASES;' 2>/dev/null |
             grep -Ev 'Database|information_schema|mysql|performance_schema|sys' | wc -l)
     fi
@@ -24582,7 +24806,8 @@ docker_install_openlist() {
 
     docker_rum() {
         mkdir -p /home/docker/openlist
-        chmod -R 777 /home/docker/openlist
+        chown -R 1000:1000 /home/docker/openlist 2>/dev/null || true
+chmod -R 775 /home/docker/openlist
 
         docker run -d \
             --restart=$(mf_runtime_restart) \
@@ -24655,7 +24880,7 @@ docker_install_nezha() {
         echo "开源、轻量、易用的服务器监控与运维工具"
         echo "官网搭建文档: https://nezha.wiki/guide/dashboard.html"
 
-        if docker ps -a --format '{{.Names}}' 2>/dev/null | grep -q "$docker_name"; then
+        if docker ps -a --format '{{.Names}}' 2>/dev/null | grep -qx "$docker_name"; then
             local docker_port
             docker_port=$(docker port "$docker_name" | awk -F'[:]' '/->/ {print $NF}' | uniq)
             check_docker_app_ip
@@ -24746,7 +24971,7 @@ docker_install_mailserver() {
         fi
         echo ""
 
-        if docker ps -a --format '{{.Names}}' 2>/dev/null | grep -q "$docker_name"; then
+        if docker ps -a --format '{{.Names}}' 2>/dev/null | grep -qx "$docker_name"; then
             yuming=$(cat /home/docker/mail.txt)
             echo "访问地址: "
             echo "https://$yuming"
@@ -24966,7 +25191,7 @@ docker_install_cloudreve() {
     local app_size="2"
 
     docker_app_install() {
-        cd /home/ && mkdir -p docker/cloud && cd docker/cloud && mkdir temp_data && mkdir -vp cloudreve/{uploads,avatar} && touch cloudreve/conf.ini && touch cloudreve/cloudreve.db && mkdir -p aria2/config && mkdir -p data/aria2 && chmod -R 777 data/aria2
+        cd /home/ && mkdir -p docker/cloud && cd docker/cloud && mkdir temp_data && mkdir -vp cloudreve/{uploads,avatar} && touch cloudreve/conf.ini && touch cloudreve/cloudreve.db && mkdir -p aria2/config && mkdir -p data/aria2 && { chown -R 1000:1000 data/aria2 2>/dev/null || true; chmod -R 775 data/aria2; }
         curl -o /home/docker/cloud/docker-compose.yml "${gh_proxy}raw.githubusercontent.com/kejilion/docker/main/cloudreve-docker-compose.yml"
         sed -i "s/5212:5212/${docker_port}:5212/g" /home/docker/cloud/docker-compose.yml
         cd /home/docker/cloud/ || return
@@ -25131,7 +25356,7 @@ docker_install_safeline() {
         echo -e "${gl_zi}>>> 雷池服务 $check_docker${gl_bai}"
         echo "雷池是长亭科技开发的WAF站点防火墙程序面板，可以反代站点进行自动化防御"
         echo "视频介绍: https://www.bilibili.com/video/BV1mZ421T74c?t=0.1"
-        if docker ps -a --format '{{.Names}}' 2>/dev/null | grep -q "$docker_name"; then
+        if docker ps -a --format '{{.Names}}' 2>/dev/null | grep -qx "$docker_name"; then
             check_docker_app_ip
         fi
         echo ""
@@ -26240,7 +26465,8 @@ docker_install_n8n() {
         mf_docker_app_ask_domain "$docker_name" "$docker_port" || return
         local yuming="$MF_DOCKER_APP_DOMAIN"
         mkdir -p /home/docker/n8n
-        chmod -R 777 /home/docker/n8n
+        chown -R 1000:1000 /home/docker/n8n 2>/dev/null || true
+chmod -R 775 /home/docker/n8n
         docker run -d --name n8n \
             --restart=$(mf_runtime_restart) \
             -p "${docker_port}":5678 \
@@ -26844,7 +27070,8 @@ docker_install_jellyfin() {
 
     docker_rum() {
         mkdir -p /home/docker/jellyfin/media
-        chmod -R 777 /home/docker/jellyfin
+        chown -R 1000:1000 /home/docker/jellyfin 2>/dev/null || true
+chmod -R 775 /home/docker/jellyfin
         docker run -d \
             --name jellyfin \
             --user root \
@@ -27144,7 +27371,8 @@ docker_install_2fauth() {
         local yuming="$MF_DOCKER_APP_DOMAIN"
         mkdir -p /home/docker/2fauth
         mkdir -p /home/docker/2fauth/data
-        chmod -R 777 /home/docker/2fauth/
+        chown -R 1000:1000 /home/docker/2fauth/ 2>/dev/null || true
+chmod -R 775 /home/docker/2fauth/
         cd /home/docker/2fauth || return
         curl -o /home/docker/2fauth/docker-compose.yml "${gh_proxy}raw.githubusercontent.com/kejilion/docker/main/2fauth-docker-compose.yml"
         sed -i "s/8000:8000/${docker_port}:8000/g" /home/docker/2fauth/docker-compose.yml
@@ -27304,7 +27532,8 @@ docker_install_dsm() {
         local RAM_SIZE=${RAM_SIZE:-4}
         mkdir -p /home/docker/dsm
         mkdir -p /home/docker/dsm/dev
-        chmod -R 777 /home/docker/dsm/
+        chown -R 1000:1000 /home/docker/dsm/ 2>/dev/null || true
+chmod -R 775 /home/docker/dsm/
         cd /home/docker/dsm || return
         curl -o /home/docker/dsm/docker-compose.yml "${gh_proxy}raw.githubusercontent.com/kejilion/docker/main/dsm-docker-compose.yml"
         sed -i "s/5000:5000/${docker_port}:5000/g" /home/docker/dsm/docker-compose.yml
@@ -27618,7 +27847,7 @@ docker_install_xiaomusic() {
     safe_wget() {
         local url=$1
         local file=${url##*/}
-        if [[ -f $file ]]; then
+        if [[ -f "$file" ]]; then
             echo "[SKIP] $file 已存在"
         else
             wget -c "$url"
@@ -27820,7 +28049,7 @@ docker_install_random() {
     safe_wget() {
         local url=$1
         local file=${url##*/}
-        if [[ -f $file ]]; then
+        if [[ -f "$file" ]]; then
             echo "[SKIP] $file 已存在"
         else
             wget -c "$url"
@@ -28681,7 +28910,7 @@ linux_panel_entry() {
 }
 
 linux_panel() {
-    local sub_choice="$1"
+    local sub_choice="${1:-}"
     while true; do
         if [ -z "$sub_choice" ]; then
             clear
@@ -28976,7 +29205,7 @@ mf_app_installer_by_number() {
 # 应用市场 Compose 模式独立菜单
 # 与 linux_panel 共用同一份 124 项显示；安装走 docker-compose.yml
 linux_panel_compose() {
-    local sub_choice="$1"
+    local sub_choice="${1:-}"
     # 首次进入 Compose 模式：引导选择项目根目录（一次设置，之后复用）
     mf_compose_root_first_run
     while true; do
@@ -29407,10 +29636,14 @@ linux_ldnmp() {
                 fi
                 gunzip "$(ls -t *.gz | head -n 1)"
                 latest_sql=$(ls -t *.sql | head -n 1)
-                dbrootpasswd=$(grep -oP 'MYSQL_ROOT_PASSWORD:\s*\K.*' /etc/nginx/docker-compose.yml | tr -d '[:space:]')
-                docker exec -e MYSQL_PWD="$dbrootpasswd" -i mysql mysql -u root "$dbname" <"/home/$latest_sql"
-                echo "数据库导入的表数据"
-                docker exec -e MYSQL_PWD="$dbrootpasswd" -i mysql mysql -u root -e "USE $dbname; SHOW TABLES;"
+                dbrootpasswd=$(mf_grep_pcre 'MYSQL_ROOT_PASSWORD:\s*\K.*' /etc/nginx/docker-compose.yml | tr -d '[:space:]')
+                if [[ -n "$dbrootpasswd" ]]; then
+                    docker exec -e MYSQL_PWD="$dbrootpasswd" -i mysql mysql -u root "$dbname" <"/home/$latest_sql"
+                    echo "数据库导入的表数据"
+                    docker exec -e MYSQL_PWD="$dbrootpasswd" -i mysql mysql -u root -e "USE $dbname; SHOW TABLES;"
+                else
+                    log_error "未能解析数据库密码，已跳过导入"
+                fi
                 rm -f *.sql
                 echo "数据库导入完成"
                 ;;
@@ -29454,7 +29687,7 @@ linux_ldnmp() {
             sed -i "s/baidu.com/$reverseproxy/g" "/etc/nginx/conf.d/$yuming.conf"
             nginx_http_on
 
-            docker exec nginx nginx -s reload
+            mf_nginx_reload
 
             nginx_web_on
 
@@ -29494,7 +29727,7 @@ linux_ldnmp() {
             sed -i "s|fandaicom|$fandai_yuming|g" "/etc/nginx/conf.d/$yuming.conf"
             nginx_http_on
 
-            docker exec nginx nginx -s reload
+            mf_nginx_reload
 
             nginx_web_on
 
@@ -29560,8 +29793,8 @@ linux_ldnmp() {
             unzip "$(ls -t *.zip | head -n 1)"
             rm -f "$(ls -t *.zip | head -n 1)"
 
-            docker exec nginx chmod -R nginx:nginx /var/www/html
-            docker exec nginx nginx -s reload
+            docker exec "$(mf_nginx_container)" chmod -R nginx:nginx /var/www/html
+            mf_nginx_reload
 
             nginx_web_on
 
@@ -29616,8 +29849,8 @@ linux_ldnmp() {
             sed -i "s#root /var/www/html/$yuming/#root $index_lujing#g" "/etc/nginx/conf.d/$yuming.conf"
             sed -i "s#/etc/nginx/#/var/www/#g" "/etc/nginx/conf.d/$yuming.conf"
 
-            docker exec nginx chmod -R nginx:nginx /var/www/html
-            docker exec nginx nginx -s reload
+            docker exec "$(mf_nginx_container)" chmod -R nginx:nginx /var/www/html
+            mf_nginx_reload
 
             nginx_web_on
             ;;
@@ -29710,7 +29943,7 @@ linux_ldnmp() {
                 (
                     crontab -l
                     echo "0 0 * * $weekday ./${useip}_beifen.sh"
-                ) | crontab - >/dev/null 2>&1
+                ) | mf_crontab_install >/dev/null 2>&1
                 ;;
             2)
                 check_crontab_installed
@@ -29718,7 +29951,7 @@ linux_ldnmp() {
                 (
                     crontab -l
                     echo "0 $hour * * * ./${useip}_beifen.sh"
-                ) | crontab - >/dev/null 2>&1
+                ) | mf_crontab_install >/dev/null 2>&1
                 ;;
             0) cancel_return; break ;;
             00 | 000 | 0000) exit_script ;;
@@ -33021,7 +33254,7 @@ show_network_info() {
             local mac
             mac=$(cat "/sys/class/net/$iface/address" 2>/dev/null || echo "未知")
             local ipv4
-            ipv4=$(ip -4 addr show "$iface" 2>/dev/null | grep -oP '(?<=inet\s)\d+(\.\d+){3}/\d+' || echo "无IP")
+            ipv4=$(ip -4 addr show "$iface" 2>/dev/null | mf_grep_pcre '(?<=inet\s)\d+(\.\d+){3}/\d+' || echo "无IP")
             echo -e "${gl_bufan}接口:${gl_bai} ${gl_bai}$iface${gl_bai}"
             echo -e "  ${gl_bufan}状态:${gl_bai} ${gl_bai}$state${gl_bai}"
             echo -e "  ${gl_bufan}MAC:${gl_bai} ${gl_bai}$mac${gl_bai}"
@@ -33305,7 +33538,7 @@ configure_static_ip() {
         for i in "${!iface_list[@]}"; do
             local iface="${iface_list[$i]}"
             local ip
-            ip=$(ip -4 addr show "$iface" 2>/dev/null | grep -oP '(?<=inet\s)\d+(\.\d+){3}/\d+' || echo "无IP")
+            ip=$(ip -4 addr show "$iface" 2>/dev/null | mf_grep_pcre '(?<=inet\s)\d+(\.\d+){3}/\d+' || echo "无IP")
             local state
             state=$(cat "/sys/class/net/$iface/operstate" 2>/dev/null || echo "未知")
             echo -e "${gl_bufan}$((i + 1)).${gl_bai} ${gl_bai}$iface${gl_bai} (IP: ${gl_lv}$ip${gl_bai}, 状态: ${gl_bai}$state${gl_bai})"
@@ -33334,7 +33567,7 @@ configure_static_ip() {
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
     local current_ip
-    current_ip=$(ip -4 addr show "$interface" 2>/dev/null | grep -oP '(?<=inet\s)\d+(\.\d+){3}/\d+' | head -1)
+    current_ip=$(ip -4 addr show "$interface" 2>/dev/null | mf_grep_pcre '(?<=inet\s)\d+(\.\d+){3}/\d+' | head -1)
 
     while true; do
         if [ -n "$current_ip" ]; then
@@ -33702,7 +33935,7 @@ EOF
 
         while [[ $retry -lt $max_retry ]]; do
             local current_ip
-            current_ip=$(ip -4 addr show "$interface" 2>/dev/null | grep -oP '(?<=inet\s)\d+(\.\d+){3}/\d+' | head -1)
+            current_ip=$(ip -4 addr show "$interface" 2>/dev/null | mf_grep_pcre '(?<=inet\s)\d+(\.\d+){3}/\d+' | head -1)
             local current_gw
             current_gw=$(ip route | grep '^default' | head -1 | awk '{print $3}')
 
@@ -33718,7 +33951,7 @@ EOF
         done
 
         local final_ip
-        final_ip=$(ip -4 addr show "$interface" 2>/dev/null | grep -oP '(?<=inet\s)\d+(\.\d+){3}/\d+' | head -1)
+        final_ip=$(ip -4 addr show "$interface" 2>/dev/null | mf_grep_pcre '(?<=inet\s)\d+(\.\d+){3}/\d+' | head -1)
         local final_gw
         final_gw=$(ip route | grep '^default' | head -1 | awk '{print $3}')
         log_error "配置验证失败"
@@ -35285,7 +35518,7 @@ linux_interactive_ping() {
         if [ $ping_exit_code -eq 0 ]; then
             log_ok "$target 连通正常"
 
-            packet_loss=$(echo "$ping_result" | grep -oP '[0-9]+% packet loss' | grep -oP '[0-9]+' | head -1)
+            packet_loss=$(echo "$ping_result" | mf_grep_pcre '[0-9]+% packet loss' | mf_grep_pcre '[0-9]+' | head -1)
             avg_time=$(echo "$ping_result" | grep "rtt min/avg/max/mdev" | awk -F'/' '{print $5}')
 
             if [ -n "$packet_loss" ] && [ -n "$avg_time" ]; then
@@ -35877,7 +36110,7 @@ local_schedule_task() {
         echo "# 本地Rsync定时任务: $name"
         echo "$cron_job"
         echo ""
-    ) | crontab -
+    ) | mf_crontab_install
 
     echo ""
     echo -e "${gl_lv}✓ 定时任务已创建：${gl_huang}$cron_job${gl_bai}"
@@ -37110,7 +37343,7 @@ show_crontab_status() {
     if ps aux | grep -v grep | grep -E "(cron|crond|CRON)" >/dev/null 2>&1; then
         cron_process_found=1
         pid=$(ps aux | grep -v grep | grep -E "(cron|crond|CRON)" | head -1 | awk '{print $2}')
-        cmd=$(ps aux | grep -v grep | grep -E "(cron|crond|CRON)" | head -1 | awk '{for(i=11;i<=NF;i++) printf $i " "}')
+        cmd=$(ps aux | grep -v grep | grep -E "(cron|crond|CRON)" | head -1 | awk '{for(i=11;i<=NF;i++) printf "%s ", $i}')
         echo -e "${gl_bai}进程状态:${gl_bai} ${gl_lv}✓ cron守护进程正在运行 ${gl_bai}(PID: ${gl_huang}$pid, ${gl_bai}命令: ${gl_huang}$cmd${gl_bai})"
     else
         echo -e "${gl_bai}进程状态:${gl_bai} ${gl_hong}✗ cron守护进程未运行${gl_bai}"
@@ -40195,11 +40428,11 @@ linux_set_swap() {
         echo -e "${gl_zi}>>> 设置虚拟内存${gl_bai}"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         local swap_used
-        swap_used=$(free -m | awk 'NR==3{print $3}')
+        swap_used=$(free -m | awk '/^Swap:/{print $3}')
         local swap_total
-        swap_total=$(free -m | awk 'NR==3{print $2}')
+        swap_total=$(free -m | awk '/^Swap:/{print $2}')
         local swap_info
-        swap_info=$(free -m | awk 'NR==3{used=$3; total=$2; if (total == 0) {percentage=0} else {percentage=used*100/total}; printf "%dM/%dM (%d%%)", used, total, percentage}')
+        swap_info=$(free -m | awk '/^Swap:/{used=$3; total=$2; if (total == 0) {percentage=0} else {percentage=used*100/total}; printf "%dM/%dM (%d%%)", used, total, percentage}')
         echo -e "当前虚拟内存: ${gl_huang}$swap_info${gl_bai}"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_bufan}1.  ${gl_bai}分配1024M"
@@ -40631,7 +40864,7 @@ linux_cron_management() {
                 (
                     crontab -l
                     echo "0 0 $day * * $newquest"
-                ) | crontab - >/dev/null 2>&1
+                ) | mf_crontab_install >/dev/null 2>&1
                 ;;
             2)
                 read -r -e -p "$(echo -e "选择周几执行任务？ (0-6，0代表星期日)(${gl_huang}0${gl_bai}返回): ")" weekday
@@ -40641,7 +40874,7 @@ linux_cron_management() {
                 (
                     crontab -l
                     echo "0 0 * * $weekday $newquest"
-                ) | crontab - >/dev/null 2>&1
+                ) | mf_crontab_install >/dev/null 2>&1
                 ;;
             3)
                 read -r -e -p "$(echo -e "选择每天几点执行任务？（小时，0-23）(${gl_huang}0${gl_bai}返回): ")" hour
@@ -40651,7 +40884,7 @@ linux_cron_management() {
                 (
                     crontab -l
                     echo "0 $hour * * * $newquest"
-                ) | crontab - >/dev/null 2>&1
+                ) | mf_crontab_install >/dev/null 2>&1
                 ;;
             4)
                 read -r -e -p "输入每小时的第几分钟执行任务？（分钟，0-60）: " minute
@@ -40660,7 +40893,7 @@ linux_cron_management() {
                 (
                     crontab -l
                     echo "$minute * * * * $newquest"
-                ) | crontab - >/dev/null 2>&1
+                ) | mf_crontab_install >/dev/null 2>&1
                 ;;
             0) cancel_return "系统工具"; break ;;
             00 | 000 | 0000) exit_script ;;
@@ -40671,7 +40904,7 @@ linux_cron_management() {
             read -r -e -p "$(echo -e "${gl_bai}请输入需要删除任务的关键字(${gl_huang}0${gl_bai}返回): ")" kquest
             [[ "$kquest" == "00" || "$kquest" == "000" || "$kquest" == "0000" ]] && exit_script
             [[ "$kquest" == "0" ]] && continue
-            crontab -l | grep -v "$kquest" | crontab -
+            crontab -l | grep -v "$kquest" | mf_crontab_install
             ;;
         3) crontab -e ;;
         4) mf_schedule_overview ;;
@@ -40697,9 +40930,9 @@ linux_limiting_shutdown() {
 
         if [ -f ~/Limiting_Shut_down.sh ]; then
             local rx_threshold_gb
-            rx_threshold_gb=$(grep -oP 'rx_threshold_gb=\K\d+' ~/Limiting_Shut_down.sh)
+            rx_threshold_gb=$(mf_grep_pcre 'rx_threshold_gb=\K\d+' ~/Limiting_Shut_down.sh)
             local tx_threshold_gb
-            tx_threshold_gb=$(grep -oP 'tx_threshold_gb=\K\d+' ~/Limiting_Shut_down.sh)
+            tx_threshold_gb=$(mf_grep_pcre 'tx_threshold_gb=\K\d+' ~/Limiting_Shut_down.sh)
             echo -e "${gl_lv}当前设置的进站限流阈值为: ${gl_huang}${rx_threshold_gb}${gl_lv}G${gl_bai}"
             echo -e "${gl_lv}当前设置的出站限流阈值为: ${gl_huang}${tx_threshold_gb}${gl_lv}GB${gl_bai}"
         else
@@ -40745,22 +40978,22 @@ linux_limiting_shutdown() {
             sed -i "s/110/$rx_threshold_gb/g" "$(mf_helper_path Limiting_Shut_down.sh)"
             sed -i "s/120/$tx_threshold_gb/g" "$(mf_helper_path Limiting_Shut_down.sh)"
             check_crontab_installed
-            crontab -l | grep -v '~/Limiting_Shut_down.sh' | crontab -
+            crontab -l | grep -v '~/Limiting_Shut_down.sh' | mf_crontab_install
             (
                 crontab -l
                 echo "* * * * * ~/Limiting_Shut_down.sh"
-            ) | crontab - >/dev/null 2>&1
-            crontab -l | grep -v 'reboot' | crontab -
+            ) | mf_crontab_install >/dev/null 2>&1
+            crontab -l | grep -v 'reboot' | mf_crontab_install
             (
                 crontab -l
                 echo "0 1 $cz_day * * reboot"
-            ) | crontab - >/dev/null 2>&1
+            ) | mf_crontab_install >/dev/null 2>&1
             echo "限流关机已设置"
             ;;
         2)
             check_crontab_installed
-            crontab -l | grep -v '~/Limiting_Shut_down.sh' | crontab -
-            crontab -l | grep -v 'reboot' | crontab -
+            crontab -l | grep -v '~/Limiting_Shut_down.sh' | mf_crontab_install
+            crontab -l | grep -v 'reboot' | mf_crontab_install
             mf_helper_remove Limiting_Shut_down.sh
             echo "已关闭限流关机功能"
             ;;
@@ -40977,11 +41210,11 @@ linux_tg_bot_monitor() {
         fi
         tmux kill-session -t TG-check-notify >/dev/null 2>&1
         tmux new -d -s TG-check-notify "~/TG-check-notify.sh"
-        crontab -l | grep -v '~/TG-check-notify.sh' | crontab - >/dev/null 2>&1
+        crontab -l | grep -v '~/TG-check-notify.sh' | mf_crontab_install >/dev/null 2>&1
         (
             crontab -l
             echo "@reboot tmux new -d -s TG-check-notify '~/TG-check-notify.sh'"
-        ) | crontab - >/dev/null 2>&1
+        ) | mf_crontab_install >/dev/null 2>&1
 
         curl -sS -O "${gh_proxy}raw.githubusercontent.com/kejilion/sh/main/TG-SSH-check-notify.sh" >/dev/null 2>&1
         sed -i "3i$(grep '^TELEGRAM_BOT_TOKEN=' ~/TG-check-notify.sh)" TG-SSH-check-notify.sh >/dev/null 2>&1
@@ -41048,7 +41281,7 @@ linux_uninstall_kejilion() {
     case "$choice" in
     [Yy])
         clear
-        (crontab -l | grep -v "kejilion.sh") | crontab -
+        (crontab -l | grep -v "kejilion.sh") | mf_crontab_install
         rm -f /usr/local/bin/k
         rm ~/kejilion.sh
         echo -e "${gl_lv}脚本已卸载，再见！${gl_bai}"
@@ -41112,7 +41345,7 @@ linux_uninstall_mobufan() {
     case "$choice" in
     [Yy])
         clear
-        (crontab -l | grep -v "mobufan.sh") | crontab -
+        (crontab -l | grep -v "mobufan.sh") | mf_crontab_install
         rm -f /usr/local/bin/m
         rm /root/mobufan.sh
         rm -f "$MF_STATE_DIR/license"
@@ -42386,7 +42619,7 @@ create_file() {
         [[ "$file_name" == "0" ]] && return 1
     fi
 
-    if [[ -e $file_name ]]; then
+    if [[ -e "$file_name" ]]; then
         echo -e "${gl_hong}文件已存在：$file_name${gl_bai}"
         local overwrite
         read -r -e -p "$(echo -e "${gl_bai}是否覆盖？(${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}，${gl_huang}0${gl_bai}返回): ")" overwrite || return
@@ -42403,7 +42636,7 @@ create_file() {
     tmp=$(mktemp)
 
     if nano "$tmp"; then
-        if [[ -s $tmp ]]; then
+        if [[ -s "$tmp" ]]; then
             line_count=$(wc -l < "$tmp" 2>/dev/null || echo 0)
             mv "$tmp" "$file_name"
             echo -e "${gl_huang}文件创建成功，共写入 $line_count 行${gl_bai}"
@@ -43944,9 +44177,9 @@ move_file_or_directory() {
 
         local matched_files=()
         local file
-        for file in $pattern; do
+        while IFS= read -r file; do
             [[ -e "$file" ]] && matched_files+=("$file")
-        done
+        done < <(compgen -G "$pattern" || true)
 
         if [[ ${#matched_files[@]} -eq 0 ]]; then
             log_error "未找到匹配的文件: $src_input"
@@ -44878,7 +45111,9 @@ delete_directories() {
         [ "$input" == "0" ] && return 1
 
         local -a targets=()
-        for item in $input; do
+        local -a _items=()
+        read -ra _items <<< "$input"
+        for item in "${_items[@]}"; do
             if [[ "$item" =~ ^[0-9]+$ ]] && [[ "$item" -ge 1 ]] && [[ "$item" -le ${#dir_list[@]} ]]; then
                 targets+=("${dir_list[$((item-1))]}")
             else
@@ -45514,11 +45749,11 @@ EOF
             chmod +x "$updater"
 
             check_crontab_installed
-            (crontab -l 2>/dev/null | grep -vE "mobufan(_auto_update)?\.sh") | crontab -
+            (crontab -l 2>/dev/null | grep -vE "mobufan(_auto_update)?\.sh") | mf_crontab_install
             (
                 crontab -l 2>/dev/null
                 echo "$(shuf -i 0-59 -n 1) 2 * * * bash $updater"
-            ) | crontab -
+            ) | mf_crontab_install
 
             log_ok "自动更新已开启，每天凌晨2点自动更新（带校验，失败保留原版本）"
             exit_animation
@@ -45527,7 +45762,7 @@ EOF
 
         4)
             clear
-            (crontab -l 2>/dev/null | grep -vE "mobufan(_auto_update)?\.sh") | crontab -
+            (crontab -l 2>/dev/null | grep -vE "mobufan(_auto_update)?\.sh") | mf_crontab_install
             log_ok "自动更新已关闭"
             exit_animation
             continue
@@ -46460,7 +46695,7 @@ pve_install_istoreos() {
         log_info "下载链接: ${download_url}"
 
         local available_mb
-        available_mb=$(df -m "/var/lib/vz/template/iso" | awk 'NR==2 {print $4}')
+        available_mb=$(df -P -m "/var/lib/vz/template/iso" | awk 'NR==2 {print $4}')
         if [[ $available_mb -lt 500 ]]; then
             log_error "磁盘空间不足，需要至少500MB可用空间"
             log_error "当前可用空间: ${available_mb}MB"
@@ -47013,7 +47248,7 @@ restore_vm() {
             local file_date
             file_date=$(stat -c %y "${backup_files[$i]}" 2>/dev/null | cut -d' ' -f1-2)
             local vmid_from_file
-            vmid_from_file=$(echo "$filename" | grep -oP 'vzdump-qemu-\K\d+')
+            vmid_from_file=$(echo "$filename" | mf_grep_pcre 'vzdump-qemu-\K\d+')
             echo -e "${gl_bufan}$((i + 1)).${gl_bai} $filename"
             echo -e "     虚拟机ID: ${vmid_from_file:-未知}, 大小: ${file_size:-未知}, 日期: ${file_date:-未知}"
         done
@@ -47035,7 +47270,7 @@ restore_vm() {
         local backup_name
         backup_name=$(basename "$selected_backup")
         local vmid_from_backup
-        vmid_from_backup=$(echo "$backup_name" | grep -oP 'vzdump-qemu-\K\d+')
+        vmid_from_backup=$(echo "$backup_name" | mf_grep_pcre 'vzdump-qemu-\K\d+')
 
         log_info "请选择恢复目标存储（需要支持 'images' 内容类型）"
 
@@ -47610,7 +47845,7 @@ manage_backup_files_simple() {
 # 检查 PVE 版本
 check_pve_version() {
     if command -v pveversion &>/dev/null; then
-        pve_version=$(pveversion | grep -oP 'pve-manager\/\K[^ ]+')
+        pve_version=$(pveversion | mf_grep_pcre 'pve-manager\/\K[^ ]+')
         kernel_version=$(uname -r)
 
         echo -e "${gl_bai}PVE 系统版本：${gl_lv}$pve_version${gl_bai}"
@@ -49750,7 +49985,7 @@ show_compose_project_menu() {
 # 并拼接成完整内网访问链接
 show_inner_url() {
     local yml="docker-compose.yml"
-    [[ -f $yml ]] || {
+    [[ -f "$yml" ]] || {
         echo -e "服务访问链接：未找到 $yml"
         return 1
     }
@@ -50522,11 +50757,11 @@ show_compose_status() {
 
     [[ -z $input ]] && { echo "当前重启策略: 未输入路径"; return 1; }
 
-    if [[ -d $input ]]; then
+    if [[ -d "$input" ]]; then
         for f in docker-compose.yml docker-compose.yaml compose.yml compose.yaml; do
             [[ -f $input/$f ]] && { file=$input/$f; break; }
         done
-    elif [[ -f $input ]]; then
+    elif [[ -f "$input" ]]; then
         file=$input
     fi
 
@@ -50803,7 +51038,14 @@ show_compose_commands_menu() {
             fi
             [ "$port" == "0" ] && continue
             if [[ $port =~ ^[0-9]+$ && $port -ge 1 && $port -le 65535 ]]; then
-                iptables -A INPUT -p tcp --dport "$port" -j ACCEPT
+                # -A 追加会被前面的 DROP 挡住，且不落盘重启即丢；改为去重后置顶 + 落盘
+                iptables -D INPUT -p tcp --dport "$port" -j DROP 2>/dev/null
+                iptables -D INPUT -p udp --dport "$port" -j DROP 2>/dev/null
+                iptables -C INPUT -p tcp --dport "$port" -j ACCEPT 2>/dev/null ||
+                    iptables -I INPUT 1 -p tcp --dport "$port" -j ACCEPT
+                iptables -C INPUT -p udp --dport "$port" -j ACCEPT 2>/dev/null ||
+                    iptables -I INPUT 1 -p udp --dport "$port" -j ACCEPT
+                save_iptables_rules
                 echo -e ""
                 echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                 log_ok "已放行 TCP 端口 $port"
@@ -51410,7 +51652,7 @@ docker_status() {
 # 检查docker版本
 check_docker_version() {
     if command -v docker &>/dev/null; then
-        version=$(docker --version | grep -oP 'version \K[^, ]+' 2>/dev/null || echo "未知")
+        version=$(docker --version | mf_grep_pcre 'version \K[^, ]+' 2>/dev/null || echo "未知")
         echo -e "${gl_bufan}Docker ${gl_bai}版本：${gl_lv}$version${gl_bai}"
     else
         echo -e "${gl_bufan}Docker ${gl_bai}版本：${gl_hong}未安装${gl_bai}"
@@ -51434,23 +51676,23 @@ check_docker_compose() {
 check_git_version() {
     if command -v git &>/dev/null; then
         local current_version
-        current_version=$(git --version 2>/dev/null | grep -oP 'version \K[^ ]+' || echo "未知")
+        current_version=$(git --version 2>/dev/null | mf_grep_pcre 'version \K[^ ]+' || echo "未知")
         echo -e "${gl_bufan}Git ${gl_bai}版本：${gl_lv}$current_version${gl_bai}"
 
         local latest_version=""
 
         if command -v curl &>/dev/null; then
             latest_version=$(curl -s https://api.github.com/repos/git/git/releases/latest 2>/dev/null |
-                grep -oP '"tag_name": "v\K[^"]+' | head -1)
+                mf_grep_pcre '"tag_name": "v\K[^"]+' | head -1)
         elif command -v wget &>/dev/null; then
             latest_version=$(wget -qO- https://api.github.com/repos/git/git/releases/latest 2>/dev/null |
-                grep -oP '"tag_name": "v\K[^"]+' | head -1)
+                mf_grep_pcre '"tag_name": "v\K[^"]+' | head -1)
         fi
 
         if [[ -z "$latest_version" ]]; then
             if command -v curl &>/dev/null; then
                 latest_version=$(curl -s https://git-scm.com/ 2>/dev/null |
-                    grep -oP 'Latest source release <span[^>]*>\K[^<]+' |
+                    mf_grep_pcre 'Latest source release <span[^>]*>\K[^<]+' |
                     head -1)
             fi
         fi
@@ -54078,9 +54320,9 @@ EOF
                 if [[ "$export_num" =~ ^[0-9]+$ ]] && [[ $export_num -ge 1 ]] && [[ $export_num -le ${#ALL_IMAGES[@]} ]]; then
                     local image_info="${ALL_IMAGES[$((export_num - 1))]}"
                     local repo
-                    repo=$(echo "$image_info" | grep -oP '^\S+')
+                    repo=$(echo "$image_info" | mf_grep_pcre '^\S+')
                     local tag
-                    tag=$(echo "$image_info" | grep -oP '\S+\s+\K\S+' | head -1)
+                    tag=$(echo "$image_info" | mf_grep_pcre '\S+\s+\K\S+' | head -1)
                     local export_name="${repo}:${tag}"
 
                     local safe_name
@@ -54200,7 +54442,7 @@ EOF
                     echo -e "${gl_lv}✓ 镜像加载成功${gl_bai}"
 
                     local loaded_image
-                    loaded_image=$(echo "$load_output" | grep -oP "Loaded image: \K.*" || echo "")
+                    loaded_image=$(echo "$load_output" | mf_grep_pcre "Loaded image: \K.*" || echo "")
 
                     if [[ -n "$loaded_image" ]]; then
                         echo -e "${gl_bai}加载的镜像: ${gl_huang}${loaded_image}${gl_bai}"
@@ -55531,10 +55773,10 @@ fnos_clean_broken_kernels() {
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
     local missing_kernels
-    missing_kernels=$(echo "$output" | grep -oP 'missing /lib/modules/\K[0-9a-z.-]+' | sort -u)
+    missing_kernels=$(echo "$output" | mf_grep_pcre 'missing /lib/modules/\K[0-9a-z.-]+' | sort -u)
 
     local depmod_errors
-    depmod_errors=$(echo "$output" | grep -oP 'could not open directory /lib/modules/\K[0-9a-z.-]+' | sort -u)
+    depmod_errors=$(echo "$output" | mf_grep_pcre 'could not open directory /lib/modules/\K[0-9a-z.-]+' | sort -u)
 
     local broken_kernels
     broken_kernels=$(printf "%s\n%s" "$missing_kernels" "$depmod_errors" | grep -v '^$' | sort -u)
@@ -59563,7 +59805,7 @@ view_nginx_status() {
     fi
 
     local ver
-    ver=$(nginx -v 2>&1 | grep -oP 'nginx/\K[^ ]+')
+    ver=$(nginx -v 2>&1 | mf_grep_pcre 'nginx/\K[^ ]+')
 
     if ! command -v systemctl &>/dev/null; then
         if pgrep -x nginx &>/dev/null; then
@@ -59725,7 +59967,7 @@ nginx_ops_backup() {
 nginx_ops_test() {
     local mode="${1:-systemd}"
     case "$mode" in
-        docker) docker exec nginx nginx -t &>/dev/null ;;
+        docker) docker exec "$(mf_nginx_container)" nginx -t &>/dev/null ;;
         *)      nginx -t &>/dev/null ;;
     esac
 }
@@ -59892,7 +60134,7 @@ nginx_ops_apply() {
     local ok=1
     case "$mode" in
         docker)
-            docker exec nginx nginx -s reload &>/dev/null || ok=0
+            mf_nginx_reload || ok=0
             ;;
         systemd)
             if [[ "$action" = "restart" ]]; then
@@ -60329,7 +60571,7 @@ linux_nginx_menu() {
         echo -e "${gl_huang}【日志与证书】${gl_bai}"
         echo -e "${gl_bufan}13. ${gl_bai}访问日志实时监控    ${gl_bufan}14. ${gl_bai}错误日志实时监控"
         echo -e "${gl_bufan}15. ${gl_bai}查看证书路径        ${gl_bufan}16. ${gl_bai}查询指定证书过期"
-        echo -e "${gl_bufan}17. ${gl_bai}Certbot证书申请      ${gl_bufan}18. ${gl_bai}ACME证书申请"
+        echo -e "${gl_bufan}17. ${gl_bai}Certbot证书申请     ${gl_bufan}18. ${gl_bai}ACME证书申请"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
         echo -e "${gl_huang}【网关与建站】${gl_bai}"
@@ -60396,7 +60638,9 @@ mf_ssl_tools_summary() {
         acme_state="${gl_lv}$("$acme_bin" --version 2>/dev/null | head -n1)${gl_bai}"
     fi
     [[ -d /etc/letsencrypt/live ]] && cert_count=$(find /etc/letsencrypt/live -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l)
-    echo -e "${gl_bai}证书工具：Certbot ${certbot_state}  |  acme.sh ${acme_state}  |  LE证书 ${gl_huang}${cert_count}${gl_bai}"
+    echo -e "${gl_bai}证书 工具：Certbot ${certbot_state}"
+    echo -e "${gl_bai}证书 工具：acme.sh ${acme_state}"
+    echo -e "${gl_bai}LE   证书：${gl_huang}${cert_count}${gl_bai}"
 }
 
 # 子菜单分支统一收尾：主动取消(3/130)不暂停，其余补分隔线并暂停
@@ -60804,7 +61048,7 @@ EOF
     if crontab -l 2>/dev/null | grep -qF "$cron_job"; then
         log_ok "每日续签检查任务已存在"
     else
-        (crontab -l 2>/dev/null; echo "$cron_job") | crontab - || { log_error "写入 crontab 失败"; return 1; }
+        (crontab -l 2>/dev/null; echo "$cron_job") | mf_crontab_install || { log_error "写入 crontab 失败"; return 1; }
         log_ok "已添加每日 03:00 续签检查任务"
     fi
 }
@@ -72111,5 +72355,6 @@ mf_linux_bark_menu() {
 # 直接执行、进程替换或从标准输入管道执行时启动主流程；
 # 被 source 时不执行，避免污染调用者环境。
 if [[ "${BASH_SOURCE[0]}" == "$0" || -z "${BASH_SOURCE[0]}" ]]; then
+    mf_docker_wrap_install
     main "$@"
 fi
