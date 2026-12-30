@@ -1,5 +1,5 @@
 #!/bin/bash
-sh_v="2.10.0"
+sh_v="3.0.0"
 
 # ===== 统一退出码常量（E01）=====
 readonly MF_EXIT_OK=0
@@ -32,16 +32,18 @@ mf_state_list() {
     ls -la "$MF_STATE_DIR"
 }
 
-# 状态目录打包备份：mf_state_backup [--with-nginx] [备份包路径]
+# 状态目录打包备份：mf_state_backup [--with-nginx] [--with-nginx-config] [--with-frp] [备份包路径]
 # P10：新增 --with-nginx（一并打包 /etc/nginx/conf.d）与包内 manifest 清单
+# B3：可选扩展包 --with-nginx-config(/etc/nginx/config) --with-frp($MF_STATE_DIR/frp，兼容 /home/frp)
 
-# 状态目录打包备份：mf_state_backup [--with-nginx] [备份包路径]
 # --with-nginx 时把 /etc/nginx/conf.d 复制到包内 .backup_nginx/conf.d（单根结构，恢复不会误写家目录）
 mf_state_backup() {
-    local with_nginx=0 out="" arg
+    local with_nginx=0 with_nginx_config=0 with_frp=0 out="" arg
     for arg in "$@"; do
         case "$arg" in
         --with-nginx | -n) with_nginx=1 ;;
+        --with-nginx-config) with_nginx_config=1 ;;
+        --with-frp) with_frp=1 ;;
         "") ;;
         *) out="$arg" ;;
         esac
@@ -50,7 +52,7 @@ mf_state_backup() {
     mf_state_init || return 1
     command -v tar &>/dev/null || { printf '%s\n' "缺少 tar 命令" >&2; return 127; }
 
-    local state_base state_parent stage manifest ok=0 nginx_packed=0
+    local state_base state_parent stage manifest ok=0 nginx_packed=0 nginx_config_packed=0 frp_packed=0
     state_base=$(basename "$MF_STATE_DIR")
     state_parent=$(dirname "$MF_STATE_DIR")
     stage="$MF_STATE_DIR/.backup_nginx"
@@ -62,11 +64,41 @@ mf_state_backup() {
             if mkdir -p "$stage/conf.d" 2>/dev/null && cp -a /etc/nginx/conf.d/. "$stage/conf.d/" 2>/dev/null; then
                 nginx_packed=1
             else
-                rm -rf "$stage" 2>/dev/null
-                printf '%s\n' "提示: /etc/nginx/conf.d 复制失败，仅备份状态目录" >&2
+                rm -rf "$stage/conf.d" 2>/dev/null
+                printf '%s\n' "提示: /etc/nginx/conf.d 复制失败" >&2
             fi
         else
-            printf '%s\n' "提示: /etc/nginx/conf.d 不存在，仅备份状态目录" >&2
+            printf '%s\n' "提示: /etc/nginx/conf.d 不存在，仅跳过该项" >&2
+        fi
+    fi
+    if (( with_nginx_config )); then
+        if [[ -d /etc/nginx/config ]]; then
+            if mkdir -p "$stage/nginx-config" 2>/dev/null && cp -a /etc/nginx/config/. "$stage/nginx-config/" 2>/dev/null; then
+                nginx_config_packed=1
+            else
+                rm -rf "$stage/nginx-config" 2>/dev/null
+                printf '%s\n' "提示: /etc/nginx/config 复制失败" >&2
+            fi
+        else
+            printf '%s\n' "提示: /etc/nginx/config 不存在，仅跳过该项" >&2
+        fi
+    fi
+    if (( with_frp )); then
+        local frp_src=""
+        if [[ -d "$MF_STATE_DIR/frp" ]]; then
+            frp_src="$MF_STATE_DIR/frp"
+        elif [[ -d /home/frp ]]; then
+            frp_src="/home/frp"
+        fi
+        if [[ -n "$frp_src" ]]; then
+            if mkdir -p "$stage/frp" 2>/dev/null && cp -a "$frp_src/." "$stage/frp/" 2>/dev/null; then
+                frp_packed=1
+            else
+                rm -rf "$stage/frp" 2>/dev/null
+                printf '%s\n' "提示: ${frp_src} 复制失败" >&2
+            fi
+        else
+            printf '%s\n' "提示: FRP 配置目录不存在（$MF_STATE_DIR/frp / /home/frp），仅跳过该项" >&2
         fi
     fi
 
@@ -76,25 +108,27 @@ mf_state_backup() {
         printf '脚本版本: %s\n' "${sh_v:-unknown}"
         printf '主机名: %s\n' "$(hostname 2>/dev/null || echo unknown)"
         printf '状态目录: %s\n' "$MF_STATE_DIR"
-        if (( nginx_packed )); then
-            printf '%s\n' "# 包含 nginx conf.d: 是（包内 .backup_nginx/conf.d）"
-        else
-            printf '%s\n' "# 包含 nginx conf.d: 否"
-        fi
+        (( nginx_packed )) && printf '%s\n' "# 包含 nginx conf.d: 是（包内 .backup_nginx/conf.d）" || printf '%s\n' "# 包含 nginx conf.d: 否"
+        (( nginx_config_packed )) && printf '%s\n' "# 包含 nginx config: 是（包内 .backup_nginx/nginx-config -> /etc/nginx/config）" || printf '%s\n' "# 包含 nginx config: 否"
+        (( frp_packed )) && printf '%s\n' "# 包含 frp: 是（包内 .backup_nginx/frp -> $(mf_frp_dir) / /home/frp 兼容）" || printf '%s\n' "# 包含 frp: 否"
         printf '%s\n' "# cache/ 不打包：避免旧机器 TTL 缓存（版本号 / CPU 型号）被误用"
         printf '%s\n' "# 文件清单（大小  修改时间  相对路径）"
         if [[ -d "$MF_STATE_DIR" ]]; then
             (cd "$MF_STATE_DIR" && find . \( -path ./.backup_manifest.txt -o -path ./.backup_nginx \) -prune -o -type f -printf '%10s  %TY-%Tm-%Td %TH:%TM  %p\n' 2>/dev/null | sort -k4)
         fi
     } >"$manifest" 2>/dev/null
+    chmod 600 "$manifest" 2>/dev/null || true
 
     tar -czf "$out" -C "$state_parent" --exclude="$state_base/cache" "$state_base" 2>/dev/null && ok=1
+    chmod 600 "$out" 2>/dev/null || true
     rm -f "$manifest" 2>/dev/null
     rm -rf "$stage" 2>/dev/null
     (( ok == 1 )) || { printf '%s\n' "状态备份失败" >&2; return 1; }
     printf '%s\n' "状态已备份到: $out"
     printf '%s\n' "包内清单: .backup_manifest.txt"
     (( nginx_packed )) && printf '%s\n' "已包含 nginx conf.d（包内 .backup_nginx/conf.d）"
+    (( nginx_config_packed )) && printf '%s\n' "已包含 /etc/nginx/config（包内 .backup_nginx/nginx-config）"
+    (( frp_packed )) && printf '%s\n' "已包含 FRP 配置（包内 .backup_nginx/frp）"
     return 0
 }
 
@@ -118,6 +152,7 @@ mf_state_restore() {
     if [[ -d "$MF_STATE_DIR" ]]; then
         snapshot="$HOME/.mobufan_pre_restore_$(date +%Y%m%d_%H%M%S).tar.gz"
         if tar -czf "$snapshot" -C "$(dirname "$MF_STATE_DIR")" --exclude="$state_base/cache" "$state_base" 2>/dev/null; then
+            chmod 600 "$snapshot" 2>/dev/null || true
             printf '%s\n' "覆盖前已快照当前状态: $snapshot"
         else
             rm -f "$snapshot" 2>/dev/null
@@ -150,11 +185,21 @@ mf_state_restore() {
         [[ -f "$MF_HELPERS_DIR/$n" ]] && mf_helper_adopt "$n" >/dev/null 2>&1
     done
 
-    if [[ -d "$MF_STATE_DIR/.backup_nginx/conf.d" ]]; then
-        nginx_out="$HOME/.mobufan_nginx_restore_$(date +%Y%m%d_%H%M%S)"
-        mv -f "$MF_STATE_DIR/.backup_nginx" "$nginx_out" 2>/dev/null
-        printf '%s\n' "包内含 nginx conf.d，已解出到: $nginx_out/conf.d"
-        printf '%s\n' "如需应用: cp -a \"$nginx_out/conf.d/.\" /etc/nginx/conf.d/ && nginx -s reload"
+    if [[ -d "$MF_STATE_DIR/.backup_nginx" ]]; then
+        local ext_out ext_has=0
+        ext_out="$HOME/.mobufan_nginx_restore_$(date +%Y%m%d_%H%M%S)"
+        if [[ -d "$MF_STATE_DIR/.backup_nginx/conf.d" || -d "$MF_STATE_DIR/.backup_nginx/nginx-config" || -d "$MF_STATE_DIR/.backup_nginx/frp" ]]; then
+            mv -f "$MF_STATE_DIR/.backup_nginx" "$ext_out" 2>/dev/null && ext_has=1
+        else
+            rm -rf "$MF_STATE_DIR/.backup_nginx" 2>/dev/null
+        fi
+        if (( ext_has )); then
+            chmod 700 "$ext_out" 2>/dev/null || true
+            printf '%s\n' "包内扩展配置已解出到: $ext_out"
+            [[ -d "$ext_out/conf.d" ]] && printf '%s\n' "  nginx conf.d: cp -a \"$ext_out/conf.d/.\" /etc/nginx/conf.d/ && nginx -s reload"
+            [[ -d "$ext_out/nginx-config" ]] && printf '%s\n' "  nginx config: mkdir -p /etc/nginx/config && cp -a \"$ext_out/nginx-config/.\" /etc/nginx/config/"
+            [[ -d "$ext_out/frp" ]] && printf '%s\n' "  frp: mkdir -p \"$(mf_frp_dir)\" && cp -a \"$ext_out/frp/.\" \"$(mf_frp_dir)/\" && mf_frp_sync_legacy  (按需重启 frpc/frps)"
+        fi
     else
         rm -rf "$MF_STATE_DIR/.backup_nginx" 2>/dev/null
     fi
@@ -206,13 +251,14 @@ mf_state_menu() {
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             read -r -e -p "$(echo -e "${gl_bai}备份包路径 (回车使用默认): ")" out || return 130
             [[ "$out" == "0" ]] && { cancel_return; continue; }
-            local with_nginx=""
+            local with_nginx="" with_nginx_config="" with_frp="" args=()
             read -r -e -p "$(echo -e "${gl_bai}同时打包 ${gl_huang}/etc/nginx/conf.d${gl_bai}? (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}，默认N): ")" with_nginx || return 130
-            if [[ "$with_nginx" =~ ^[Yy]$ ]]; then
-                mf_state_backup --with-nginx "${out:-}"
-            else
-                mf_state_backup "${out:-}"
-            fi
+            read -r -e -p "$(echo -e "${gl_bai}同时打包 ${gl_huang}/etc/nginx/config${gl_bai} (含 CF 凭据等)? (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}，默认N): ")" with_nginx_config || return 130
+            read -r -e -p "$(echo -e "${gl_bai}同时打包 ${gl_huang}$(mf_frp_dir)${gl_bai} (FRP 运行配置，兼容/home/frp)? (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}，默认N): ")" with_frp || return 130
+            [[ "$with_nginx" =~ ^[Yy]$ ]] && args+=(--with-nginx)
+            [[ "$with_nginx_config" =~ ^[Yy]$ ]] && args+=(--with-nginx-config)
+            [[ "$with_frp" =~ ^[Yy]$ ]] && args+=(--with-frp)
+            mf_state_backup "${args[@]}" "${out:-}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
             ;;
@@ -255,7 +301,8 @@ mf_state_cli() {
         return 0
         ;;
     backup | 备份)
-        mf_state_backup "${2:-}"
+        shift || true
+        mf_state_backup "$@"
         return $?
         ;;
     restore | 恢复)
@@ -276,9 +323,10 @@ mf_state_cli() {
   m state                   交互菜单（终端）/ 查看状态目录（非 TTY）
   m state list              查看状态目录与文件列表
   m state path              仅输出状态目录路径
-  m state backup [输出包]   打包备份状态目录
+  m state backup [--with-nginx] [--with-nginx-config] [--with-frp] [输出包]
+                            打包备份状态目录（扩展包按需加入）
   m state restore <备份包> [确认令牌]
-                            恢复状态目录（需 mf_confirm_danger 确认）
+                            恢复状态目录（需 mf_confirm_danger 确认；扩展包解出到 ~/ 不自动覆盖系统路径）
   m state menu              强制打开交互菜单
   m state files | 文件      数据持久化文件管理（终端）/ 状态文件清单（非 TTY）
   m state help              显示本帮助
@@ -13016,13 +13064,24 @@ nginx_upgrade() {
 
 
 cf_purge_cache() {
-    local CONFIG_FILE="/etc/nginx/config/cf-purge-cache.txt"
+    local CONFIG_FILE="$MF_STATE_DIR/nginx/cf-purge-cache.conf"
+    local LEGACY_CONFIG_FILE="/etc/nginx/config/cf-purge-cache.txt"
     local API_TOKEN
     local EMAIL
     local ZONE_IDS
 
+    mf_state_init || return 1
+    mkdir -p "$MF_STATE_DIR/nginx" 2>/dev/null
+    chmod 700 "$MF_STATE_DIR/nginx" 2>/dev/null
+
+    # 兼容迁移旧路径配置（仅当新路径不存在时）
+    if [[ ! -f "$CONFIG_FILE" && -f "$LEGACY_CONFIG_FILE" ]]; then
+        cp -f "$LEGACY_CONFIG_FILE" "$CONFIG_FILE" 2>/dev/null && chmod 600 "$CONFIG_FILE" 2>/dev/null
+        log_info "已迁移旧 CF 缓存配置到: $CONFIG_FILE"
+    fi
+
     if [ -f "$CONFIG_FILE" ]; then
-        read -r -r API_TOKEN EMAIL ZONE_IDS <"$CONFIG_FILE"
+        read -r API_TOKEN EMAIL ZONE_IDS <"$CONFIG_FILE"
         ZONE_IDS=($ZONE_IDS)
     else
         read -r -e -p "$(echo -e "${gl_bai}需要清理 Cloudflare 的缓存吗？ (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" answer
@@ -13032,8 +13091,13 @@ cf_purge_cache() {
             read -r -e -p "请输入你的CF用户名: " EMAIL
             read -r -e -p "请输入 zone_id（多个用空格分隔）: " -a ZONE_IDS
 
-            mkdir -p /etc/nginx/config/
-            echo "$API_TOKEN $EMAIL ${ZONE_IDS[*]}" >"$CONFIG_FILE"
+            local tmp
+            tmp=$(mktemp "${CONFIG_FILE}.XXXXXX") || { log_error "无法创建临时配置文件"; return 1; }
+            printf '%s %s %s\n' "$API_TOKEN" "$EMAIL" "${ZONE_IDS[*]}" >"$tmp" && chmod 600 "$tmp" && mv -f "$tmp" "$CONFIG_FILE" || {
+                rm -f "$tmp"
+                log_error "保存 CF 缓存配置失败: $CONFIG_FILE"
+                return 1
+            }
         fi
     fi
 
@@ -16624,18 +16688,22 @@ install_panel() {
 }
 
 check_frp_app() {
-
-    if [ -d "/home/frp/" ]; then
+    # 只读检测：不调用 mf_frp_init（它会创建状态目录与 /home/frp 兼容软链，造成假“已安装”）
+    local frp_state_dir
+    frp_state_dir="$(mf_frp_dir)"
+    if [ -f "$frp_state_dir/frps.toml" ] || [ -f "$frp_state_dir/frpc.toml" ] ||
+        { [ -d "/home/frp/" ] && [ ! -L "/home/frp" ]; }; then
         check_frp="${gl_lv}已安装${gl_bai}"
     else
         check_frp="${gl_hui}未安装${gl_bai}"
     fi
-
 }
 
 donlond_frp() {
     role="$1"
-    config_file="/home/frp/${role}.toml"
+    mf_frp_init || return 1
+    config_file="$(mf_frp_config_path "$role")"
+    mkdir -p "$(dirname "$config_file")"
 
     docker run -d \
         --name "$role" \
@@ -16658,9 +16726,12 @@ generate_frps_config() {
     local dashboard_pwd
     dashboard_pwd=$(openssl rand -hex 8)
 
-    mkdir -p /home/frp
-    touch /home/frp/frps.toml
-    cat <<EOF >/home/frp/frps.toml
+    mf_frp_init || return 1
+    local frps_conf
+    frps_conf="$(mf_frp_config_path frps)"
+    mkdir -p "$(dirname "$frps_conf")"
+    touch "$frps_conf"
+    cat <<EOF >"$frps_conf"
 [common]
 bind_port = $bind_port
 authentication_method = token
@@ -16669,6 +16740,8 @@ dashboard_port = $dashboard_port
 dashboard_user = $dashboard_user
 dashboard_pwd = $dashboard_pwd
 EOF
+    chmod 600 "$frps_conf" 2>/dev/null || true
+    mf_frp_sync_legacy
 
     donlond_frp frps
 
@@ -16689,24 +16762,37 @@ EOF
 }
 
 configure_frpc() {
-    read -r -e -p "请输入外网对接IP: " server_addr
+    local def_addr def_token
+    def_addr=$(mf_pref_get FRP_SERVER_ADDR "")
+    def_token=$(mf_pref_get FRP_SERVER_TOKEN "")
+    read -r -e -p "请输入外网对接IP${def_addr:+ [默认: ${def_addr}]}: " server_addr
     [ "$server_addr" = "0" ] && return 1
+    server_addr="${server_addr:-$def_addr}"
     [ -z "$server_addr" ] && return 1
 
-    read -r -e -p "请输入外网对接token: " token
+    read -r -e -p "请输入外网对接token${def_token:+ [默认: 已保存, 回车沿用/输入新值]}: " token
     [ "$token" = "0" ] && return 1
+    token="${token:-$def_token}"
     [ -z "$token" ] && return 1
     echo
 
-    mkdir -p /home/frp
-    touch /home/frp/frpc.toml
-    cat <<EOF >/home/frp/frpc.toml
+    mf_pref_set FRP_SERVER_ADDR "$server_addr" >/dev/null 2>&1 || true
+    mf_pref_set FRP_SERVER_TOKEN "$token" >/dev/null 2>&1 || true
+
+    mf_frp_init || return 1
+    local frpc_conf
+    frpc_conf="$(mf_frp_config_path frpc)"
+    mkdir -p "$(dirname "$frpc_conf")"
+    touch "$frpc_conf"
+    cat <<EOF >"$frpc_conf"
 [common]
 server_addr = ${server_addr}
 server_port = 8055
 token = ${token}
 
 EOF
+    chmod 600 "$frpc_conf" 2>/dev/null || true
+    mf_frp_sync_legacy
 
     donlond_frp frpc
 
@@ -16715,20 +16801,25 @@ EOF
 }
 
 add_forwarding_service() {
+    mf_frp_init || return 1
+    local frpc_conf def_type def_lip
+    frpc_conf="$(mf_frp_config_path frpc)"
+    def_type=$(mf_pref_get FRP_FWD_TYPE "tcp")
+    def_lip=$(mf_pref_get FRP_FWD_LOCAL_IP "127.0.0.1")
     read -r -e -p "请输入服务名称: " service_name
     [ "$service_name" = "0" ] && return 1
     [ -z "$service_name" ] && return 1
 
-    read -r -e -p "请输入转发类型 (tcp/udp) [回车默认tcp]: " service_type
+    read -r -e -p "请输入转发类型 (tcp/udp) [默认${def_type}]: " service_type
     [ "$service_type" = "0" ] && return 1
+    service_type=${service_type:-$def_type}
     [ -z "$service_type" ] && return 1
 
-    local service_type=${service_type:-tcp}
-    read -r -e -p "请输入内网IP [回车默认127.0.0.1]: " local_ip
+    read -r -e -p "请输入内网IP [默认${def_lip}]: " local_ip
     [ "$local_ip" = "0" ] && return 1
+    local_ip=${local_ip:-$def_lip}
     [ -z "$local_ip" ] && return 1
 
-    local local_ip=${local_ip:-127.0.0.1}
     read -r -e -p "请输入内网端口: " local_port
     [ "$local_port" = "0" ] && return 1
     [ -z "$local_port" ] && return 1
@@ -16736,7 +16827,8 @@ add_forwarding_service() {
     read -r -e -p "请输入外网端口: " remote_port
     [ "$remote_port" = "0" ] && return 1
     [ -z "$remote_port" ] && return 1
-    cat <<EOF >>/home/frp/frpc.toml
+    mkdir -p "$(dirname "$frpc_conf")"
+    cat <<EOF >>"$frpc_conf"
 [$service_name]
 type = ${service_type}
 local_ip = ${local_ip}
@@ -16744,6 +16836,10 @@ local_port = ${local_port}
 remote_port = ${remote_port}
 
 EOF
+    chmod 600 "$frpc_conf" 2>/dev/null || true
+    mf_pref_set FRP_FWD_TYPE "$service_type" >/dev/null 2>&1 || true
+    mf_pref_set FRP_FWD_LOCAL_IP "$local_ip" >/dev/null 2>&1 || true
+    mf_frp_sync_legacy
 
     echo "服务 $service_name 已成功添加到 frpc.toml"
 
@@ -16754,10 +16850,15 @@ EOF
 }
 
 delete_forwarding_service() {
+    mf_frp_init || return 1
+    local frpc_conf
+    frpc_conf="$(mf_frp_config_path frpc)"
     read -r -e -p "请输入需要删除的服务名称: " service_name
     [ "$service_name" = "0" ] && return 1
     [ -z "$service_name" ] && return 1
-    sed -i "/\[$service_name\]/,/^$/d" /home/frp/frpc.toml
+    sed -i "/\[$service_name\]/,/^$/d" "$frpc_conf"
+    chmod 600 "$frpc_conf" 2>/dev/null || true
+    mf_frp_sync_legacy
     echo "服务 $service_name 已成功从 frpc.toml 删除"
 
     docker restart frpc
@@ -16903,7 +17004,7 @@ frps_panel() {
         echo "构建FRP内网穿透服务环境，将无公网IP的设备暴露到互联网"
         echo "官网介绍: https://github.com/fatedier/frp/"
         echo "视频教学: https://www.bilibili.com/video/BV1yMw6e2EwL?t=124.0"
-        if [ -d "/home/frp/" ]; then
+        if [ -f "$(mf_frp_config_path frps)" ] || { [ -d "/home/frp/" ] && [ ! -L "/home/frp" ]; }; then
             check_docker_app_ip
             frps_main_ports
         fi
@@ -16930,7 +17031,8 @@ frps_panel() {
             crontab -l | grep -v 'frps' | mf_crontab_install >/dev/null 2>&1
             tmux kill-session -t frps >/dev/null 2>&1
             docker rm -f frps && docker rmi kjlion/frp:alpine >/dev/null 2>&1
-            [ -f /home/frp/frps.toml ] || cp /home/frp/frp_0.61.0_linux_amd64/frps.toml /home/frp/frps.toml
+            mf_frp_init || true
+            mf_frp_sync_legacy
             donlond_frp frps
 
             add_app_id
@@ -16940,7 +17042,7 @@ frps_panel() {
             crontab -l | grep -v 'frps' | mf_crontab_install >/dev/null 2>&1
             tmux kill-session -t frps >/dev/null 2>&1
             docker rm -f frps && docker rmi kjlion/frp:alpine
-            rm -rf /home/frp
+            rm -rf "$(mf_frp_dir)" /home/frp 2>/dev/null
 
             close_port 8055 8056
 
@@ -16995,9 +17097,10 @@ frpc_panel() {
         echo "官网介绍: https://github.com/fatedier/frp/"
         echo "视频教学: https://www.bilibili.com/video/BV1yMw6e2EwL?t=173.9"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        if [ -d "/home/frp/" ]; then
-            [ -f /home/frp/frpc.toml ] || cp /home/frp/frp_0.61.0_linux_amd64/frpc.toml /home/frp/frpc.toml
-            list_forwarding_services "/home/frp/frpc.toml"
+        if [ -f "$(mf_frp_config_path frpc)" ] || { [ -d "/home/frp/" ] && [ ! -L "/home/frp" ]; }; then
+            mf_frp_init || true
+            mf_frp_sync_legacy
+            list_forwarding_services "$(mf_frp_config_path frpc)"
         fi
         echo ""
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -17022,7 +17125,8 @@ frpc_panel() {
             crontab -l | grep -v 'frpc' | mf_crontab_install >/dev/null 2>&1
             tmux kill-session -t frpc >/dev/null 2>&1
             docker rm -f frpc && docker rmi kjlion/frp:alpine >/dev/null 2>&1
-            [ -f /home/frp/frpc.toml ] || cp /home/frp/frp_0.61.0_linux_amd64/frpc.toml /home/frp/frpc.toml
+            mf_frp_init || true
+            mf_frp_sync_legacy
             donlond_frp frpc
 
             add_app_id
@@ -17032,7 +17136,7 @@ frpc_panel() {
             crontab -l | grep -v 'frpc' | mf_crontab_install >/dev/null 2>&1
             tmux kill-session -t frpc >/dev/null 2>&1
             docker rm -f frpc && docker rmi kjlion/frp:alpine
-            rm -rf /home/frp
+            rm -rf "$(mf_frp_dir)" /home/frp 2>/dev/null
             close_port 8055
 
             mf_app_registry_del "${app_id:-}"
@@ -17046,7 +17150,10 @@ frpc_panel() {
             ;;
         6)
             mf_pkg_install nano
-            nano /home/frp/frpc.toml
+            mf_frp_init || true
+            nano "$(mf_frp_config_path frpc)"
+            chmod 600 "$(mf_frp_config_path frpc)" 2>/dev/null || true
+            mf_frp_sync_legacy
             docker restart frpc
             ;;
         0) cancel_return; break ;;
@@ -18866,12 +18973,15 @@ delete_backup() {
 
 # 备份主菜单
 linux_backup() {
-    BACKUP_DIR="/backups"
+    BACKUP_DIR="$(mf_system_backup_root)"
     mkdir -p "$BACKUP_DIR"
 
     while true; do
         clear
         echo -e "${gl_zi}>>> 系统备份功能${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        echo -e "${gl_bai}备份目录: ${gl_huang}${BACKUP_DIR}${gl_bai}"
+        echo -e "${gl_hui}(可在 paths.conf 设置 SYSTEM_BACKUP_ROOT 自定义)${gl_bai}"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
         list_backups
@@ -19604,6 +19714,18 @@ mf_backup_root() {
 # 备份口径统一（P04）：BACKUP_ROOT 键现在真正生效；未设置时沿用各功能原来的默认目录
 mf_backup_root_docker() { mf_paths_get BACKUP_ROOT "/tmp"; }
 mf_backup_root_compose() { mf_paths_get BACKUP_ROOT "/mnt/backup_compose"; }
+mf_system_backup_root() {
+    local root legacy
+    root=$(mf_paths_get SYSTEM_BACKUP_ROOT "")
+    [[ -n "$root" ]] && { printf '%s' "$root"; return 0; }
+    # 兼容旧版本固定目录：若存在则沿用，避免升级后“看不到旧备份”
+    legacy="/backups"
+    if [[ -d "$legacy" ]]; then
+        printf '%s' "$legacy"
+        return 0
+    fi
+    printf '%s' "$(mf_backup_root)/system"
+}
 
 mf_backup_keep() {
     local keep
@@ -19684,6 +19806,92 @@ mf_compose_root_set() {
     mf_paths_set COMPOSE_ROOT "$dir" || return 1
     log_ok "Compose 项目根目录已设为: ${gl_huang}$dir${gl_bai}"
     return 0
+}
+
+# ===== TG 通知配置（D1）=====
+mf_tg_env_file() { printf '%s/notify/tg.env' "$MF_STATE_DIR"; }
+
+mf_tg_env_read() {
+    local f
+    f=$(mf_tg_env_file)
+    MF_TG_BOT_TOKEN=""
+    MF_TG_CHAT_ID=""
+    [[ -r "$f" ]] || return 1
+    # shellcheck disable=SC1090
+    . "$f" 2>/dev/null || return 1
+    MF_TG_BOT_TOKEN="${TELEGRAM_BOT_TOKEN:-}"
+    MF_TG_CHAT_ID="${CHAT_ID:-}"
+    [[ -n "$MF_TG_BOT_TOKEN" && -n "$MF_TG_CHAT_ID" ]]
+}
+
+mf_tg_env_save() {
+    local token="$1" chat_id="$2" dir f tmp
+    mf_state_init || return 1
+    dir="$MF_STATE_DIR/notify"
+    mkdir -p "$dir" && chmod 700 "$dir" 2>/dev/null || return 1
+    f=$(mf_tg_env_file)
+    tmp=$(mktemp "${f}.XXXXXX") || return 1
+    {
+        printf 'TELEGRAM_BOT_TOKEN=%q\n' "$token"
+        printf 'CHAT_ID=%q\n' "$chat_id"
+    } >"$tmp" || { rm -f "$tmp"; return 1; }
+    chmod 600 "$tmp" 2>/dev/null || true
+    mv -f "$tmp" "$f" || { rm -f "$tmp"; return 1; }
+    return 0
+}
+
+# ===== FRP 状态目录（E1/E2）=====
+mf_frp_dir() { printf '%s/frp' "$MF_STATE_DIR"; }
+
+mf_frp_init() {
+    mf_state_init || return 1
+    local dir legacy f base
+    dir=$(mf_frp_dir)
+    legacy="/home/frp"
+    mkdir -p "$dir" 2>/dev/null && chmod 700 "$dir" 2>/dev/null || return 1
+
+    # 迁移旧 /home/frp 的 frps.toml / frpc.toml（含旧二进制子目录），不覆盖已有状态文件
+    # 非破坏性：不删除/替换 /home/frp 真实目录，旧路径兼容由 mf_frp_sync_legacy 完成
+    if [[ -d "$legacy" && ! -L "$legacy" ]]; then
+        for f in "$legacy"/frps.toml "$legacy"/frpc.toml "$legacy"/frp_*/frps.toml "$legacy"/frp_*/frpc.toml; do
+            [[ -f "$f" ]] || continue
+            base=$(basename "$f")
+            if [[ ! -e "$dir/$base" ]]; then
+                cp -f "$f" "$dir/$base" 2>/dev/null || true
+                chmod 600 "$dir/$base" 2>/dev/null || true
+            fi
+        done
+    fi
+
+    [[ -f "$dir/frps.toml" ]] && chmod 600 "$dir/frps.toml" 2>/dev/null || true
+    [[ -f "$dir/frpc.toml" ]] && chmod 600 "$dir/frpc.toml" 2>/dev/null || true
+    return 0
+}
+
+mf_frp_sync_legacy() {
+    # 兼容：当 /home/frp 仍是真实目录时，将状态目录配置回写到顶层与旧二进制子目录
+    local dir legacy f base sub
+    dir=$(mf_frp_dir); legacy="/home/frp"
+    [[ -d "$dir" ]] || return 0
+    if [[ -d "$legacy" && ! -L "$legacy" ]]; then
+        for f in "$dir"/frps.toml "$dir"/frpc.toml; do
+            [[ -f "$f" ]] || continue
+            base=$(basename "$f")
+            cp -f "$f" "$legacy/$base" 2>/dev/null || true
+            chmod 600 "$legacy/$base" 2>/dev/null || true
+            for sub in "$legacy"/frp_*; do
+                [[ -d "$sub" ]] || continue
+                cp -f "$f" "$sub/$base" 2>/dev/null || true
+                chmod 600 "$sub/$base" 2>/dev/null || true
+            done
+        done
+    fi
+    return 0
+}
+
+mf_frp_config_path() {
+    local role="$1"
+    printf '%s/%s.toml' "$(mf_frp_dir)" "$role"
 }
 
 # ===== 应用安装模式（Docker Run / Docker Compose）=====
@@ -23734,12 +23942,16 @@ docker_ssh_migration() {
 
     restore_docker() {
 
-        read -r -e -p "请输入要还原的备份目录: " BACKUP_DIR
+        local def_backup_dir
+        def_backup_dir=$(mf_paths_get LAST_DOCKER_BACKUP_DIR "")
+        read -r -e -p "请输入要还原的备份目录${def_backup_dir:+ [默认: ${def_backup_dir}]}: " BACKUP_DIR
+        BACKUP_DIR="${BACKUP_DIR:-$def_backup_dir}"
         [[ ! -d "$BACKUP_DIR" ]] && {
             echo -e "${gl_huang}备份目录不存在${gl_bai}"
             exit_animation
             return
         }
+        mf_paths_set LAST_DOCKER_BACKUP_DIR "$BACKUP_DIR" >/dev/null 2>&1 || true
 
         mf_pkg_install tar jq gzip
         install_docker
@@ -23849,22 +24061,35 @@ docker_ssh_migration() {
 
     migrate_docker() {
         mf_pkg_install jq
-        read -r -e -p "请输入要迁移的备份目录: " BACKUP_DIR
+        local def_backup_dir
+        def_backup_dir=$(mf_paths_get LAST_DOCKER_MIGRATE_DIR "")
+        read -r -e -p "请输入要迁移的备份目录${def_backup_dir:+ [默认: ${def_backup_dir}]}: " BACKUP_DIR
+        BACKUP_DIR="${BACKUP_DIR:-$def_backup_dir}"
         [[ ! -d "$BACKUP_DIR" ]] && {
             echo -e "${gl_huang}备份目录不存在${gl_bai}"
             return
         }
+        mf_paths_set LAST_DOCKER_MIGRATE_DIR "$BACKUP_DIR" >/dev/null 2>&1 || true
 
+        local def_t_ip def_t_user def_t_port
+        def_t_ip=$(mf_pref_get LAST_REMOTE_IP "")
+        def_t_user=$(mf_pref_get LAST_REMOTE_USER "root")
+        def_t_port=$(mf_pref_get LAST_REMOTE_PORT "22")
         if mf_conn_pick_defaults; then
             TARGET_IP="$MF_PICK_IP"
             TARGET_USER="${MF_PICK_USER:-root}"
             TARGET_PORT="${MF_PICK_PORT:-22}"
         else
-            read -r -e -p "目标服务器IP: " TARGET_IP
-            read -r -e -p "目标服务器SSH用户名: " TARGET_USER
-            read -r -e -p "目标服务器SSH端口 [默认22]: " TARGET_PORT
-            TARGET_PORT=${TARGET_PORT:-22}
+            read -r -e -p "目标服务器IP${def_t_ip:+ [默认: ${def_t_ip}]}: " TARGET_IP
+            TARGET_IP="${TARGET_IP:-$def_t_ip}"
+            read -r -e -p "目标服务器SSH用户名 [默认${def_t_user}]: " TARGET_USER
+            TARGET_USER="${TARGET_USER:-$def_t_user}"
+            read -r -e -p "目标服务器SSH端口 [默认${def_t_port}]: " TARGET_PORT
+            TARGET_PORT="${TARGET_PORT:-$def_t_port}"
         fi
+        mf_pref_set LAST_REMOTE_IP "$TARGET_IP" >/dev/null 2>&1 || true
+        mf_pref_set LAST_REMOTE_USER "$TARGET_USER" >/dev/null 2>&1 || true
+        mf_pref_set LAST_REMOTE_PORT "$TARGET_PORT" >/dev/null 2>&1 || true
 
         local LATEST_TAR="$BACKUP_DIR"
 
@@ -23876,15 +24101,20 @@ docker_ssh_migration() {
     }
 
     delete_backup() {
-        read -r -e -p "$(echo -e "请输入要删除的备份目录(${gl_huang}0${gl_bai}返回): ")" BACKUP_DIR
+        local def_backup_dir
+        def_backup_dir=$(mf_paths_get LAST_DOCKER_MIGRATE_DIR "")
+        read -r -e -p "$(echo -e "请输入要删除的备份目录${def_backup_dir:+ [默认: ${def_backup_dir}]}(${gl_huang}0${gl_bai}返回): ")" BACKUP_DIR
         [[ "$BACKUP_DIR" == "00" || "$BACKUP_DIR" == "000" || "$BACKUP_DIR" == "0000" ]] && exit_script
         [ "$BACKUP_DIR" == "0" ] && { cancel_return; return 1; }
+        BACKUP_DIR="${BACKUP_DIR:-$def_backup_dir}"
         [[ ! -d "$BACKUP_DIR" ]] && {
             echo -e "${gl_huang}备份目录不存在${gl_bai}"
             exit_animation
             return
         }
         rm -rf "$BACKUP_DIR"
+        # 删除后不可再把已不存在的目录留作下次默认路径
+        [[ "$(mf_paths_get LAST_DOCKER_MIGRATE_DIR "")" == "$BACKUP_DIR" ]] && mf_paths_unset LAST_DOCKER_MIGRATE_DIR >/dev/null 2>&1 || true
         echo -e "${gl_lv}已删除备份: ${BACKUP_DIR}${gl_bai}"
     }
 
@@ -31895,18 +32125,21 @@ connect_and_select_share() {
     echo -e "${gl_huang}>>> 输入服务器信息${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     local mf_conn_chosen=0 mf_conn_user="" mf_conn_pass="" mf_conn_auth="password"
+    local def_smb_ip
+    def_smb_ip=$(mf_pref_get LAST_SMB_IP "")
     if mf_conn_pick_defaults; then
         server_ip="$MF_PICK_IP"
         mf_conn_user="$MF_PICK_USER"
         mf_conn_pass="$MF_PICK_SECRET"
         mf_conn_auth="$MF_PICK_AUTH"
         mf_conn_chosen=1
+        mf_pref_set LAST_SMB_IP "$server_ip" >/dev/null 2>&1 || true
     fi
 
     while [[ $mf_conn_chosen -eq 0 ]]; do
-        read -r -e -p "$(echo -e "${gl_bai}请输入 Samba 服务器 IP 地址 (${gl_huang}0 ${gl_bai}返回) : ")" server_ip
+        read -r -e -p "$(echo -e "${gl_bai}请输入 Samba 服务器 IP 地址${def_smb_ip:+ [默认: ${def_smb_ip}]} (${gl_huang}0 ${gl_bai}返回) : ")" server_ip
         [[ "$server_ip" == "00" || "$server_ip" == "000" || "$server_ip" == "0000" ]] && exit_script
-        server_ip=$(echo "$server_ip" | xargs)
+        server_ip=$(echo "${server_ip:-$def_smb_ip}" | xargs)
 
         if [[ -z "$server_ip" ]]; then
             log_error "服务器地址不能为空"
@@ -31941,6 +32174,7 @@ connect_and_select_share() {
         break
     done
 
+    mf_pref_set LAST_SMB_IP "$server_ip" >/dev/null 2>&1 || true
     log_info "测试网络连通性 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
     if ping -c 1 -W 2 "$server_ip" &>/dev/null; then
         log_ok "服务器 ${gl_lv}$server_ip${gl_bai} 可达"
@@ -32352,12 +32586,15 @@ mount_cifs_share() {
         MF_SAMBASHARE_CONN_PASS="$MF_PICK_SECRET"
         MF_SAMBASHARE_CONN_AUTH="$MF_PICK_AUTH"
         MF_SAMBASHARE_CONN_CHOSEN=1
+        mf_pref_set LAST_SMB_IP "$server_ip" >/dev/null 2>&1 || true
     fi
 
+    local def_smb_ip
+    def_smb_ip=$(mf_pref_get LAST_SMB_IP "")
     while [[ $MF_SAMBASHARE_CONN_CHOSEN -eq 0 ]]; do
-        read -r -e -p "$(echo -e "${gl_bai}请输入 Samba 服务器 IP 地址 (${gl_huang}0 ${gl_bai}返回) : ")" server_ip
+        read -r -e -p "$(echo -e "${gl_bai}请输入 Samba 服务器 IP 地址${def_smb_ip:+ [默认: ${def_smb_ip}]} (${gl_huang}0 ${gl_bai}返回) : ")" server_ip
         [[ "$server_ip" == "00" || "$server_ip" == "000" || "$server_ip" == "0000" ]] && exit_script
-        server_ip=$(echo "$server_ip" | xargs) # 去除首尾空格
+        server_ip=$(echo "${server_ip:-$def_smb_ip}" | xargs) # 去除首尾空格
 
         if [[ -z "$server_ip" ]]; then
             log_error "服务器地址不能为空"
@@ -32377,6 +32614,7 @@ mount_cifs_share() {
         break
     done
 
+    mf_pref_set LAST_SMB_IP "$server_ip" >/dev/null 2>&1 || true
     log_info "测试网络连通性 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
     if ping -c 1 -W 2 "$server_ip" &>/dev/null; then
         log_ok "服务器 ${gl_huang}$server_ip${gl_bai} 可达"
@@ -41694,14 +41932,41 @@ linux_tg_bot_monitor() {
         cd ~ || return
         mf_pkg_install nano tmux bc jq
         check_crontab_installed
+        local tg_token="" tg_chat_id="" _tg_in=""
+        mf_tg_env_read >/dev/null 2>&1 || true
+        tg_token="${MF_TG_BOT_TOKEN:-}"
+        tg_chat_id="${MF_TG_CHAT_ID:-}"
         if [ -f ~/TG-check-notify.sh ]; then
             chmod +x ~/TG-check-notify.sh
-            nano ~/TG-check-notify.sh
         else
             curl -sS -O "${gh_proxy}raw.githubusercontent.com/kejilion/sh/main/TG-check-notify.sh"
             chmod +x ~/TG-check-notify.sh
-            nano ~/TG-check-notify.sh
         fi
+        [[ -z "$tg_token" ]] && tg_token=$(grep -E '^TELEGRAM_BOT_TOKEN=' ~/TG-check-notify.sh 2>/dev/null | head -n1 | sed "s/^TELEGRAM_BOT_TOKEN=//; s/^['\"]//; s/['\"]$//")
+        [[ -z "$tg_chat_id" ]] && tg_chat_id=$(grep -E '^CHAT_ID=' ~/TG-check-notify.sh 2>/dev/null | head -n1 | sed "s/^CHAT_ID=//; s/^['\"]//; s/['\"]$//")
+        echo -e "${gl_bai}Telegram 通知配置（保存到 ${gl_huang}$(mf_tg_env_file)${gl_bai}）${gl_bai}"
+        read -r -e -p "$(echo -e "${gl_bai}Telegram Bot Token${tg_token:+ [默认: 已保存/已检测]}: ")" _tg_in
+        [[ "$_tg_in" == "0" ]] && return 1
+        tg_token="${_tg_in:-$tg_token}"
+        read -r -e -p "$(echo -e "${gl_bai}Telegram Chat ID${tg_chat_id:+ [默认: ${tg_chat_id}]}: ")" _tg_in
+        [[ "$_tg_in" == "0" ]] && return 1
+        tg_chat_id="${_tg_in:-$tg_chat_id}"
+        if [[ -n "$tg_token" && -n "$tg_chat_id" ]]; then
+            mf_tg_env_save "$tg_token" "$tg_chat_id" || log_warn "TG 配置保存失败（继续使用脚本内配置）"
+            if grep -q '^TELEGRAM_BOT_TOKEN=' ~/TG-check-notify.sh 2>/dev/null; then
+                sed -i "s|^TELEGRAM_BOT_TOKEN=.*|TELEGRAM_BOT_TOKEN='${tg_token}'|" ~/TG-check-notify.sh
+            else
+                sed -i "1a TELEGRAM_BOT_TOKEN='${tg_token}'" ~/TG-check-notify.sh
+            fi
+            if grep -q '^CHAT_ID=' ~/TG-check-notify.sh 2>/dev/null; then
+                sed -i "s|^CHAT_ID=.*|CHAT_ID='${tg_chat_id}'|" ~/TG-check-notify.sh
+            else
+                sed -i "2a CHAT_ID='${tg_chat_id}'" ~/TG-check-notify.sh
+            fi
+        else
+            log_warn "未提供完整 TG 配置，保留脚本现有配置"
+        fi
+        nano ~/TG-check-notify.sh
         tmux kill-session -t TG-check-notify >/dev/null 2>&1
         tmux new -d -s TG-check-notify "~/TG-check-notify.sh"
         crontab -l | grep -v '~/TG-check-notify.sh' | mf_crontab_install >/dev/null 2>&1
@@ -41711,8 +41976,14 @@ linux_tg_bot_monitor() {
         ) | mf_crontab_install >/dev/null 2>&1
 
         curl -sS -O "${gh_proxy}raw.githubusercontent.com/kejilion/sh/main/TG-SSH-check-notify.sh" >/dev/null 2>&1
-        sed -i "3i$(grep '^TELEGRAM_BOT_TOKEN=' ~/TG-check-notify.sh)" TG-SSH-check-notify.sh >/dev/null 2>&1
-        sed -i "4i$(grep '^CHAT_ID=' ~/TG-check-notify.sh)" TG-SSH-check-notify.sh
+        sed -i '/^TELEGRAM_BOT_TOKEN=/d;/^CHAT_ID=/d' TG-SSH-check-notify.sh >/dev/null 2>&1
+        if [[ -n "$tg_token" && -n "$tg_chat_id" ]]; then
+            sed -i "3i TELEGRAM_BOT_TOKEN='${tg_token}'" TG-SSH-check-notify.sh >/dev/null 2>&1
+            sed -i "4i CHAT_ID='${tg_chat_id}'" TG-SSH-check-notify.sh >/dev/null 2>&1
+        else
+            sed -i "3i$(grep '^TELEGRAM_BOT_TOKEN=' ~/TG-check-notify.sh | head -n1)" TG-SSH-check-notify.sh >/dev/null 2>&1
+            sed -i "4i$(grep '^CHAT_ID=' ~/TG-check-notify.sh | head -n1)" TG-SSH-check-notify.sh >/dev/null 2>&1
+        fi
         chmod +x ~/TG-SSH-check-notify.sh
 
         if ! grep -q 'bash ~/TG-SSH-check-notify.sh' ~/.profile >/dev/null 2>&1; then
@@ -42489,9 +42760,11 @@ mf_gh_proxy_menu() {
 # 管理 $MF_STATE_DIR 下的状态文件（数量以 MF_STATE_FILES_META 为准），遵循 N06–N09 / N30 / N72
 # MF_STATE_FILES_META 五段格式: 名称|期望权限|字段格式|用途|脱敏规则
 # 脱敏规则: none 明文 / field:N 按 | 分段掩码第 N 段 / password= 掩码该前缀行
-#           dir:deny 目录禁止明文查看 / head:N 仅显示前 N 行 / key:K 掩码指定键值
+#           dir:deny 目录禁止明文查看 / dir:list 目录仅列清单 / head:N 仅显示前 N 行 / key:K 掩码指定键值（逗号分隔）
+# 绝对路径与 ~/ 开头路径为外部凭据只读检测项：仅巡检/脱敏查看，不自动修复、不打包复制
+#           space:N 按空白分段掩码第 N 段（用于旧格式兼容）
 MF_STATE_FILES_META=(
-    "paths.conf|600|KEY=VALUE|全局路径配置（BACKUP_ROOT / COMPOSE_ROOT）|none"
+    "paths.conf|600|KEY=VALUE|全局路径配置（BACKUP_ROOT / COMPOSE_ROOT / SYSTEM_BACKUP_ROOT）|none"
     "bark/|700|配置子目录|Bark 通知配置专用子目录|dir:deny"
     "bark/docker_bark.env|600|KEY=VALUE（BARK_*）|Docker Bark 通知专用配置|key:BARK_KEY"
     "bark/compose_bark.env|600|KEY=VALUE（BARK_* / COMPOSE_DIR）|Compose Bark 通知专用配置|key:BARK_KEY"
@@ -42513,17 +42786,29 @@ MF_STATE_FILES_META=(
     "nginx/nginx-ssl.conf|600|KEY=VALUE（MF_SSL_* / MF_PROXY_*）|Nginx 反代上次证书、端口与后端网段|none"
     "nginx/nginx-port.conf|600|KEY=VALUE（服务名=后端端口）|Nginx 反代后端端口记忆（优先于内置预设）|none"
     "nginx/nginx-compose.conf|600|KEY=VALUE（MF_DOMAIN_PAIRS 多组：域名+端口，用分号分隔；MF_COMPOSE_ROLE 本机角色；MF_SSL_* 基础域名/端口；服务名=基础域名+端口）|Compose 公网基础域名多组、角色与项目映射|none"
+    "nginx/cf-purge-cache.conf|600|API_TOKEN EMAIL ZONE_IDS|Cloudflare 缓存清理凭据（旧路径自动迁移）|space:1"
     "nginx/|700|状态子目录|Nginx 反代持久化配置目录|dir:deny"
+    "frp/|700|FRP 配置目录|FRP frps/frpc 状态配置目录（兼容 /home/frp）|dir:deny"
+    "frp/frps.toml|600|TOML|FRP 服务端配置（token / 面板密码脱敏）|key:token,dashboard_pwd,dashboard_user"
+    "frp/frpc.toml|600|TOML|FRP 客户端配置（token 可能包含敏感信息）|key:token,auth.token"
+    "notify/|700|通知配置目录|通知脚本配置目录（Telegram 等）|dir:deny"
+    "notify/tg.env|600|KEY=VALUE|Telegram 通知配置（Bot Token/Chat ID）|key:TELEGRAM_BOT_TOKEN,CHAT_ID"
     "git/|700|配置子目录|Git 仓库根目录配置目录|dir:deny"
     "git/gitee.conf|600|KEY=VALUE（GIT_ROOT）|Gitee 仓库根目录|none"
     "git/github.conf|600|KEY=VALUE（GIT_ROOT）|GitHub 仓库根目录|none"
     "git/git_compose.conf|600|KEY=VALUE（GIT_ROOT）|Compose 项目根目录（7/8/22 共用）|none"
     "apps/|700|应用状态根目录|编号与端口记录的上级目录|dir:deny"
     "apps/appno.txt|600|每行一个应用编号|应用市场安装记录（原 /home/docker/appno.txt）|none"
-    "apps/ports/|700|容器名=对外端口|Docker Run 应用端口记录目录（原 /home/docker/*_port.conf）|none"
-    "prefs.conf|600|KEY=VALUE|交互参数记忆（swap 大小、流量阈值、日志行数等，CF API Key 脱敏）|key:CF_API_KEY"
+    "apps/ports/|700|容器名=对外端口|Docker Run 应用端口记录目录（原 /home/docker/*_port.conf）|dir:list"
+    "docker-mirrors.conf|600|每行一个镜像地址（JSON 亦兼容）|Docker 镜像加速自定义列表|none"
+    "prefs.conf|600|KEY=VALUE|交互参数记忆（swap/流量阈值/日志行数/邮箱/FRP地址等，敏感键脱敏）|key:CF_API_KEY,FRP_SERVER_TOKEN,TELEGRAM_BOT_TOKEN"
     "cache/|700|键,值,时间戳|TTL 缓存目录（版本查询、硬件信息）|dir:deny"
     "helpers/|700|脚本文件|脚本托管生成的辅助脚本|dir:deny"
+    "/etc/letsencrypt/cloudflare.ini|600|INI/KEY=VALUE|外部 Cloudflare DNS 凭据（仅检测，不自动修复/不复制）|key:dns_cloudflare_api_token,CF_Key,CF_Email"
+    "~/.acme.sh/account.conf|600|KEY=VALUE|外部 acme.sh 账户凭据（仅检测，不自动修复/不复制）|key:CF_Key,CF_Email"
+    "~/TG-check-notify.sh|700|shell（含 TG 凭据）|外部 TG 监控通知脚本（仅检测，不自动修复/不复制）|key:TELEGRAM_BOT_TOKEN,CHAT_ID"
+    "~/TG-SSH-check-notify.sh|700|shell（含 TG 凭据）|外部 TG SSH 通知脚本（仅检测，不自动修复/不复制）|key:TELEGRAM_BOT_TOKEN,CHAT_ID"
+    "/etc/nginx/config/cf-purge-cache.txt|600|API_TOKEN EMAIL ZONE_IDS|旧版 CF 缓存清理凭据（仅检测，迁移后保留兼容）|space:1"
 )
 
 mf_state_files_stat() {
@@ -42555,7 +42840,11 @@ mf_state_files_list() {
                 done
                 continue
             fi
-            path="$MF_STATE_DIR/$name"
+            case "$name" in
+                /*) path="$name" ;;
+                "~/"*) path="$HOME/${name:2}" ;;
+                *) path="$MF_STATE_DIR/$name" ;;
+            esac
             [[ -e "$path" ]] || continue
             perm=$(mf_state_files_stat "$path" %a)
             size=$(mf_state_files_stat "$path" %s)
@@ -42590,7 +42879,7 @@ mf_state_files_describe() {
     return 0
 }
 
-# 返回选中项编号（1..23），由调用方按 MF_STATE_FILES_META 解析全部字段
+# 返回选中项编号（1..${#MF_STATE_FILES_META[@]}），由调用方按 MF_STATE_FILES_META 解析全部字段
 mf_state_files_pick() {
     mf_state_init || return 1
     local entry name want fmt desc mask i=0 choice
@@ -42616,11 +42905,15 @@ mf_state_files_pick() {
 
 # 按 MF_STATE_FILES_META 第 5 段规则输出文件内容
 mf_state_files_masked_one() {
-    local name="$1" path="$2" rule="${3:-none}" line="" total=0 mask_idx idx segs=() masked="" head_limit=0 mask_keys k
-    if [[ "$rule" == "dir:deny" ]]; then
+    local name="$1" path="$2" rule="${3:-none}" line="" total=0 mask_idx idx segs=() masked="" head_limit=0 mask_keys k k_trim
+    if [[ "$rule" == "dir:deny" || "$rule" == "dir:list" ]]; then
         path="${path%/}"
         [[ -d "$path" ]] || { log_warn "目录不存在: ${path##*/}"; return 1; }
-        echo -e "${gl_huang}>>> 目录内容: ${path}（私钥/凭据内容禁止明文查看）${gl_bai}"
+        if [[ "$rule" == "dir:deny" ]]; then
+            echo -e "${gl_huang}>>> 目录内容: ${path}（仅列清单，敏感内容禁止明文查看）${gl_bai}"
+        else
+            echo -e "${gl_huang}>>> 目录内容: ${path}${gl_bai}"
+        fi
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         ls -la "$path"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -42647,6 +42940,19 @@ mf_state_files_masked_one() {
             done
             printf '%s\n' "$masked"
             ;;
+        space:[0-9]*)
+            mask_idx="${rule#space:}"
+            read -r -a segs <<< "$line"
+            masked=""
+            for (( idx = 1; idx <= ${#segs[@]}; idx++ )); do
+                if (( idx == mask_idx )); then
+                    masked+="${masked:+ }******"
+                else
+                    masked+="${masked:+ }${segs[idx - 1]}"
+                fi
+            done
+            printf '%s\n' "$masked"
+            ;;
         password=*)
             if [[ "$line" == "$rule"* ]]; then
                 printf '%s\n' "${rule}******"
@@ -42661,7 +42967,10 @@ mf_state_files_masked_one() {
         key:*)
             mask_keys="${rule#key:}"
             k="${line%%=*}"
-            if [[ ",${mask_keys}," == *",${k},"* ]]; then
+            # 兼容 TOML / KEY = VALUE / export KEY=VALUE 的空格与前缀
+            k_trim="${k#export }"
+            k_trim="${k_trim//[[:space:]]/}"
+            if [[ ",${mask_keys}," == *",${k_trim},"* ]]; then
                 printf '%s=******\n' "$k"
             else
                 printf '%s\n' "$line"
@@ -42690,7 +42999,13 @@ mf_state_files_view() {
         (( found )) || log_info "暂无 smb_cred_* 凭据文件"
         return 0
     fi
-    mf_state_files_masked_one "$name" "$MF_STATE_DIR/$name" "$mask"
+    local _view_path
+    case "$name" in
+        /*) _view_path="$name" ;;
+        "~/"*) _view_path="$HOME/${name:2}" ;;
+        *) _view_path="$MF_STATE_DIR/$name" ;;
+    esac
+    mf_state_files_masked_one "$name" "$_view_path" "$mask"
 }
 
 mf_state_files_paths_edit() {
@@ -42744,7 +43059,7 @@ mf_state_files_permissions() {
     local fix="${1:-0}"
     mf_state_init || return 1
     command -v stat &>/dev/null || { log_error "缺少 stat 命令，无法执行权限巡检"; return 127; }
-    local entry name want fmt desc mask path cur bad=0 fixed=0 f
+    local entry name want fmt desc mask path cur bad=0 fixed=0 ext_bad=0 f
     echo -e ""
     echo -e "${gl_huang}>>> 权限巡检${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -42765,12 +43080,22 @@ mf_state_files_permissions() {
     for entry in "${MF_STATE_FILES_META[@]}"; do
         IFS='|' read -r name want fmt desc mask <<< "$entry"
         [[ "$name" == "smb_cred_<IP>" ]] && continue
-        path="$MF_STATE_DIR/$name"
+        case "$name" in
+            /*) path="$name" ;;
+            "~/"*) path="$HOME/${name:2}" ;;
+            *) path="$MF_STATE_DIR/$name" ;;
+        esac
         [[ -e "$path" ]] || continue
         cur=$(mf_state_files_stat "$path" %a)
         [[ "$cur" == "$want" ]] && continue
         (( bad += 1 ))
         echo -e "  ${gl_hong}[异常]${gl_bai} ${gl_huang}${name}${gl_bai} 当前 ${cur:-未知}，期望 ${want}"
+        # D2a: 外部凭据路径仅检测，不自动修改
+        if [[ "$name" == /* || "$name" == "~/"* ]]; then
+            (( ext_bad += 1 ))
+            echo -e "  ${gl_hui}外部路径仅检测，不自动修复${gl_bai}"
+            continue
+        fi
         if [[ "$fix" == "1" ]]; then
             if chmod "$want" "$path" 2>/dev/null; then
                 (( fixed += 1 ))
@@ -42801,10 +43126,10 @@ mf_state_files_permissions() {
         return 0
     fi
     if [[ "$fix" == "1" ]]; then
-        log_ok "权限巡检完成：发现 ${bad} 项异常，已修复 ${fixed} 项"
+        log_ok "权限巡检完成：发现 ${bad} 项异常，已修复 ${fixed} 项${ext_bad:+（外部路径 ${ext_bad} 项仅检测）}"
         return 0
     fi
-    log_warn "权限巡检发现 ${bad} 项异常"
+    log_warn "权限巡检发现 ${bad} 项异常${ext_bad:+（其中外部路径 ${ext_bad} 项仅检测）}"
     return 1
 }
 
@@ -42814,8 +43139,10 @@ mf_state_files_clean_tmp() {
     local f confirm n=0
     while IFS= read -r -d '' f; do
         tmp_files+=("$f")
-    done < <(find "$MF_STATE_DIR" -maxdepth 2 -type f \
-        \( -name '.paths.*' -o -name '.gh_candidates.*' -o -name '.gh_proxy.*' -o -name 'nginx-ssl.conf.*' -o -name 'nginx-port.conf.*' -o -name 'nginx-compose.conf.*' -o -name 'compose-domain.conf.*' \) -print0 2>/dev/null)
+    done < <(find "$MF_STATE_DIR" -maxdepth 3 -type f \
+        \( -name '.paths.*' -o -name '.gh_candidates.*' -o -name '.gh_proxy.*' \
+           -o -name '*.conf.??????' -o -name '*.toml.??????' -o -name '*.env.??????' \
+           -o -name 'nginx-ssl.conf.*' -o -name 'nginx-port.conf.*' -o -name 'nginx-compose.conf.*' -o -name 'compose-domain.conf.*' \) -print0 2>/dev/null)
     if (( ${#tmp_files[@]} == 0 )); then
         log_ok "未发现临时残留文件"
         return 0
@@ -42852,10 +43179,13 @@ mf_state_files_menu() {
         for entry in "${MF_STATE_FILES_META[@]}"; do
             IFS='|' read -r name _ <<< "$entry"
             [[ "$name" == "smb_cred_<IP>" ]] && continue
-            [[ -e "$MF_STATE_DIR/$name" ]] && (( present += 1 ))
+            case "$name" in /*) _p="$name";; "~/"*) _p="$HOME/${name:2}";; *) _p="$MF_STATE_DIR/$name";; esac
+            [[ -e "$_p" ]] && (( present += 1 ))
         done
-        tmp_count=$(find "$MF_STATE_DIR" -maxdepth 2 -type f \
-            \( -name '.paths.*' -o -name '.gh_candidates.*' -o -name '.gh_proxy.*' -o -name 'nginx-ssl.conf.*' -o -name 'nginx-port.conf.*' -o -name 'nginx-compose.conf.*' -o -name 'compose-domain.conf.*' \) 2>/dev/null | wc -l)
+        tmp_count=$(find "$MF_STATE_DIR" -maxdepth 3 -type f \
+            \( -name '.paths.*' -o -name '.gh_candidates.*' -o -name '.gh_proxy.*' \
+               -o -name '*.conf.??????' -o -name '*.toml.??????' -o -name '*.env.??????' \
+               -o -name 'nginx-ssl.conf.*' -o -name 'nginx-port.conf.*' -o -name 'nginx-compose.conf.*' -o -name 'compose-domain.conf.*' \) 2>/dev/null | wc -l)
         echo -e "${gl_bai}状态目录: ${gl_lv}${MF_STATE_DIR}${gl_bai}"
         echo -e "${gl_bai}已登记文件: ${gl_lv}${present}${gl_bai}/${gl_lv}$(( ${#MF_STATE_FILES_META[@]} - 1 ))${gl_bai}    ${gl_bai}临时残留: ${gl_hui}${tmp_count}${gl_bai}"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -42926,13 +43256,14 @@ mf_state_files_menu() {
             read -r -e -p "$(echo -e "${gl_bai}备份包路径 (回车使用默认，${gl_huang}0${gl_bai} 取消): ")" out || return 130
             [[ "$out" == "00" || "$out" == "000" || "$out" == "0000" ]] && exit_script
             [[ "$out" == "0" ]] && { log_warn "已取消"; continue; }
-            local with_nginx=""
+            local with_nginx="" with_nginx_config="" with_frp="" args=()
             read -r -e -p "$(echo -e "${gl_bai}同时打包 ${gl_huang}/etc/nginx/conf.d${gl_bai}? (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}，默认N): ")" with_nginx || return 130
-            if [[ "$with_nginx" =~ ^[Yy]$ ]]; then
-                mf_state_backup --with-nginx "${out:-}"
-            else
-                mf_state_backup "${out:-}"
-            fi
+            read -r -e -p "$(echo -e "${gl_bai}同时打包 ${gl_huang}/etc/nginx/config${gl_bai} (含 CF 凭据等)? (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}，默认N): ")" with_nginx_config || return 130
+            read -r -e -p "$(echo -e "${gl_bai}同时打包 ${gl_huang}$(mf_frp_dir)${gl_bai} (FRP 运行配置，兼容/home/frp)? (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}，默认N): ")" with_frp || return 130
+            [[ "$with_nginx" =~ ^[Yy]$ ]] && args+=(--with-nginx)
+            [[ "$with_nginx_config" =~ ^[Yy]$ ]] && args+=(--with-nginx-config)
+            [[ "$with_frp" =~ ^[Yy]$ ]] && args+=(--with-frp)
+            mf_state_backup "${args[@]}" "${out:-}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
             ;;
@@ -52233,8 +52564,63 @@ git_status() {
 }
 
 # 个人Docker镜像加速
+mf_docker_mirrors_conf() { printf '%s/docker-mirrors.conf' "$MF_STATE_DIR"; }
+
+mf_docker_mirrors_save() {
+    # $1: JSON 数组字符串，如 ["https://...","https://..."]
+    local json="$1" conf tmp line
+    [[ -n "$json" ]] || return 2
+    mf_state_init || return 1
+    conf=$(mf_docker_mirrors_conf)
+    tmp=$(mktemp "${conf}.XXXXXX") || return 1
+    # 优先用 jq 规范化输出；无 jq 时做简单解析（兼容最小依赖）
+    if command -v jq &>/dev/null; then
+        printf '%s' "$json" | jq -r '.[]' 2>/dev/null >"$tmp" || { rm -f "$tmp"; return 1; }
+    else
+        printf '%s' "$json" | tr ',' '\n' | sed -E 's/^[[:space:]]*\[?[[:space:]]*"?//; s/"?[[:space:]]*\]?[[:space:]]*$//' | awk 'NF' >"$tmp"
+    fi
+    if ! grep -q '[^[:space:]]' "$tmp" 2>/dev/null; then
+        rm -f "$tmp"
+        return 1
+    fi
+    mv -f "$tmp" "$conf" && chmod 600 "$conf" 2>/dev/null
+}
+
+mf_docker_mirrors_load_json() {
+    local conf line out="" sep=""
+    conf=$(mf_docker_mirrors_conf)
+    [[ -r "$conf" ]] || return 1
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        line="${line%%#*}"
+        line="$(printf '%s' "$line" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')"
+        [[ -z "$line" ]] && continue
+        # 兼容旧格式：整行 JSON 数组
+        if [[ "$line" == \[* ]]; then
+            printf '%s' "$line"
+            return 0
+        fi
+        out+="${sep}\"${line}\""
+        sep=","
+    done < "$conf"
+    [[ -n "$out" ]] || return 1
+    printf '[%s]' "$out"
+}
+
+mf_docker_mirrors_show_saved() {
+    local conf count
+    conf=$(mf_docker_mirrors_conf)
+    if [[ ! -r "$conf" ]]; then
+        echo -e "  ${gl_hui}(暂无保存的自定义镜像列表)${gl_bai}"
+        return 0
+    fi
+    count=$(grep -Ev '^[[:space:]]*(#|$)' "$conf" 2>/dev/null | wc -l | awk '{print $1}')
+    echo -e "  ${gl_lv}已保存${gl_bai} ${count} 条: ${gl_huang}${conf}${gl_bai}"
+    grep -Ev '^[[:space:]]*(#|$)' "$conf" 2>/dev/null | sed 's/^/    - /'
+}
+
 set_mirrors() {
     local mirrors="$1"
+    local save_custom="${2:-0}"
     mf_pkg_install jq || return 1
 
     local tmp
@@ -52243,7 +52629,15 @@ set_mirrors() {
 
     sudo jq --argjson m "$mirrors" '.["registry-mirrors"] = $m' /etc/docker/daemon.json | sudo tee "$tmp" >/dev/null &&
         sudo mv "$tmp" /etc/docker/daemon.json
-    sudo systemctl restart docker
+    if ! sudo systemctl restart docker; then
+        rm -f "$tmp" 2>/dev/null
+        log_error "Docker 重启失败，镜像加速配置可能未生效"
+        return 1
+    fi
+    # 仅在显式指定时保存为“自定义镜像列表”
+    if [[ "$save_custom" == "1" ]]; then
+        mf_docker_mirrors_save "$mirrors" >/dev/null 2>&1 || true
+    fi
     log_ok "镜像加速已切换并重启 Docker！"
 }
 
@@ -52671,13 +53065,17 @@ docker_mirror_menu() {
             echo -e "${gl_zi}>>> 解析到KSpeeder服务器${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             ip=""
+            local def_ip
+            def_ip=$(mf_pref_get LAST_KSPEEDER_IP "")
             if mf_conn_pick_defaults; then
                 ip="$MF_PICK_IP"
             fi
-            [[ -z "$ip" ]] && read -r -e -p "$(echo -e "请输入KSpeeder服务器 ${gl_huang}IP${gl_bai} [${gl_huang}0${gl_bai}=返回]：")" ip
+            [[ -z "$ip" ]] && read -r -e -p "$(echo -e "请输入KSpeeder服务器 ${gl_huang}IP${gl_bai}${def_ip:+ [默认: ${def_ip}]} [${gl_huang}0${gl_bai}=返回]：")" ip
             [[ "$ip" == "00" || "$ip" == "000" || "$ip" == "0000" ]] && exit_script
+            ip="${ip:-$def_ip}"
 
             [ "$ip" = "0" ] && { cancel_return "Docker 镜像加速"; return 1; }
+            [[ -n "$ip" ]] && mf_pref_set LAST_KSPEEDER_IP "$ip" >/dev/null 2>&1 || true
 
             if [[ -n "$ip" ]]; then
                 line="$ip registry.linkease.net"
@@ -52748,15 +53146,29 @@ docker_mirror_menu() {
             echo -e ""
             echo -e "${gl_zi}>>> 自定义镜像${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            read -r -e -p "请输入镜像地址（多个用空格分隔，直接回车或输入 0 取消）: " -a arr
-            [[ ${arr[0]} == "0" ]] || [[ -z "$(echo "${arr[*]}" | xargs)" ]] && {
-                log_warn "${gl_huang}未输入任何地址，已取消修改${gl_bai}"
+            mf_docker_mirrors_show_saved
+            echo -e "${gl_hui}提示: 直接回车可复用已保存列表；输入新地址将覆盖保存${gl_bai}"
+            read -r -e -p "请输入镜像地址（多个用空格分隔，回车=复用已保存，0=取消）: " -a arr
+            if [[ "${arr[0]}" == "0" ]]; then
+                log_warn "${gl_huang}已取消修改${gl_bai}"
                 echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                 break_end
                 continue
-            }
+            fi
+            if [[ -z "$(echo "${arr[*]}" | xargs)" ]]; then
+                local saved_json
+                saved_json=$(mf_docker_mirrors_load_json 2>/dev/null) || saved_json=""
+                if [[ -n "$saved_json" ]]; then
+                    set_mirrors "$saved_json" 1
+                else
+                    log_warn "${gl_huang}未输入地址且没有已保存列表，已取消修改${gl_bai}"
+                fi
+                echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+                break_end
+                continue
+            fi
             printf -v json '"%s",' "${arr[@]}"
-            set_mirrors "[${json%,}]"
+            set_mirrors "[${json%,}]" 1
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
             ;;
@@ -62126,10 +62538,14 @@ mf_acme_install() {
         log_ok "acme.sh 已安装：$("$acme_bin" --version 2>/dev/null | head -n1)"
         return 0
     fi
-    local email tmp
-    read -r -e -p "$(echo -e "${gl_bai}请输入 ACME 账户邮箱 (${gl_huang}0${gl_bai}返回): ")" email || return 130
+    local email tmp email_def
+    email_def=$(mf_pref_get ACME_EMAIL "")
+    read -r -e -p "$(echo -e "${gl_bai}请输入 ACME 账户邮箱${email_def:+ [默认: ${email_def}]} (${gl_huang}0${gl_bai}返回): ")" email || return 130
     [[ "$email" == "00" || "$email" == "000" || "$email" == "0000" ]] && exit_script
-    [[ -z "$email" || "$email" == "0" ]] && return 3
+    [[ "$email" == "0" ]] && return 3
+    email="${email:-$email_def}"
+    [[ -z "$email" ]] && return 3
+    mf_pref_set ACME_EMAIL "$email" >/dev/null 2>&1 || true
     command -v curl &>/dev/null || { log_error "未找到 curl，无法下载安装脚本"; return 1; }
     tmp=$(mktemp) || { log_error "创建临时文件失败"; return 1; }
     if ! mf_curl_download "$tmp" "https://get.acme.sh"; then
@@ -62161,13 +62577,19 @@ mf_acme_cf_credentials() {
     mf_ui_section "配置 Cloudflare DNS API (acme.sh)"
     mf_is_root || { log_error "该操作需要 root 权限"; return 1; }
     mf_acme_bin >/dev/null || { log_error "未安装 acme.sh，请先按 1 安装"; return 1; }
-    local cf_key cf_email tmp account_conf="$HOME/.acme.sh/account.conf"
+    local cf_key cf_email tmp account_conf="$HOME/.acme.sh/account.conf" cf_email_def
     log_info "请准备 Cloudflare API Token（权限 Zone - DNS - Edit）与账户邮箱"
     read -r -e -p "$(echo -e "${gl_bai}请输入 Cloudflare API Token (${gl_huang}0${gl_bai}返回): ")" cf_key || return 130
     [[ "$cf_key" == "00" || "$cf_key" == "000" || "$cf_key" == "0000" ]] && exit_script
     [[ -z "$cf_key" || "$cf_key" == "0" ]] && return 3
-    read -r -e -p "$(echo -e "${gl_bai}请输入 Cloudflare 账户邮箱 (${gl_huang}0${gl_bai}返回): ")" cf_email || return 130
-    [[ -z "$cf_email" || "$cf_email" == "0" ]] && return 3
+    cf_email_def=$(mf_pref_get ACME_CF_EMAIL "$(mf_pref_get ACME_EMAIL "")")
+    read -r -e -p "$(echo -e "${gl_bai}请输入 Cloudflare 账户邮箱${cf_email_def:+ [默认: ${cf_email_def}]} (${gl_huang}0${gl_bai}返回): ")" cf_email || return 130
+    [[ "$cf_email" == "00" || "$cf_email" == "000" || "$cf_email" == "0000" ]] && exit_script
+    [[ "$cf_email" == "0" ]] && return 3
+    cf_email="${cf_email:-$cf_email_def}"
+    [[ -z "$cf_email" ]] && return 3
+    mf_pref_set ACME_CF_EMAIL "$cf_email" >/dev/null 2>&1 || true
+    mf_pref_set ACME_EMAIL "$cf_email" >/dev/null 2>&1 || true
     mkdir -p "$HOME/.acme.sh" && chmod 700 "$HOME/.acme.sh" || { log_error "创建目录失败"; return 1; }
     tmp=$(mktemp) || { log_error "创建临时文件失败"; return 1; }
     chmod 600 "$tmp" || { rm -f "$tmp"; log_error "设置权限失败"; return 1; }
@@ -63071,8 +63493,8 @@ mf_ssl_scan_cert_pairs() {
     done
 }
 
-# 21/22 上次选择持久化（证书、外网端口、后端网段/IP）：root 下默认 /root/.mobufan/nginx/nginx-ssl.conf（统一状态层 mf_state）
-# 兼容旧路径 /root/.mobufan/nginx-ssl.conf：首次访问时自动迁移到新路径
+# 21/22 上次选择持久化（证书、外网端口、后端网段/IP）：默认 $(mf_state_dir)/nginx/nginx-ssl.conf（统一状态层 mf_state）
+# 兼容旧路径 $(mf_state_dir)/nginx-ssl.conf：首次访问时自动迁移到新路径
 mf_nginx_ssl_conf_path() {
     local new_conf old_conf
     if [[ -n "${MF_NGINX_SSL_CONF:-}" ]]; then
@@ -71659,38 +72081,65 @@ mf_bark_env_read() {
     return 0
 }
 
+mf_bark_legacy_env_file() {
+    case "$1" in
+        linux)   printf '%s' "/root/.mobufan/bark/linux_bark.env" ;;
+        pve)     printf '%s' "/root/.mobufan/bark/pve_bark.env" ;;
+        docker)  printf '%s' "/root/.mobufan/bark/docker_bark.env" ;;
+        compose) printf '%s' "/root/.mobufan/bark/compose_bark.env" ;;
+        *) return 1 ;;
+    esac
+}
+
+mf_bark_env_migrate() {
+    # 将旧 /root/.mobufan/bark/*.env 迁移到当前状态目录（仅在新文件不存在时）
+    local kind="$1" new_file legacy
+    new_file="${MF_BARK_ENV_FILE:-}"
+    [[ -n "$kind" && -n "$new_file" ]] || return 0
+    legacy=$(mf_bark_legacy_env_file "$kind" 2>/dev/null) || return 0
+    [[ "$legacy" == "$new_file" ]] && return 0
+    [[ -f "$new_file" ]] && return 0
+    [[ -f "$legacy" ]] || return 0
+    mkdir -p "$(dirname "$new_file")" 2>/dev/null || return 0
+    cp -f "$legacy" "$new_file" 2>/dev/null || return 0
+    chmod 600 "$new_file" 2>/dev/null || true
+    [[ "${MF_QUIET:-0}" == "1" ]] || printf '%s\n' "已迁移旧 Bark 配置: $legacy -> $new_file" >&2
+    return 0
+}
+
 mf_bark_kind_config() {
     MF_BARK_KIND="$1"
     case "$1" in
         linux)
-            MF_BARK_ENV_FILE="/root/.mobufan/bark/linux_bark.env"
+            MF_BARK_ENV_FILE="$MF_STATE_DIR/bark/linux_bark.env"
             MF_BARK_SCRIPT="/usr/local/bin/linux_bark_inst.sh"
             MF_BARK_INST_NAME="linux_bark_inst.sh"
             MF_BARK_CRON_MARK="# cmdbox-linux-bark-status"
             MF_BARK_CRON_LOG="/var/log/linux_bark_cron.log"
             ;;
         pve)
-            MF_BARK_ENV_FILE="/root/.mobufan/bark/pve_bark.env"
+            MF_BARK_ENV_FILE="$MF_STATE_DIR/bark/pve_bark.env"
             MF_BARK_SCRIPT="/usr/local/bin/pve_bark_inst.sh"
             MF_BARK_INST_NAME="pve_bark_inst.sh"
             MF_BARK_CRON_MARK="# cmdbox-pve-bark-status"
             MF_BARK_CRON_LOG="/var/log/pve_bark_inst.log"
             ;;
         docker)
-            MF_BARK_ENV_FILE="/root/.mobufan/bark/docker_bark.env"
+            MF_BARK_ENV_FILE="$MF_STATE_DIR/bark/docker_bark.env"
             MF_BARK_SCRIPT="/usr/local/bin/docker_bark_inst.sh"
             MF_BARK_INST_NAME="docker_bark_inst.sh"
             MF_BARK_CRON_MARK="# cmdbox-docker-bark-status"
             MF_BARK_CRON_LOG="/var/log/docker_bark_inst.log"
             ;;
         compose)
-            MF_BARK_ENV_FILE="/root/.mobufan/bark/compose_bark.env"
+            MF_BARK_ENV_FILE="$MF_STATE_DIR/bark/compose_bark.env"
             MF_BARK_SCRIPT="/usr/local/bin/compose_bark_inst.sh"
             MF_BARK_INST_NAME="compose_bark_inst.sh"
             MF_BARK_CRON_MARK="# cmdbox-compose-bark-status"
             MF_BARK_CRON_LOG="/var/log/compose_bark_inst.log"
             ;;
     esac
+    mf_bark_env_migrate "$MF_BARK_KIND" || true
 }
 
 mf_bark_confirm() {
@@ -71762,8 +72211,8 @@ mf_docker_bark_inst_source() {
 #   BARK_SERVER           Bark 服务器地址
 #   BARK_KEY              Bark 设备 Key
 #   BARK_ICON             通知图标 URL
-#   BARK_ENV_FILE         配置文件路径 (默认 /root/.mobufan/bark/docker_bark.env)
-# 配置文件: /root/.mobufan/bark/docker_bark.env  (BARK_SERVER / BARK_KEY / BARK_ICON)
+#   BARK_ENV_FILE         配置文件路径 (默认 $STATE_DIR_DEFAULT/bark/docker_bark.env)
+# 配置文件: $STATE_DIR_DEFAULT/bark/docker_bark.env  (BARK_SERVER / BARK_KEY / BARK_ICON)
 #           只有交互输入的值才会写入文件；环境变量为临时覆盖
 # 可 source 后调用: check_docker_container_status [容器名或ID ...]
 # =============================================================================
@@ -71772,7 +72221,10 @@ set -uo pipefail
 
 # ---------- 全局默认值（幂等赋值） ----------
 BARK_SERVER_DEFAULT="${BARK_SERVER_DEFAULT:-https://api.day.app}"
-BARK_ENV_FILE_DEFAULT="${BARK_ENV_FILE_DEFAULT:-/root/.mobufan/bark/docker_bark.env}"
+STATE_DIR_DEFAULT="${MF_STATE_DIR:-$HOME/.mobufan}"
+BARK_ENV_FILE_DEFAULT="${BARK_ENV_FILE_DEFAULT:-${BARK_ENV_FILE:-$STATE_DIR_DEFAULT/bark/docker_bark.env}}"
+# 兼容旧路径
+[[ -f "$BARK_ENV_FILE_DEFAULT" ]] || { _old="/root/.mobufan/bark/docker_bark.env"; [[ -f "$_old" ]] && BARK_ENV_FILE_DEFAULT="$_old"; }
 GROUP_NAME_DEFAULT="${GROUP_NAME_DEFAULT:-docker-status}"
 
 # ---------- 配置文件保存 ----------
@@ -72160,8 +72612,8 @@ mf_compose_bark_inst_source() {
 #   BARK_SERVER           Bark 服务器地址
 #   BARK_KEY              Bark 设备 Key
 #   BARK_ICON             通知图标 URL
-#   BARK_ENV_FILE         配置文件路径 (默认 /root/.mobufan/bark/compose_bark.env)
-# 配置文件: /root/.mobufan/bark/compose_bark.env  (BARK_SERVER / BARK_KEY / BARK_ICON / COMPOSE_DIR)
+#   BARK_ENV_FILE         配置文件路径 (默认 $STATE_DIR_DEFAULT/bark/compose_bark.env)
+# 配置文件: $STATE_DIR_DEFAULT/bark/compose_bark.env  (BARK_SERVER / BARK_KEY / BARK_ICON / COMPOSE_DIR)
 #           只有交互输入的值才会写入文件；环境变量/传参为临时覆盖
 # 扫描范围: 指定目录的深度 1 和 2 (根目录直接文件 + 一级子目录)
 # =============================================================================
@@ -72170,7 +72622,10 @@ set -uo pipefail
 
 # ---------- 全局默认值（幂等赋值） ----------
 BARK_SERVER_DEFAULT="${BARK_SERVER_DEFAULT:-https://api.day.app}"
-BARK_ENV_FILE_DEFAULT="${BARK_ENV_FILE_DEFAULT:-/root/.mobufan/bark/compose_bark.env}"
+STATE_DIR_DEFAULT="${MF_STATE_DIR:-$HOME/.mobufan}"
+BARK_ENV_FILE_DEFAULT="${BARK_ENV_FILE_DEFAULT:-${BARK_ENV_FILE:-$STATE_DIR_DEFAULT/bark/compose_bark.env}}"
+# 兼容旧路径
+[[ -f "$BARK_ENV_FILE_DEFAULT" ]] || { _old="/root/.mobufan/bark/compose_bark.env"; [[ -f "$_old" ]] && BARK_ENV_FILE_DEFAULT="$_old"; }
 GROUP_NAME_DEFAULT="${GROUP_NAME_DEFAULT:-docker-status}"
 
 # 结果回传变量（避免子 shell 丢失 local）
@@ -72962,7 +73417,10 @@ mf_pve_bark_inst_source() {
 set -uo pipefail
 
 BARK_SERVER_DEFAULT="${BARK_SERVER_DEFAULT:-https://api.day.app}"
-BARK_ENV_FILE_DEFAULT="${BARK_ENV_FILE_DEFAULT:-/root/.mobufan/bark/pve_bark.env}"
+STATE_DIR_DEFAULT="${MF_STATE_DIR:-$HOME/.mobufan}"
+BARK_ENV_FILE_DEFAULT="${BARK_ENV_FILE_DEFAULT:-${BARK_ENV_FILE:-$STATE_DIR_DEFAULT/bark/pve_bark.env}}"
+# 兼容旧路径
+[[ -f "$BARK_ENV_FILE_DEFAULT" ]] || { _old="/root/.mobufan/bark/pve_bark.env"; [[ -f "$_old" ]] && BARK_ENV_FILE_DEFAULT="$_old"; }
 GROUP_NAME_DEFAULT="${GROUP_NAME_DEFAULT:-pve-status}"
 PVE_NODE="${PVE_NODE:-$(hostname -s 2>/dev/null || hostname)}"
 
@@ -73397,7 +73855,18 @@ mf_pve_bark_menu() {
 }
 
 
-MF_LINUX_CONF_DEFAULT="${LINUX_CONF_DEFAULT:-/root/.mobufan/linux_bark.conf}"
+mf_linux_bark_conf_migrate() {
+    local new_conf="$MF_STATE_DIR/linux_bark.conf" old_conf="/root/.mobufan/linux_bark.conf"
+    [[ -f "$new_conf" ]] && return 0
+    [[ -f "$old_conf" ]] || return 0
+    mkdir -p "$(dirname "$new_conf")" 2>/dev/null || return 0
+    cp -f "$old_conf" "$new_conf" 2>/dev/null && chmod 600 "$new_conf" 2>/dev/null || return 0
+    log_info "已迁移旧 Linux Bark 阈值配置: $old_conf -> $new_conf"
+}
+mf_linux_bark_conf_migrate >/dev/null 2>&1 || true
+MF_LINUX_CONF_DEFAULT="${LINUX_CONF_DEFAULT:-$MF_STATE_DIR/linux_bark.conf}"
+# 兼容旧路径作为回退（仅读取场景由具体函数处理）
+[[ -f "$MF_LINUX_CONF_DEFAULT" ]] || { [[ -f "/root/.mobufan/linux_bark.conf" ]] && MF_LINUX_CONF_DEFAULT="/root/.mobufan/linux_bark.conf"; }
 MF_LINUX_STATUS_LOG_DEFAULT="${BARK_STATUS_LOG:-/var/log/linux_bark_status.log}"
 
 mf_linux_bark_inst_source() {
@@ -73406,8 +73875,12 @@ mf_linux_bark_inst_source() {
 set -uo pipefail
 
 BARK_SERVER_DEFAULT="${BARK_SERVER_DEFAULT:-https://api.day.app}"
-BARK_ENV_FILE_DEFAULT="${BARK_ENV_FILE_DEFAULT:-/root/.mobufan/bark/linux_bark.env}"
-LINUX_CONF_DEFAULT="${LINUX_CONF_DEFAULT:-/root/.mobufan/linux_bark.conf}"
+STATE_DIR_DEFAULT="${MF_STATE_DIR:-$HOME/.mobufan}"
+BARK_ENV_FILE_DEFAULT="${BARK_ENV_FILE_DEFAULT:-${BARK_ENV_FILE:-$STATE_DIR_DEFAULT/bark/linux_bark.env}}"
+LINUX_CONF_DEFAULT="${LINUX_CONF_DEFAULT:-$STATE_DIR_DEFAULT/linux_bark.conf}"
+# 兼容旧路径
+[[ -f "$BARK_ENV_FILE_DEFAULT" ]] || { _old="/root/.mobufan/bark/linux_bark.env"; [[ -f "$_old" ]] && BARK_ENV_FILE_DEFAULT="$_old"; }
+[[ -f "$LINUX_CONF_DEFAULT" ]] || { _old="/root/.mobufan/linux_bark.conf"; [[ -f "$_old" ]] && LINUX_CONF_DEFAULT="$_old"; }
 BARK_REPORT_LOG_DEFAULT="${BARK_REPORT_LOG_DEFAULT:-/var/log/linux_bark_status.log}"
 GROUP_NAME_DEFAULT="${GROUP_NAME_DEFAULT:-linux-status}"
 HOST_NAME="${HOST_NAME:-$(hostname -s 2>/dev/null || hostname 2>/dev/null || echo unknown)}"
@@ -74071,8 +74544,8 @@ Linux 系统健康巡检 + Bark 推送
   BARK_SERVER         Bark 服务器地址     (默认 https://api.day.app)
   BARK_KEY            Bark 设备 Key
   BARK_ICON           通知图标 URL
-  BARK_ENV_FILE       Bark 配置文件       (默认 /root/.mobufan/bark/linux_bark.env)
-  LINUX_CONF          阈值配置文件        (默认 /root/.mobufan/linux_bark.conf)
+  BARK_ENV_FILE       Bark 配置文件       (默认 $STATE_DIR_DEFAULT/bark/linux_bark.env)
+  LINUX_CONF          阈值配置文件        (默认 $STATE_DIR_DEFAULT/linux_bark.conf)
   BARK_REPORT_LOG     报告日志路径        (默认 /var/log/linux_bark_status.log)
   GROUP_NAME          Bark 分组名         (默认 linux-status)
 __CMDBOX_LINUX_BARK_USAGE__
@@ -74144,7 +74617,7 @@ mf_linux_bark_thresholds_load() {
 }
 
 mf_linux_bark_show_status() {
-    local env_file="${BARK_ENV_FILE:-${MF_BARK_ENV_FILE:-/root/.mobufan/bark/linux_bark.env}}"
+    local env_file="${BARK_ENV_FILE:-${MF_BARK_ENV_FILE:-$MF_STATE_DIR/bark/linux_bark.env}}"
     local conf="${LINUX_CONF:-$MF_LINUX_CONF_DEFAULT}"
     local status_log="$MF_LINUX_STATUS_LOG_DEFAULT"
     mf_bark_env_read "$env_file"
