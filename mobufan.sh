@@ -1,5 +1,5 @@
 #!/bin/bash
-sh_v="3.0.0"
+sh_v="3.0.1"
 
 # ===== 统一退出码常量（E01）=====
 readonly MF_EXIT_OK=0
@@ -15432,22 +15432,81 @@ mf_render_compose_yaml() {
     return 0
 }
 
+# 把 /home/docker 换成指向 $1 的软链：先整目录搬迁，核对通过后才替换原目录。
+# 任何一步失败都保留原目录不动（绝不先删源），返回 1 让上层知道没搬成。
+mf_docker_dir_link() {
+    # $1 目标目录；$2/$3 只给自测覆盖源目录与备份名，默认 /home/docker、/home/docker1
+    local target="${1:-}" src="${2:-/home/docker}"
+    local legacy="${3:-${src}1}"
+    local nsrc ntar cur
+
+    [ -n "$target" ] || return 1
+
+    # 已是软链：指向目标或已指向别的现存数据盘就尊重现状，只修死链
+    if [ -L "$src" ]; then
+        cur=$(readlink -f "$src" 2>/dev/null)
+        [ -n "$cur" ] && [ -d "$cur" ] && return 0
+        ln -sfn "$target" "$src" 2>/dev/null && return 0
+        return 1
+    fi
+
+    mkdir -p "$target" 2>/dev/null || return 1
+
+    # 源不存在：直接建链
+    if [ ! -e "$src" ]; then
+        ln -sfn "$target" "$src" 2>/dev/null && return 0
+        return 1
+    fi
+
+    # 源是普通文件（历史遗留）：挪进目标后建链，挪失败就不动
+    if [ ! -d "$src" ]; then
+        mv -f "$src" "$target/" 2>/dev/null || return 1
+        ln -sfn "$target" "$src" 2>/dev/null && return 0
+        return 1
+    fi
+
+    # 源是空目录：删空目录后建链
+    if [ -z "$(ls -A "$src" 2>/dev/null)" ]; then
+        rmdir "$src" 2>/dev/null || return 1
+        ln -sfn "$target" "$src" 2>/dev/null && return 0
+        return 1
+    fi
+
+    # 源有数据：先完整拷贝到目标并核对条目数，通过后才把原目录改名备份并建链
+    nsrc=$(find "$src" -mindepth 1 2>/dev/null | wc -l | tr -d ' ')
+    if ! cp -a "$src/." "$target/" 2>/dev/null; then
+        echo -e "${gl_hong}[错误]${gl_bai} /home/docker 搬迁到 $target 失败，已保留原目录，数据未动" >&2
+        return 1
+    fi
+    ntar=$(find "$target" -mindepth 1 2>/dev/null | wc -l | tr -d ' ')
+    if [ "${ntar:-0}" -lt "${nsrc:-0}" ]; then
+        echo -e "${gl_hong}[错误]${gl_bai} /home/docker 搬迁校验不通过（源 ${nsrc} 项 / 目标 ${ntar} 项），已保留原目录，数据未动" >&2
+        return 1
+    fi
+
+    rm -rf "$legacy" 2>/dev/null
+    if ! mv "$src" "$legacy" 2>/dev/null; then
+        echo -e "${gl_hong}[错误]${gl_bai} /home/docker 改名失败，已保留原目录，数据未动" >&2
+        return 1
+    fi
+    if ! ln -sfn "$target" "$src" 2>/dev/null; then
+        mv "$legacy" "$src" 2>/dev/null
+        echo -e "${gl_hong}[错误]${gl_bai} /home/docker 建软链失败，已回滚原目录" >&2
+        return 1
+    fi
+    rm -rf "$legacy" 2>/dev/null
+    return 0
+}
+
 setup_docker_dir() {
 
     mkdir -p /home /home/docker 2>/dev/null
 
+    # 数据盘就位后把 /home/docker 迁到数据盘并软链过去；搬迁失败则保留原目录继续用
     if [ -d "/vol1/1000/" ] && [ ! -d "/vol1/1000/docker" ]; then
-        cp -f /home/docker /home/docker1 2>/dev/null
-        rm -rf /home/docker 2>/dev/null
-        mkdir -p /vol1/1000/docker 2>/dev/null
-        ln -s /vol1/1000/docker /home/docker 2>/dev/null
-    fi
-
-    if [ -d "/volume1/" ] && [ ! -d "/volume1/docker" ]; then
-        cp -f /home/docker /home/docker1 2>/dev/null
-        rm -rf /home/docker 2>/dev/null
-        mkdir -p /volume1/docker 2>/dev/null
-        ln -s /volume1/docker /home/docker 2>/dev/null
+        mf_docker_dir_link "/vol1/1000/docker"
+    elif [ -d "/volume1/" ] && [ ! -d "/volume1/docker" ]; then
+        mf_docker_dir_link "/volume1/docker"
     fi
 
 }
@@ -19338,13 +19397,21 @@ mf_app_state_ready() {
     (( _MF_APP_STATE_READY )) && return 0
     mkdir -p "$MF_APP_STATE_DIR/ports" 2>/dev/null || return 1
     chmod 700 "$MF_APP_STATE_DIR" "$MF_APP_STATE_DIR/ports" 2>/dev/null
-    local legacy="$MF_APP_LEGACY_DIR" reg_new reg_old f base dst
+    local legacy="$MF_APP_LEGACY_DIR" reg_new reg_old f base dst tmp
     reg_new="$MF_APP_STATE_DIR/appno.txt"
     reg_old="$legacy/appno.txt"
+    # 旧注册表迁移：先确认数据已落到新路径，再删旧文件改软链；没搬成就保留旧文件下次重试
     if [[ -f "$reg_old" && ! -L "$reg_old" ]]; then
-        [[ -e "$reg_new" ]] || mv -f "$reg_old" "$reg_new" 2>/dev/null
-        rm -f "$reg_old" 2>/dev/null
-        ln -s "$reg_new" "$reg_old" 2>/dev/null
+        if [[ -e "$reg_new" ]]; then
+            # 新旧都有记录：按行合并去重，一条都不丢
+            tmp=$(mktemp "${reg_new}.XXXXXX" 2>/dev/null) || return 1
+            { cat "$reg_new" 2>/dev/null; cat "$reg_old" 2>/dev/null; } | awk 'NF && !seen[$0]++' >"$tmp" \
+                && mv -f "$tmp" "$reg_new" 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 1; }
+        elif ! mv -f "$reg_old" "$reg_new" 2>/dev/null; then
+            return 1
+        fi
+        chmod 600 "$reg_new" 2>/dev/null
+        rm -f "$reg_old" 2>/dev/null && ln -s "$reg_new" "$reg_old" 2>/dev/null
     fi
     [[ -f "$reg_new" ]] && chmod 600 "$reg_new" 2>/dev/null
     if [[ -d "$legacy" ]]; then
@@ -19353,9 +19420,10 @@ mf_app_state_ready() {
             base="${f##*/}"
             base="${base%_port.conf}"
             dst="$MF_APP_STATE_DIR/ports/${base}.conf"
-            [[ -e "$dst" ]] || mv -f "$f" "$dst" 2>/dev/null
-            rm -f "$f" 2>/dev/null
-            ln -s "$dst" "$f" 2>/dev/null
+            # 目标已存在或搬迁失败：原文件原地保留，绝不在没搬成的情况下删源
+            [[ -e "$dst" ]] && continue
+            mv -f "$f" "$dst" 2>/dev/null || continue
+            rm -f "$f" 2>/dev/null && ln -s "$dst" "$f" 2>/dev/null
         done
     fi
     chmod 600 "$MF_APP_STATE_DIR"/ports/*.conf 2>/dev/null
@@ -42112,8 +42180,33 @@ linux_uninstall_mobufan() {
         clear
         (crontab -l | grep -v "mobufan.sh") | mf_crontab_install
         rm -f /usr/local/bin/m
-        rm /root/mobufan.sh
-        rm -f "$MF_STATE_DIR/license"
+        # 按实际安装位置删脚本本体（现行装到 $HOME/mobufan.sh，兼容历史 /root 位置与 .bak 备份）
+        local sp
+        for sp in "$HOME/mobufan.sh" "$HOME/mobufan.sh.bak" "/root/mobufan.sh" "/root/mobufan.sh.bak"; do
+            [ -d "$sp" ] && continue
+            [ -e "$sp" ] || [ -L "$sp" ] || continue
+            rm -f "$sp" 2>/dev/null || echo -e "${gl_hong}[警告]${gl_bai} 脚本删除失败：$sp"
+        done
+        # 状态目录里的凭据单独问一次，默认保留，避免卸载后 SSH/SMB/推送配置无法恢复
+        local cred_list=() p del_cred
+        for p in "$MF_STATE_DIR/ssh_keys" "$MF_STATE_DIR/smbcredentials" "$MF_STATE_DIR/bark" "$MF_STATE_DIR/notify"; do
+            [ -e "$p" ] && cred_list+=("$p")
+        done
+        if (( ${#cred_list[@]} > 0 )); then
+            echo -e "${gl_huang}状态目录里还有凭据类数据：${gl_bai}"
+            printf '  %s\n' "${cred_list[@]}"
+            read -r -e -p "$(echo -e "${gl_bai}一并删除这些凭据吗？ (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}，回车默认保留): ")" del_cred
+            case "$del_cred" in
+            [Yy])
+                rm -rf "${cred_list[@]}" 2>/dev/null
+                echo -e "${gl_lv}凭据已删除${gl_bai}"
+                ;;
+            *)
+                echo -e "${gl_huang}凭据已保留在：$MF_STATE_DIR${gl_bai}"
+                ;;
+            esac
+        fi
+        rm -f "$MF_STATE_DIR/license" 2>/dev/null
         echo -e "${gl_lv}脚本已卸载，再见！${gl_bai}"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_bai}按任意键继续 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai} \c"
