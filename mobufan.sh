@@ -1,5 +1,5 @@
 #!/bin/bash
-sh_v="3.0.1"
+sh_v="3.3.2"
 
 # ===== 统一退出码常量（E01）=====
 readonly MF_EXIT_OK=0
@@ -24533,10 +24533,1311 @@ edit_docker_daemon_json() {
 }
 
 # 清理镜像容器网络
+# ===== 容器镜像更新中心（以现有容器为锚）v3.1.0 =====
+# 设计要点：
+#   1. 数据源是 docker ps -a 的现有容器，反查 compose 标签；目录里已遗弃的项目因为没有容器，天然不出现
+#   2. 30 只检查（纯读，不改任何容器）；31 才更新，支持一键更新全部可更新项
+#   3. 更新只针对单个服务：compose pull <服务> → up -d --no-deps <服务>（不带 --no-deps 会把项目里停掉的服务重新拉起）
+#   4. 快照记镜像 ID（sha256:…）而非 tag，回滚用 docker tag 把旧 ID 贴回原 tag
+MF_CU_KEEP_SNAPSHOTS="${MF_CU_KEEP_SNAPSHOTS:-3}"
+MF_CU_CACHE_TTL="${MF_CU_CACHE_TTL:-600}"        # 远端 digest 正缓存（秒）
+MF_CU_CACHE_TTL_NEG="${MF_CU_CACHE_TTL_NEG:-60}"  # 查询失败的负缓存（秒）
+MF_CU_FETCH_JOBS="${MF_CU_FETCH_JOBS:-6}"        # 并发查询路数
+MF_CU_MANIFEST_TIMEOUT="${MF_CU_MANIFEST_TIMEOUT:-12}" # 非 Hub registry 直连超时（ghcr 实测 19s）
+MF_CU_HUB_TIMEOUT="${MF_CU_HUB_TIMEOUT:-6}"      # Docker Hub 直连超时（基本必失败，短点）
+MF_CU_MIRRORS=()
+MF_CU_MIRROR_OK=""
+
+mf_cu_apps_dir() { printf '%s' "$MF_STATE_DIR/apps"; }
+mf_cu_rollback_dir() { printf '%s' "$(mf_cu_apps_dir)/rollback"; }
+mf_cu_scan_dir() { printf '%s' "$(mf_cu_apps_dir)/scan"; }
+mf_cu_history_file() { printf '%s' "$(mf_cu_apps_dir)/update-history.tsv"; }
+
+mf_cu_ensure_dirs() {
+    local base hist
+    base=$(mf_cu_apps_dir)
+    mkdir -p "$(mf_cu_rollback_dir)" "$(mf_cu_scan_dir)" 2>/dev/null || return 1
+    chmod 700 "$base" "$(mf_cu_rollback_dir)" "$(mf_cu_scan_dir)" 2>/dev/null
+    hist=$(mf_cu_history_file)
+    if [[ ! -f "$hist" ]]; then
+        : >"$hist" 2>/dev/null || return 1
+    fi
+    chmod 600 "$hist" 2>/dev/null
+    return 0
+}
+
+# 本机架构（用于多架构镜像挑子 digest）
+mf_cu_arch() {
+    [[ -n "${MF_CU_ARCH_CACHE:-}" ]] && { printf '%s' "$MF_CU_ARCH_CACHE"; return 0; }
+    local a
+    a=$(docker info --format '{{.Architecture}}' 2>/dev/null)
+    case "$a" in
+        amd64 | arm64 | arm | "386" | s390x | ppc64le | riscv64 | mips64le) printf '%s' "$a"; return 0 ;;
+    esac
+    a=$(uname -m 2>/dev/null)
+    case "$a" in
+        x86_64 | amd64) printf 'amd64' ;;
+        aarch64 | arm64) printf 'arm64' ;;
+        armv7l | armv6l | arm) printf 'arm' ;;
+        i386 | i686 | x86) printf '386' ;;
+        riscv64) printf 'riscv64' ;;
+        *) printf '%s' "${a:-amd64}" ;;
+    esac
+}
+
+# compose 命令探测（v2 插件优先，回退 v1 二进制），结果放 MF_CU_COMPOSE 数组
+mf_cu_compose_cmd() {
+    MF_CU_COMPOSE=()
+    if docker compose version >/dev/null 2>&1; then
+        MF_CU_COMPOSE=(docker compose)
+        return 0
+    fi
+    if command -v docker-compose >/dev/null 2>&1; then
+        MF_CU_COMPOSE=(docker-compose)
+        return 0
+    fi
+    return 1
+}
+
+# 拆分镜像引用 → MF_CU_REG / MF_CU_REPO / MF_CU_TAG / MF_CU_DIGEST / MF_CU_IS_DIGEST
+mf_cu_ref_parse() {
+    local ref="${1:-}" rest first repo
+    MF_CU_REG=""
+    MF_CU_REPO=""
+    MF_CU_TAG="latest"
+    MF_CU_DIGEST=""
+    MF_CU_IS_DIGEST=0
+    [[ -n "$ref" ]] || return 1
+    rest="$ref"
+    if [[ "$rest" == *"@"* ]]; then
+        MF_CU_IS_DIGEST=1
+        MF_CU_DIGEST="${rest##*@}"
+        rest="${rest%%@*}"
+    fi
+    first="${rest%%/*}"
+    if [[ "$rest" == */* ]]; then
+        case "$first" in
+            *.* | *:* | localhost)
+                MF_CU_REG="$first"
+                repo="${rest#*/}"
+                ;;
+            *)
+                MF_CU_REG="registry-1.docker.io"
+                repo="$rest"
+                ;;
+        esac
+    else
+        # 没有斜杠：整串都是仓库名，绝不能把 tag 里的冒号当端口
+        MF_CU_REG="registry-1.docker.io"
+        repo="$rest"
+    fi
+    [[ -n "$repo" ]] || repo="$rest"
+    if [[ "$MF_CU_REG" == "registry-1.docker.io" && "$repo" != */* ]]; then
+        repo="library/$repo"
+    fi
+    if ((MF_CU_IS_DIGEST == 0)) && [[ "$repo" == *:* ]]; then
+        MF_CU_TAG="${repo##*:}"
+        repo="${repo%:*}"
+    fi
+    MF_CU_REPO="$repo"
+    return 0
+}
+
+# 标签类型：floating（会滚动更新）/ fixed（固定版本号）
+mf_cu_tag_kind() {
+    local tag="${1:-}"
+    [[ -n "$tag" ]] || { printf 'fixed'; return 0; }
+    case "$tag" in
+        latest | stable | main | master | edge | nightly | dev | develop | beta | rolling | unstable | release | current | prod | lts) printf 'floating'; return 0 ;;
+    esac
+    if [[ "$tag" =~ ^v?[0-9]+(\.[0-9]+)*([._-][A-Za-z0-9]+)*$ ]]; then
+        printf 'fixed'
+    else
+        printf 'floating'
+    fi
+}
+
+# 本地镜像自身的 digest（取 RepoDigests 里与本镜像同仓的一条）
+mf_cu_local_digest() {
+    local img="${1:-}" base line b dg=""
+    [[ -n "$img" ]] || return 1
+    if [[ "$img" == *"@sha256:"* ]]; then
+        printf '%s' "${img##*@}"
+        return 0
+    fi
+    base="${img%%@*}"
+    base="${base##*/}"
+    base="${base%%:*}"
+    while IFS= read -r line; do
+        [[ -n "$line" ]] || continue
+        b="${line%%@*}"
+        b="${b##*/}"
+        b="${b%%:*}"
+        if [[ "$b" == "$base" ]]; then
+            dg="${line##*@}"
+        fi
+    done < <(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$img" 2>/dev/null)
+    [[ -n "$dg" ]] && printf '%s' "$dg"
+    return 0
+}
+
+# 解析 docker manifest inspect -v 输出，按架构挑子 digest
+mf_cu_parse_manifest_v() {
+    local text="${1:-}" arch="${2:-amd64}" line dg a pick="" single="" total=0
+    [[ -n "$text" ]] || return 0
+    local -a pairs=()
+    mapfile -t pairs < <(
+        printf '%s\n' "$text" | awk '
+            /"digest"[[:space:]]*:[[:space:]]*"sha256:/ {
+                if (match($0, /sha256:[0-9a-f]+/)) cur = substr($0, RSTART, RLENGTH)
+                next
+            }
+            /"architecture"[[:space:]]*:[[:space:]]*"/ {
+                if (cur != "") {
+                    a = $0
+                    sub(/.*"architecture"[[:space:]]*:[[:space:]]*"/, "", a)
+                    sub(/".*/, "", a)
+                    print cur "|" a
+                    cur = ""
+                }
+                next
+            }
+        '
+    )
+    for line in "${pairs[@]}"; do
+        [[ -n "$line" ]] || continue
+        dg="${line%%|*}"
+        a="${line#*|}"
+        total=$((total + 1))
+        if [[ -z "$a" ]]; then
+            [[ -z "$single" ]] && single="$dg"
+            continue
+        fi
+        if [[ "$a" == "$arch" ]]; then
+            pick="$dg"
+            break
+        fi
+    done
+    if [[ -n "$pick" ]]; then
+        printf '%s' "$pick"
+    elif ((total == 1)) && [[ -n "$single" ]]; then
+        printf '%s' "$single"
+    elif ((total == 0)); then
+        # 单架构镜像的 -v 输出里没有 platform，只有一个 Descriptor.digest
+        printf '%s\n' "$text" | grep -o 'sha256:[0-9a-f]\{64\}' | head -n1
+    fi
+    return 0
+}
+
+mf_cu_parse_reg_manifest() {
+    local json="${1:-}" arch="${2:-amd64}" line dg a pick="" single=""
+    [[ -n "$json" ]] || return 0
+    local -a rows=()
+    mapfile -t rows < <(printf '%s' "$json" | sed 's/},{/}\n{/g')
+    for line in "${rows[@]}"; do
+        dg=""
+        a=""
+        [[ "$line" =~ \"digest\"[[:space:]]*:[[:space:]]*\"(sha256:[0-9a-f]+)\" ]] && dg="${BASH_REMATCH[1]}"
+        [[ "$line" =~ \"architecture\"[[:space:]]*:[[:space:]]*\"([A-Za-z0-9_]+)\" ]] && a="${BASH_REMATCH[1]}"
+        [[ -n "$dg" ]] || continue
+        if [[ -z "$a" ]]; then
+            [[ -z "$single" ]] && single="$dg"
+            continue
+        fi
+        if [[ "$a" == "$arch" ]]; then
+            pick="$dg"
+            break
+        fi
+    done
+    if [[ -n "$pick" ]]; then
+        printf '%s' "$pick"
+    elif [[ -n "$single" ]]; then
+        printf '%s' "$single"
+    fi
+    return 0
+}
+
+mf_cu_reg_http_digest() {
+    local reg="$1" repo="$2" tag="$3" arch="$4"
+    local acc hdr body code realm service scope tok dg rc
+    command -v curl >/dev/null 2>&1 || return 1
+    acc='application/vnd.docker.distribution.manifest.list.v2+json,application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.v2+json,application/vnd.oci.image.manifest.v1+json'
+    hdr=$(mktemp 2>/dev/null) || return 1
+    body=$(mktemp 2>/dev/null) || { rm -f "$hdr"; return 1; }
+    code=$(curl -sS -m 5 -o "$body" -D "$hdr" -w '%{http_code}' -H "Accept: $acc" "https://$reg/v2/$repo/manifests/$tag" 2>/dev/null) || code="000"
+    if [[ "$code" == "401" ]]; then
+        realm=$(grep -i '^www-authenticate:' "$hdr" 2>/dev/null | head -n1 | sed -n 's/.*realm="\([^"]*\)".*/\1/p')
+        service=$(grep -i '^www-authenticate:' "$hdr" 2>/dev/null | head -n1 | sed -n 's/.*service="\([^"]*\)".*/\1/p')
+        scope=$(grep -i '^www-authenticate:' "$hdr" 2>/dev/null | head -n1 | sed -n 's/.*scope="\([^"]*\)".*/\1/p')
+        [[ -n "$scope" ]] || scope="repository:$repo:pull"
+        if [[ -z "$realm" ]]; then
+            rm -f "$hdr" "$body"
+            return 1
+        fi
+        tok=$(curl -sS -m 4 "$realm?service=$service&scope=$scope" 2>/dev/null | tr ',' '\n' | sed -n 's/.*"token"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n1)
+        if [[ -z "$tok" ]]; then
+            rm -f "$hdr" "$body"
+            return 1
+        fi
+        code=$(curl -sS -m 5 -o "$body" -D "$hdr" -w '%{http_code}' -H "Authorization: Bearer $tok" -H "Accept: $acc" "https://$reg/v2/$repo/manifests/$tag" 2>/dev/null) || code="000"
+    fi
+    rc=1
+    if [[ "$code" == "200" ]]; then
+        # 关键：docker pull 记的是顶层清单（多架构为 index）的 digest，不是按架构挑出来的子清单
+        dg=$(grep -i '^docker-content-digest:' "$hdr" 2>/dev/null | tail -n1 | tr -d '\r' | awk '{print $2}')
+        if [[ -z "$dg" ]]; then
+            dg=$(mf_cu_parse_reg_manifest "$(cat "$body" 2>/dev/null)" "$arch")
+        fi
+        if [[ -n "$dg" ]]; then
+            rc=0
+            printf '%s' "$dg"
+        fi
+    fi
+    rm -f "$hdr" "$body"
+    return $rc
+}
+
+# Docker Hub 加速器列表：daemon.json 的 registry-mirrors（环境变量 MF_CU_HUB_MIRROR 可覆盖/追加）
+# 说明：docker manifest inspect 只认直连上游，不走 mirror；国内直连 registry-1.docker.io 基本必超时，
+#      所以 Hub 镜像改用 daemon 已信任的加速器取同一份清单（内容寻址，digest 与上游一致）。
+mf_cu_hub_mirrors() {
+    local f=/etc/docker/daemon.json raw u
+    MF_CU_MIRRORS=()
+    if [[ -n "${MF_CU_HUB_MIRROR:-}" ]]; then
+        for u in ${MF_CU_HUB_MIRROR//,/ }; do
+            u="${u#https://}"; u="${u#http://}"; u="${u%/}"
+            [[ -n "$u" ]] && MF_CU_MIRRORS+=("$u")
+        done
+    fi
+    if [[ -f "$f" ]]; then
+        raw=$(tr -d '\n' <"$f" 2>/dev/null | sed -n 's/.*"registry-mirrors"[[:space:]]*:[[:space:]]*\[\([^]]*\)\].*/\1/p')
+        for u in $(printf '%s' "$raw" | tr ',' '\n' | tr -d ' "'); do
+            u="${u#https://}"; u="${u#http://}"; u="${u%/}"
+            [[ -n "$u" ]] || continue
+            [[ " ${MF_CU_MIRRORS[*]:-} " == *" $u "* ]] && continue
+            MF_CU_MIRRORS+=("$u")
+        done
+    fi
+    return 0
+}
+
+# 过滤不可用的加速器：/v2/ 返回 200/401 才算可用（registry.hub.docker.com 这类直连站点会直接超时）
+mf_cu_filter_mirrors() {
+    local m code
+    local -a keep=()
+    ((${#MF_CU_MIRRORS[@]} > 0)) || return 0
+    command -v curl >/dev/null 2>&1 || return 0
+    for m in "${MF_CU_MIRRORS[@]}"; do
+        code=$(curl -m 3 -s -o /dev/null -w '%{http_code}' "https://$m/v2/" 2>/dev/null)
+        [[ "$code" == "200" || "$code" == "401" ]] && keep+=("$m")
+    done
+    if ((${#keep[@]} > 0)); then
+        MF_CU_MIRRORS=("${keep[@]}")
+    else
+        MF_CU_MIRRORS=()
+    fi
+    return 0
+}
+
+# 远端 digest：Hub 走加速器 → 直连 manifest inspect（带硬超时）→ Registry HTTP 兜底
+# 用法：mf_cu_remote_digest <镜像引用>；成功回显 digest，失败返回 1（调用方标"未知"，绝不猜）
+mf_cu_remote_digest() {
+    local ref="${1:-}" arch out dg m
+    [[ -n "$ref" ]] || return 1
+    mf_cu_ref_parse "$ref" || return 1
+    ((MF_CU_IS_DIGEST == 1)) && { printf '%s' "$MF_CU_DIGEST"; return 0; }
+    arch="${MF_CU_ARCH_CACHE:-$(mf_cu_arch)}"
+
+    if [[ "$MF_CU_REG" == "registry-1.docker.io" ]]; then
+        mf_cu_hub_mirrors
+        for m in "${MF_CU_MIRRORS[@]}"; do
+            dg=$(mf_cu_reg_http_digest "$m" "$MF_CU_REPO" "$MF_CU_TAG" "$arch") || dg=""
+            if [[ -n "$dg" ]]; then
+                MF_CU_MIRROR_OK="$m"
+                printf '%s' "$dg"
+                return 0
+            fi
+        done
+        # 加速器全失败才试直连：基本必超时，用短超时 + SIGKILL 兜底
+        if command -v timeout >/dev/null 2>&1; then
+            out=$(timeout -k 2 "${MF_CU_HUB_TIMEOUT}" docker manifest inspect -v "$ref" 2>/dev/null)
+        else
+            out=$(docker manifest inspect -v "$ref" 2>/dev/null)
+        fi
+        [[ -n "$out" ]] && dg=$(mf_cu_parse_manifest_v "$out" "$arch")
+        [[ -n "${dg:-}" ]] && { printf '%s' "$dg"; return 0; }
+        return 1
+    fi
+
+    # 其它 registry（ghcr / 自建 / 镜像站）：先走 Registry HTTP 拿 Docker-Content-Digest（实测 0.1~0.5s，
+    # 而 docker manifest inspect 要 19s 且只给子清单 digest），HTTP 不通再用 docker 凭据直连兜底
+    dg=$(mf_cu_reg_http_digest "$MF_CU_REG" "$MF_CU_REPO" "$MF_CU_TAG" "$arch") || dg=""
+    [[ -n "$dg" ]] && { printf '%s' "$dg"; return 0; }
+    if command -v timeout >/dev/null 2>&1; then
+        out=$(timeout -k 2 "${MF_CU_MANIFEST_TIMEOUT}" docker manifest inspect -v "$ref" 2>/dev/null)
+    else
+        out=$(docker manifest inspect -v "$ref" 2>/dev/null)
+    fi
+    if [[ -n "$out" ]]; then
+        local d_sub d_ref
+        d_sub=$(mf_cu_parse_manifest_v "$out" "$arch")
+        d_ref=$(printf '%s' "$out" | grep -o '"Ref"[^@]*@sha256:[0-9a-f]\{64\}' | head -n1 | grep -o 'sha256:[0-9a-f]\{64\}')
+        dg=$(printf '%s %s' "$d_sub" "$d_ref" | tr ' ' '\n' | sed '/^$/d' | awk '!s[$0]++' | tr '\n' ' ')
+        dg="${dg% }"
+        [[ -n "$dg" ]] && { printf '%s' "$dg"; return 0; }
+    fi
+    return 1
+}
+
+# 容器行：名称|镜像|状态|compose项目|compose配置文件|compose服务
+mf_cu_ctr_rows() {
+    docker ps -a --format '{{.Names}}|{{.Image}}|{{.State}}|{{.Label "com.docker.compose.project"}}|{{.Label "com.docker.compose.project.config_files"}}|{{.Label "com.docker.compose.service"}}' 2>/dev/null
+}
+
+# 收集容器（并行数组）
+mf_cu_collect() {
+    MF_CU_C_NAME=()
+    MF_CU_C_IMAGE=()
+    MF_CU_C_STATE=()
+    MF_CU_C_PROJ=()
+    MF_CU_C_CFG=()
+    MF_CU_C_SVC=()
+    local n i s p c v
+    while IFS='|' read -r n i s p c v; do
+        [[ -n "$n" ]] || continue
+        MF_CU_C_NAME+=("$n")
+        MF_CU_C_IMAGE+=("$i")
+        MF_CU_C_STATE+=("$s")
+        MF_CU_C_PROJ+=("$p")
+        MF_CU_C_CFG+=("$c")
+        MF_CU_C_SVC+=("$v")
+    done < <(mf_cu_ctr_rows)
+    return 0
+}
+
+# ---- 远端 digest 缓存：首次慢，之后同镜像秒出；失败进负缓存避免反复等超时 ----
+mf_cu_cache_file() {
+    printf '%s' "$(mf_cu_scan_dir)/digest-cache.tsv"
+}
+
+# 命中新值回显 digest；命中"上次失败"回显 --；未命中返回 1
+mf_cu_cache_get() {
+    local ref="${1:-}" ttl="${2:-$MF_CU_CACHE_TTL}" f now line dg ts
+    [[ -n "$ref" ]] || return 1
+    f=$(mf_cu_cache_file)
+    [[ -f "$f" ]] || return 1
+    now=$(date +%s)
+    # 同一引用可能写过多条，取最后一条（最新）判定
+    line=$(awk -F'\t' -v r="$ref" '$1==r {last=$0} END{if (last!="") print last}' "$f" 2>/dev/null)
+    [[ -n "$line" ]] || return 1
+    dg=$(printf '%s' "$line" | cut -f2)
+    ts=$(printf '%s' "$line" | cut -f3)
+    [[ -n "$dg" && "$ts" =~ ^[0-9]+$ ]] || return 1
+    if [[ "$dg" == "--" ]]; then
+        ((now - ts <= MF_CU_CACHE_TTL_NEG)) || return 1
+    else
+        ((now - ts <= ttl)) || return 1
+    fi
+    printf '%s' "$dg"
+    return 0
+}
+
+mf_cu_cache_put() {
+    local ref="${1:-}" dg="${2:-}" f
+    [[ -n "$ref" && -n "$dg" ]] || return 0
+    f=$(mf_cu_cache_file)
+    mkdir -p "$(dirname "$f")" 2>/dev/null
+    printf '%s\t%s\t%s\n' "$ref" "$dg" "$(date +%s)" >>"$f" 2>/dev/null || return 0
+    chmod 600 "$f" 2>/dev/null
+    return 0
+}
+
+# 清过期与重复（每引用只留最新一条，整体超 7 天的丢掉）
+mf_cu_cache_prune() {
+    local f tmp now
+    f=$(mf_cu_cache_file)
+    [[ -f "$f" ]] || return 0
+    now=$(date +%s)
+    tmp="$f.tmp.$$"
+    awk -F'\t' -v now="$now" 'NF>=3 && $3 ~ /^[0-9]+$/ && (now-$3) <= 604800' "$f" 2>/dev/null \
+        | awk -F'\t' '{last[$1]=$0} END{for (k in last) print last[k]}' >"$tmp" 2>/dev/null
+    mv -f "$tmp" "$f" 2>/dev/null
+    chmod 600 "$f" 2>/dev/null
+    return 0
+}
+
+# 扫描并按镜像聚合：MF_CU_IMG / LOCAL / REMOTE / VERDICT / CTRS / PROJ / SVC / CFG / NOTE / CI
+# MF_CU_INCLUDE_ALL=1 时把已停止容器也算进来（默认只看 running）
+mf_cu_scan() {
+    MF_CU_IMG=()
+    MF_CU_LOCAL=()
+    MF_CU_REMOTE=()
+    MF_CU_VERDICT=()
+    MF_CU_CTRS=()
+    MF_CU_PROJ=()
+    MF_CU_SVC=()
+    MF_CU_CFG=()
+    MF_CU_NOTE=()
+    MF_CU_CI=()
+    MF_CU_CTR_TOTAL=0
+    mf_cu_collect
+    local i idx img state local_dg remote_dg kind note cfg_ok c
+    local -A map=()
+    for ((i = 0; i < ${#MF_CU_C_NAME[@]}; i++)); do
+        img="${MF_CU_C_IMAGE[$i]}"
+        [[ -n "$img" ]] || continue
+        state="${MF_CU_C_STATE[$i]}"
+        if [[ "${MF_CU_INCLUDE_ALL:-0}" != "1" && "$state" != "running" ]]; then
+            continue
+        fi
+        MF_CU_CTR_TOTAL=$((MF_CU_CTR_TOTAL + 1))
+        if [[ -z "${map[$img]:-}" ]]; then
+            MF_CU_IMG+=("$img")
+            MF_CU_LOCAL+=("")
+            MF_CU_REMOTE+=("")
+            MF_CU_VERDICT+=("")
+            MF_CU_CTRS+=("${MF_CU_C_NAME[$i]}")
+            MF_CU_PROJ+=("${MF_CU_C_PROJ[$i]}")
+            MF_CU_SVC+=("${MF_CU_C_SVC[$i]}")
+            MF_CU_CFG+=("${MF_CU_C_CFG[$i]}")
+            MF_CU_NOTE+=("")
+            MF_CU_CI+=("$i")
+            map[$img]=$((${#MF_CU_IMG[@]} - 1))
+        else
+            idx="${map[$img]}"
+            MF_CU_CTRS[$idx]="${MF_CU_CTRS[$idx]} ${MF_CU_C_NAME[$i]}"
+            MF_CU_PROJ[$idx]="${MF_CU_PROJ[$idx]} ${MF_CU_C_PROJ[$i]}"
+            MF_CU_SVC[$idx]="${MF_CU_SVC[$idx]} ${MF_CU_C_SVC[$i]}"
+            MF_CU_CFG[$idx]="${MF_CU_CFG[$idx]} ${MF_CU_C_CFG[$i]}"
+            MF_CU_CI[$idx]="${MF_CU_CI[$idx]} $i"
+        fi
+    done
+
+    # 第一遍：本地能判定的直接定论，其余进远端队列（缓存命中就不用查）
+    local -a need=()
+    MF_CU_ARCH_CACHE="${MF_CU_ARCH_CACHE:-$(mf_cu_arch)}"
+    for idx in "${!MF_CU_IMG[@]}"; do
+        img="${MF_CU_IMG[$idx]}"
+        local_dg=""
+        remote_dg=""
+        if [[ "$img" == *"@sha256:"* ]]; then
+            local_dg="${img##*@}"
+            MF_CU_LOCAL[$idx]="$local_dg"
+            MF_CU_VERDICT[$idx]="固定 digest"
+            MF_CU_NOTE[$idx]="镜像按 digest 锁定，不做更新"
+            continue
+        fi
+        local_dg=$(mf_cu_local_digest "$img")
+        MF_CU_LOCAL[$idx]="$local_dg"
+        if [[ -z "$local_dg" ]]; then
+            MF_CU_VERDICT[$idx]="本地构建"
+            MF_CU_NOTE[$idx]="无 RepoDigests，需自行 rebuild"
+            continue
+        fi
+        if [[ -z "${MF_CU_PROJ[$idx]// /}" ]]; then
+            MF_CU_VERDICT[$idx]="非 compose 管理"
+            MF_CU_NOTE[$idx]="裸 docker run，需手工重建"
+            continue
+        fi
+        cfg_ok=1
+        for c in ${MF_CU_CFG[$idx]}; do
+            [[ -f "$c" ]] || cfg_ok=0
+        done
+        if ((cfg_ok == 0)); then
+            MF_CU_VERDICT[$idx]="配置缺失"
+            MF_CU_NOTE[$idx]="compose 文件已不在，只能手工重建"
+            continue
+        fi
+        if remote_dg=$(mf_cu_cache_get "$img" "$MF_CU_CACHE_TTL"); then
+            if [[ "$remote_dg" == "--" ]]; then
+                MF_CU_VERDICT[$idx]="未知"
+                MF_CU_NOTE[$idx]="上次查询失败，${MF_CU_CACHE_TTL_NEG}s 内不重试"
+            else
+                MF_CU_REMOTE[$idx]="$remote_dg"
+                MF_CU_NOTE[$idx]="命中缓存"
+            fi
+            continue
+        fi
+        need+=("$idx")
+    done
+
+    # 第二遍：远端 digest 并发查询（默认 6 路），失败的重试一轮再记负缓存
+    if ((${#need[@]} > 0)); then
+        mf_cu_hub_mirrors
+        mf_cu_filter_mirrors
+        local tmpd k2 d2 running=0
+        tmpd=$(mktemp -d 2>/dev/null)
+        if [[ -n "$tmpd" && -d "$tmpd" ]]; then
+            : >"$tmpd/res"
+            for k2 in "${need[@]}"; do
+                (
+                    d2=$(mf_cu_remote_digest "${MF_CU_IMG[$k2]}" 2>/dev/null) || d2=""
+                    printf '%s\t%s\n' "$k2" "${d2:---}" >>"$tmpd/res"
+                ) &
+                running=$((running + 1))
+                if ((running >= MF_CU_FETCH_JOBS)); then
+                    wait -n 2>/dev/null || true
+                    running=$((running - 1))
+                fi
+            done
+            wait 2>/dev/null || true
+            while IFS=$'\t' read -r k2 d2; do
+                [[ -n "$k2" ]] || continue
+                if [[ "$d2" == "--" || -z "$d2" ]]; then
+                    MF_CU_REMOTE[$k2]=""
+                else
+                    MF_CU_REMOTE[$k2]="$d2"
+                fi
+            done <"$tmpd/res"
+            rm -rf "$tmpd" 2>/dev/null
+        else
+            for k2 in "${need[@]}"; do
+                d2=$(mf_cu_remote_digest "${MF_CU_IMG[$k2]}" 2>/dev/null) || d2=""
+                MF_CU_REMOTE[$k2]="$d2"
+            done
+        fi
+        # 并发下被限流/抢占的少数失败项，串行再试一轮（并发降下来命中率明显更高）
+        local -a retry=()
+        for k2 in "${need[@]}"; do
+            [[ -n "${MF_CU_REMOTE[$k2]:-}" ]] || retry+=("$k2")
+        done
+        if ((${#retry[@]} > 0)); then
+            for k2 in "${retry[@]}"; do
+                d2=$(mf_cu_remote_digest "${MF_CU_IMG[$k2]}" 2>/dev/null) || d2=""
+                MF_CU_REMOTE[$k2]="$d2"
+            done
+        fi
+        for k2 in "${need[@]}"; do
+            d2="${MF_CU_REMOTE[$k2]:-}"
+            if [[ -n "$d2" ]]; then
+                mf_cu_cache_put "${MF_CU_IMG[$k2]}" "$d2"
+            else
+                mf_cu_cache_put "${MF_CU_IMG[$k2]}" "--"
+            fi
+        done
+        mf_cu_cache_prune
+    fi
+
+    # 第三遍：出结论
+    for idx in "${!MF_CU_IMG[@]}"; do
+        [[ -z "${MF_CU_VERDICT[$idx]}" ]] || continue
+        img="${MF_CU_IMG[$idx]}"
+        local_dg="${MF_CU_LOCAL[$idx]}"
+        remote_dg="${MF_CU_REMOTE[$idx]:-}"
+        if [[ -z "$remote_dg" ]]; then
+            MF_CU_VERDICT[$idx]="未知"
+            if [[ -z "${MF_CU_NOTE[$idx]}" ]]; then
+                mf_cu_ref_parse "$img"
+                if [[ "$MF_CU_REG" == "registry-1.docker.io" ]]; then
+                    mf_cu_hub_mirrors
+                    if ((${#MF_CU_MIRRORS[@]} == 0)); then
+                        MF_CU_NOTE[$idx]="Hub 直连失败且未配加速器"
+                    else
+                        MF_CU_NOTE[$idx]="加速器与直连都取不到，可能是私有仓库"
+                    fi
+                else
+                    MF_CU_NOTE[$idx]="远端超时或需登录"
+                fi
+            fi
+            continue
+        fi
+        # 远端可能是「子清单 顶层」两个候选，只要有一个等于本地记录值就是已最新
+        local cand hit=0
+        for cand in $remote_dg; do
+            if [[ "$cand" == "$local_dg" ]]; then hit=1; break; fi
+        done
+        if ((hit == 1)); then
+            MF_CU_REMOTE[$idx]="$local_dg"
+            MF_CU_VERDICT[$idx]="已最新"
+            continue
+        fi
+        MF_CU_REMOTE[$idx]="${remote_dg%% *}"
+        mf_cu_ref_parse "$img"
+        kind=$(mf_cu_tag_kind "$MF_CU_TAG")
+        if [[ "$kind" == "floating" ]]; then
+            MF_CU_VERDICT[$idx]="可更新"
+            MF_CU_NOTE[$idx]="标签 $MF_CU_TAG 有新内容"
+        else
+            MF_CU_VERDICT[$idx]="同标签已变更"
+            MF_CU_NOTE[$idx]="固定标签 $MF_CU_TAG 被上游重发，慎更"
+        fi
+    done
+    return 0
+}
+
+mf_cu_dg_short() {
+    local dg="${1:-}"
+    [[ -n "$dg" ]] || { printf '%s' "-"; return 0; }
+    printf '%s' "${dg#sha256:}" | cut -c1-8
+}
+
+# 结果表格（按显示宽度对齐，颜色只加在单元格内）
+mf_cu_table() {
+    local i color img cnt proj
+    printf '%s\n' "$(mf_ssl_trow "30 10 10 6 16 0" "${gl_hui}镜像${gl_bai}" "${gl_hui}本地${gl_bai}" "${gl_hui}远端${gl_bai}" "${gl_hui}容器${gl_bai}" "${gl_hui}判定${gl_bai}" "${gl_hui}项目/说明${gl_bai}")"
+    printf '%s\n' "$(mf_ssl_trow "30 10 10 6 16 0" "$(mf_dashes 29)" "$(mf_dashes 9)" "$(mf_dashes 9)" "$(mf_dashes 5)" "$(mf_dashes 15)" "$(mf_dashes 44)")"
+    for i in "${!MF_CU_IMG[@]}"; do
+        case "${MF_CU_VERDICT[$i]}" in
+            可更新) color="$gl_huang" ;;
+            同标签已变更) color="$gl_huang" ;;
+            已最新) color="$gl_lv" ;;
+            配置缺失 | 未知) color="$gl_hong" ;;
+            *) color="$gl_hui" ;;
+        esac
+        img=$(mf_cut_disp "${MF_CU_IMG[$i]}" 29)
+        cnt=$(printf '%s' "${MF_CU_CTRS[$i]}" | wc -w | tr -d ' ')
+        proj="${MF_CU_NOTE[$i]:-}"
+        if [[ -z "$proj" ]]; then
+            proj=$(printf '%s' "${MF_CU_PROJ[$i]}" | tr ' ' '\n' | sed '/^$/d' | awk '!seen[$0]++' | tr '\n' ' ')
+        fi
+        proj=$(mf_cut_disp "$proj" 44)
+        printf '%s\n' "$(mf_ssl_trow "30 10 10 6 16 0" \
+            "$img" \
+            "$(mf_cu_dg_short "${MF_CU_LOCAL[$i]}")" \
+            "$(mf_cu_dg_short "${MF_CU_REMOTE[$i]}")" \
+            "$cnt" \
+            "${color}${MF_CU_VERDICT[$i]}${gl_bai}" \
+            "${gl_hui}${proj}${gl_bai}")"
+    done
+    return 0
+}
+
+# 统计某类判定数量
+mf_cu_count() {
+    local i n=0
+    for i in "${!MF_CU_VERDICT[@]}"; do
+        [[ "${MF_CU_VERDICT[$i]}" == "$1" ]] && n=$((n + 1))
+    done
+    printf '%s' "$n"
+}
+
+# 巡检结果落盘（apps/scan/YYYYMMDD.tsv，保留 30 天）
+mf_cu_write_scan_tsv() {
+    local dir f i ts
+    dir=$(mf_cu_scan_dir)
+    [[ -d "$dir" ]] || return 0
+    f="$dir/$(date '+%Y%m%d').tsv"
+    ts=$(date '+%Y-%m-%d %H:%M:%S')
+    for i in "${!MF_CU_IMG[@]}"; do
+        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+            "$ts" "${MF_CU_IMG[$i]}" "$(mf_cu_dg_short "${MF_CU_LOCAL[$i]}")" \
+            "$(mf_cu_dg_short "${MF_CU_REMOTE[$i]}")" "$(printf '%s' "${MF_CU_CTRS[$i]}" | wc -w | tr -d ' ')" \
+            "${MF_CU_VERDICT[$i]}" "$(printf '%s' "${MF_CU_PROJ[$i]}" | tr ' ' ',')" >>"$f" 2>/dev/null
+    done
+    chmod 600 "$f" 2>/dev/null
+    find "$dir" -maxdepth 1 -name '*.tsv' -mtime +30 -delete 2>/dev/null
+    return 0
+}
+
+# 最近一次检查摘要：时间|镜像数|可更新|已最新|其他
+mf_cu_last_summary() {
+    local dir f when imgs up new oth
+    dir=$(mf_cu_scan_dir)
+    [[ -d "$dir" ]] || return 0
+    f=$(ls -1t "$dir"/[0-9]*.tsv 2>/dev/null | grep -v "digest-cache" | head -n1)
+    [[ -n "$f" && -f "$f" ]] || return 0
+    # 同一天会写入多批扫描，只统计最后一批（与最后一条记录同时间戳的行）
+    when=$(awk -F'\t' 'NF>=7{print $1}' "$f" 2>/dev/null | sort | tail -n1)
+    [[ -n "$when" ]] || return 0
+    imgs=$(awk -F'\t' -v w="$when" 'NF>=7 && $1==w' "$f" 2>/dev/null | wc -l | tr -d ' ')
+    up=$(awk -F'\t' -v w="$when" 'NF>=7 && $1==w && $6=="可更新"' "$f" 2>/dev/null | wc -l | tr -d ' ')
+    new=$(awk -F'\t' -v w="$when" 'NF>=7 && $1==w && $6=="已最新"' "$f" 2>/dev/null | wc -l | tr -d ' ')
+    imgs="${imgs:-0}"
+    oth=$((imgs - ${up:-0} - ${new:-0}))
+    printf '%s|%s|%s|%s|%s' "$when" "$imgs" "${up:-0}" "${new:-0}" "$oth"
+    return 0
+}
+
+# ===== 扫描与清单（只读子页，由 30. 更新与回滚的选项 1 调用）=====
+mf_cu_check_view() {
+    local up new oth
+    echo -e ""
+    echo -e "${gl_zi}>>> 容器镜像更新检查${gl_bai}"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    if ! command -v docker >/dev/null 2>&1; then
+        log_error "Docker 未安装，无法检查容器镜像"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        break_end
+        return 1
+    fi
+    if ! mf_docker_ready; then
+        log_warn "Docker 服务未运行，请先启动 Docker 服务"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        break_end
+        return 1
+    fi
+    mf_cu_ensure_dirs || log_warn "状态目录不可写，本次结果不会落盘"
+    echo -e "${gl_bai}数据来源：${gl_lv}docker ps${gl_bai} 现有运行容器反查 compose 标签（目录里已遗弃的项目不参与）"
+    echo -e "${gl_bai}比对方式：${gl_lv}manifest digest${gl_bai}（只查清单，不拉镜像）  本机架构：${gl_huang}$(mf_cu_arch)${gl_bai}"
+    mf_cu_hub_mirrors
+    local _mi_total=${#MF_CU_MIRRORS[@]}
+    mf_cu_filter_mirrors
+    if ((${#MF_CU_MIRRORS[@]} > 0)); then
+        echo -e "${gl_bai}Docker Hub 加速器：${gl_lv}${MF_CU_MIRRORS[0]}${gl_bai}${gl_hui}（共 ${_mi_total} 个，可用 ${#MF_CU_MIRRORS[@]} 个，按序尝试）${gl_bai}"
+    elif ((_mi_total > 0)); then
+        echo -e "${gl_bai}Docker Hub 加速器：${gl_huang}${_mi_total} 个全部不可用${gl_bai}${gl_hui}（检查 /etc/docker/daemon.json 的 registry-mirrors）${gl_bai}"
+    else
+        echo -e "${gl_bai}Docker Hub 加速器：${gl_hui}未配置（daemon.json 无 registry-mirrors）${gl_bai}"
+    fi
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    echo -e "${gl_huang}正在读取容器与远端清单${gl_bai}${gl_hui}（并发 ${MF_CU_FETCH_JOBS} 路，命中缓存直出）${gl_bai}"
+    local _t0=$SECONDS
+    MF_CU_INCLUDE_ALL=0
+    mf_cu_scan
+    echo -e "${gl_hui}耗时 $((SECONDS - _t0)) 秒${gl_bai}"
+    echo -e ""
+    mf_cu_table
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    up=$(mf_cu_count 可更新)
+    new=$(mf_cu_count 已最新)
+    oth=$((${#MF_CU_IMG[@]} - up - new))
+    echo -e "${gl_bai}镜像 ${gl_lv}${#MF_CU_IMG[@]}${gl_bai} 个（容器 ${gl_lv}${MF_CU_CTR_TOTAL:-0}${gl_bai} 个）  ${gl_huang}可更新 ${up}${gl_bai}  ${gl_lv}已最新 ${new}${gl_bai}  ${gl_hui}其他 ${oth}${gl_bai}"
+    mf_cu_write_scan_tsv
+    echo -e "${gl_hui}结果已写入 $(mf_cu_scan_dir)/$(date '+%Y%m%d').tsv（保留 30 天）${gl_bai}"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    echo -e "${gl_hui}本页只检查、不改动任何容器；返回后选 2 或 3 才执行更新${gl_bai}"
+    break_end
+    return 0
+}
+
+# ===== 更新与回滚 =====
+
+# 轻量页头（不依赖 mf_ui_section 的实现细节）
+mf_cu_ui_section_soft() {
+    local title="${1:-操作}"
+    echo -e "${gl_zi}>>> ${title}${gl_bai}"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+}
+
+# 预检：通过返回 0，失败打印中文原因并返回 1
+mf_cu_precheck() {
+    local ctr="$1" cfg="$2" state health cid free_kb
+    [[ -f "$cfg" ]] || { log_error "compose 文件不存在：$cfg"; return 1; }
+    mf_cu_compose_cmd || { log_error "未找到 docker compose 命令"; return 1; }
+    state=$(docker inspect --format '{{.State.Status}}' "$ctr" 2>/dev/null)
+    health=$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$ctr" 2>/dev/null)
+    cid=$(docker inspect --format '{{.Id}}' "$ctr" 2>/dev/null)
+    [[ -n "$cid" ]] || { log_error "容器 $ctr 不存在"; return 1; }
+    if [[ "$state" == "restarting" ]]; then
+        log_error "容器 $ctr 处于 restarting，先修好再更新"
+        return 1
+    fi
+    if [[ "$health" == "unhealthy" ]]; then
+        log_error "容器 $ctr 处于 unhealthy，先修好再更新"
+        return 1
+    fi
+    if ! "${MF_CU_COMPOSE[@]}" -f "$cfg" --project-directory "$(dirname "$cfg")" config -q >/dev/null 2>&1; then
+        log_error "compose 配置校验失败：$cfg"
+        return 1
+    fi
+    free_kb=$(df -Pk "$(dirname "$cfg")" 2>/dev/null | awk 'NR==2{print $4}')
+    free_kb="${free_kb//[!0-9]/}"
+    if [[ -n "$free_kb" ]] && ((free_kb < 2000000)); then
+        log_error "磁盘可用不足 2GB（剩余 $((free_kb / 1024))MB），拉取镜像可能失败"
+        return 1
+    fi
+    return 0
+}
+
+# 快照：<项目>/<时间戳>/ 存 compose 文件、.env、images.txt（KEY=VALUE，记镜像 ID）
+mf_cu_snapshot() {
+    local proj="$1" cfg="$2" ctr="$3" svc="$4" dir ts envf cid iid base
+    ts=$(date '+%Y%m%d_%H%M%S')
+    base=$(mf_cu_rollback_dir)
+    dir="$base/$proj/$ts"
+    mkdir -p "$dir" 2>/dev/null || { log_error "快照目录创建失败：$dir"; return 1; }
+    chmod 700 "$base" "$base/$proj" "$dir" 2>/dev/null
+    if [[ -f "$cfg" ]]; then
+        cp -f "$cfg" "$dir/docker-compose.yml" 2>/dev/null || { log_error "compose 文件备份失败"; return 1; }
+        chmod 600 "$dir/docker-compose.yml" 2>/dev/null
+        envf="$(dirname "$cfg")/.env"
+        if [[ -f "$envf" ]]; then
+            cp -f "$envf" "$dir/.env" 2>/dev/null
+            chmod 600 "$dir/.env" 2>/dev/null
+        fi
+    fi
+    cid=$(docker inspect --format '{{.Id}}' "$ctr" 2>/dev/null)
+    iid=$(docker inspect --format '{{.Image}}' "$ctr" 2>/dev/null)
+    {
+        printf 'PROJECT=%s\n' "$proj"
+        printf 'SERVICE=%s\n' "$svc"
+        printf 'CONTAINER=%s\n' "$ctr"
+        printf 'CONTAINER_ID=%s\n' "$cid"
+        printf 'IMAGE_ID=%s\n' "$iid"
+        printf 'IMAGE=%s\n' "${MF_CU_IMAGE:-}"
+        printf 'CONFIG=%s\n' "$cfg"
+        printf 'CREATED=%s\n' "$(date '+%Y-%m-%d %H:%M:%S')"
+    } >"$dir/images.txt" 2>/dev/null || { log_error "快照记录写入失败"; return 1; }
+    chmod 600 "$dir/images.txt" 2>/dev/null
+    printf '%s' "$dir"
+    return 0
+}
+
+# 等待容器就绪：0 就绪 / 1 失败（最多 30 秒）
+mf_cu_wait_ready() {
+    local ctr="$1" i=0 state health
+    while ((i < 15)); do
+        sleep 2
+        state=$(docker inspect --format '{{.State.Status}}' "$ctr" 2>/dev/null)
+        health=$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$ctr" 2>/dev/null)
+        if [[ "$state" == "running" ]]; then
+            if [[ -n "$health" ]]; then
+                [[ "$health" == "healthy" ]] && return 0
+            else
+                return 0
+            fi
+        elif [[ "$state" == "exited" || "$state" == "dead" ]]; then
+            return 1
+        fi
+        i=$((i + 1))
+    done
+    return 1
+}
+
+# 启动后日志里的错误关键字数量（只提示，不据此回滚）
+mf_cu_log_errors() {
+    local ctr="$1" n
+    n=$(docker logs --since 60s "$ctr" 2>&1 | grep -Eic 'error|panic|fatal|refused|cannot|traceback' 2>/dev/null)
+    n="${n//[!0-9]/}"
+    printf '%s' "${n:-0}"
+}
+
+mf_cu_history_add() {
+    local proj="$1" ctr="$2" img="$3" old="$4" new="$5" result="$6" hist
+    hist=$(mf_cu_history_file)
+    [[ -d "$(mf_cu_apps_dir)" ]] || return 0
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+        "$(date '+%Y-%m-%d %H:%M:%S')" "$proj" "$ctr" "$img" \
+        "$(mf_cu_dg_short "$old")" "$(mf_cu_dg_short "$new")" "$result" >>"$hist" 2>/dev/null
+    chmod 600 "$hist" 2>/dev/null
+    return 0
+}
+
+# 按快照目录回滚（用镜像 ID 贴回原 tag 再 up -d --no-deps）
+mf_cu_rollback_dir_by_snap() {
+    local dir="${1:-}" img iid cfg svc
+    [[ -f "$dir/images.txt" ]] || { log_error "快照缺少 images.txt：$dir"; return 1; }
+    img=$(sed -n 's/^IMAGE=//p' "$dir/images.txt" 2>/dev/null | head -n1)
+    iid=$(sed -n 's/^IMAGE_ID=//p' "$dir/images.txt" 2>/dev/null | head -n1)
+    cfg=$(sed -n 's/^CONFIG=//p' "$dir/images.txt" 2>/dev/null | head -n1)
+    svc=$(sed -n 's/^SERVICE=//p' "$dir/images.txt" 2>/dev/null | head -n1)
+    if [[ -z "$iid" || -z "$img" || -z "$svc" ]]; then
+        log_error "快照记录不完整（IMAGE / IMAGE_ID / SERVICE 缺失）"
+        return 1
+    fi
+    if [[ -f "$cfg" ]]; then
+        docker tag "$iid" "$img" >/dev/null 2>&1 || { log_error "镜像 ID 回贴 tag 失败：$img"; return 1; }
+        mf_cu_compose_cmd || return 1
+        if ! "${MF_CU_COMPOSE[@]}" -f "$cfg" --project-directory "$(dirname "$cfg")" up -d --no-deps "$svc" >/dev/null 2>&1; then
+            log_error "回滚重建失败：$svc"
+            return 1
+        fi
+        return 0
+    fi
+    if [[ -f "$dir/docker-compose.yml" ]]; then
+        log_error "原 compose 文件已不在，可用快照手工恢复：$dir/docker-compose.yml"
+    else
+        log_error "原 compose 文件与快照文件都缺失，无法自动回滚"
+    fi
+    return 1
+}
+
+# 镜像源候选：直连仓库不通时用来拉同 digest 的镜像（ghcr 走南大源，Hub 走加速器）
+# 输出每行一个候选引用（含 tag）
+mf_cu_mirror_refs() {
+    local ref="$1" repo tag base
+    if [[ "$ref" =~ ^(.+):([^:/]+)$ ]]; then
+        repo="${BASH_REMATCH[1]}"
+        tag="${BASH_REMATCH[2]}"
+    else
+        repo="$ref"
+        tag="latest"
+    fi
+    case "$repo" in
+        ghcr.io/*)
+            base="${repo#ghcr.io/}"
+            echo "ghcr.nju.edu.cn/$base:$tag"
+            ;;
+        docker.io/*)
+            base="${repo#docker.io/}"
+            echo "docker.1ms.run/$base:$tag"
+            ;;
+        */*/*)
+            : ;;                                  # 自定义私有仓库，不做镜像源替换
+        */*)
+            echo "docker.1ms.run/$repo:$tag"      # Docker Hub 短名
+            ;;
+    esac
+    return 0
+}
+
+# 兜底拉取：直连仓库失败时改从镜像源拉，校验 digest 一致后回贴原标签
+# 参数 <原镜像引用> <期望 digest（sha256:... 或 8 位十六进制，可空）>
+# 返回 0 成功（原标签已指向新镜像）/ 1 失败
+MF_CU_PULL_NOTE=""
+mf_cu_pull_via_mirror() {
+    local ref="$1" want="$2" m got
+    local -a cands=()
+    MF_CU_PULL_NOTE=""
+    command -v docker >/dev/null 2>&1 || return 1
+    while IFS= read -r m; do
+        [[ -n "$m" ]] && cands+=("$m")
+    done < <(mf_cu_mirror_refs "$ref" 2>/dev/null)
+    ((${#cands[@]} > 0)) || return 1
+    want="${want##*@}"; want="${want#sha256:}"
+    for m in "${cands[@]}"; do
+        if ! docker pull "$m" >/dev/null 2>&1; then
+            continue
+        fi
+        got=$(docker inspect --format '{{index .RepoDigests 0}}' "$m" 2>/dev/null)
+        got="${got##*@sha256:}"
+        if [[ -n "$want" && -n "$got" && "${got:0:${#want}}" != "$want" ]]; then
+            log_warn "镜像源 $m 的内容与远端清单不一致（${got:0:12}），已放弃"
+            docker rmi "$m" >/dev/null 2>&1
+            continue
+        fi
+        if docker tag "$m" "$ref" >/dev/null 2>&1; then
+            MF_CU_PULL_NOTE="$m（digest ${got:0:8} 与远端一致）"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# 更新单个容器对应的服务：mf_cu_update_one <项目> <配置文件> <服务> <容器名>
+# 返回 0 成功 / 1 失败（已回滚或未变更）
+mf_cu_update_one() {
+    local proj="$1" cfg="$2" svc="$3" ctr="$4"
+    local img old_id snap new_id logn
+    mf_cu_ui_section_soft "更新 $proj / $svc"
+    img=$(docker inspect --format '{{.Config.Image}}' "$ctr" 2>/dev/null)
+    old_id=$(docker inspect --format '{{.Image}}' "$ctr" 2>/dev/null)
+    if [[ -z "$img" || -z "$old_id" ]]; then
+        log_error "取不到容器 $ctr 的镜像信息"
+        mf_cu_history_add "$proj" "$ctr" "${img:-?}" "" "" "失败(无镜像信息)"
+        return 1
+    fi
+    echo -e "${gl_bai}项目：${gl_lv}$proj${gl_bai}  服务：${gl_lv}$svc${gl_bai}  容器：${gl_lv}$ctr${gl_bai}"
+    echo -e "${gl_bai}镜像：${gl_lv}$img${gl_bai}  当前 ID：${gl_hui}${old_id:0:19}${gl_bai}"
+    if ! mf_cu_precheck "$ctr" "$cfg" "$svc"; then
+        log_error "预检未通过，未做任何改动"
+        mf_cu_history_add "$proj" "$ctr" "$img" "$old_id" "" "失败(预检)"
+        return 1
+    fi
+    MF_CU_IMAGE="$img"
+    snap=$(mf_cu_snapshot "$proj" "$cfg" "$ctr" "$svc")
+    if [[ -z "$snap" ]]; then
+        log_error "快照失败，已中止（保护现网）"
+        return 1
+    fi
+    echo -e "${gl_hui}快照：$snap${gl_bai}"
+    echo -e "${gl_huang}正在拉取镜像 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
+    local pull_ok=0 dg_want=""
+    if "${MF_CU_COMPOSE[@]}" -f "$cfg" --project-directory "$(dirname "$cfg")" pull "$svc" >/dev/null 2>&1; then
+        pull_ok=1
+    else
+        log_warn "直连仓库拉取失败，尝试改走镜像源（校验 digest 一致才回贴原标签）"
+        dg_want=$(mf_cu_remote_digest "$img" 2>/dev/null | awk '{print $1}')
+        dg_want="${dg_want##*@}"; dg_want="${dg_want#sha256:}"
+        if mf_cu_pull_via_mirror "$img" "$dg_want"; then
+            log_ok "镜像源拉取成功：$MF_CU_PULL_NOTE"
+            pull_ok=1
+        fi
+    fi
+    if ((pull_ok == 0)); then
+        log_error "pull 失败（直连仓库与镜像源都没取到），容器未重建"
+        mf_cu_history_add "$proj" "$ctr" "$img" "$old_id" "" "失败(pull)"
+        return 1
+    fi
+    echo -e "${gl_huang}正在重建服务（--no-deps，不动项目内其它服务）${gl_bai}"
+    if ! "${MF_CU_COMPOSE[@]}" -f "$cfg" --project-directory "$(dirname "$cfg")" up -d --no-deps "$svc" >/dev/null 2>&1; then
+        log_warn "up 失败，按快照回滚"
+        if mf_cu_rollback_dir_by_snap "$snap"; then
+            log_ok "已回滚到旧镜像"
+            mf_cu_history_add "$proj" "$ctr" "$img" "$old_id" "" "失败(up,已回滚)"
+        else
+            log_error "回滚也失败，请手工处理：$snap"
+            mf_cu_history_add "$proj" "$ctr" "$img" "$old_id" "" "失败(up,回滚失败)"
+        fi
+        return 1
+    fi
+    if mf_cu_wait_ready "$ctr"; then
+        new_id=$(docker inspect --format '{{.Image}}' "$ctr" 2>/dev/null)
+        logn=$(mf_cu_log_errors "$ctr")
+        if ((logn > 0)); then
+            log_warn "启动 60 秒日志内命中错误关键字 ${logn} 行，建议查看日志确认"
+        fi
+        log_ok "更新成功：$proj / $svc"
+        mf_cu_history_add "$proj" "$ctr" "$img" "$old_id" "$new_id" "成功"
+        return 0
+    fi
+    log_warn "健康检查未通过，按快照回滚"
+    if mf_cu_rollback_dir_by_snap "$snap"; then
+        log_ok "已回滚到旧镜像：${img}"
+        mf_cu_history_add "$proj" "$ctr" "$img" "$old_id" "" "失败(健康检查,已回滚)"
+    else
+        log_error "回滚失败，请手工处理：$snap"
+        mf_cu_history_add "$proj" "$ctr" "$img" "$old_id" "" "失败(健康检查,回滚失败)"
+    fi
+    return 1
+}
+
+# 更新某镜像对应的全部容器（按容器索引走，保证 项目/服务/配置 一一对应）
+mf_cu_update_image() {
+    local idx="$1" ci ok=0 bad=0 img ctr proj svc cfg
+    img="${MF_CU_IMG[$idx]}"
+    for ci in ${MF_CU_CI[$idx]}; do
+        ctr="${MF_CU_C_NAME[$ci]}"
+        proj="${MF_CU_C_PROJ[$ci]}"
+        svc="${MF_CU_C_SVC[$ci]}"
+        cfg="${MF_CU_C_CFG[$ci]}"
+        if [[ -z "$ctr" ]]; then
+            continue
+        fi
+        if [[ -z "$proj" || -z "$svc" || -z "$cfg" ]]; then
+            log_warn "容器 $ctr 缺少 compose 归属，跳过"
+            bad=$((bad + 1))
+            continue
+        fi
+        if mf_cu_update_one "$proj" "$cfg" "$svc" "$ctr"; then
+            ok=$((ok + 1))
+        else
+            bad=$((bad + 1))
+        fi
+    done
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    echo -e "${gl_bai}镜像 ${gl_lv}$img${gl_bai}：成功 ${gl_lv}$ok${gl_bai}  失败 ${gl_hong}$bad${gl_bai}"
+    ((bad == 0))
+}
+
+# 一键更新所有"可更新"镜像
+mf_cu_update_all() {
+    local i total=0 ok=0 bad=0 confirm
+    for i in "${!MF_CU_IMG[@]}"; do
+        [[ "${MF_CU_VERDICT[$i]}" == "可更新" ]] && total=$((total + 1))
+    done
+    if ((total == 0)); then
+        log_info "没有可更新的镜像（可先选 1 重新检查）"
+        return 0
+    fi
+    echo -e "${gl_huang}将更新 ${total} 个镜像${gl_bai}：每个容器更新前自动快照，失败自动回滚"
+    read -r -e -p "$(echo -e "${gl_bai}确认开始？(${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}，默认N): ")" confirm || return 130
+    [[ "$confirm" =~ ^[Yy]$ ]] || { log_info "已取消"; return 0; }
+    for i in "${!MF_CU_IMG[@]}"; do
+        [[ "${MF_CU_VERDICT[$i]}" == "可更新" ]] || continue
+        echo -e ""
+        if mf_cu_update_image "$i"; then ok=$((ok + 1)); else bad=$((bad + 1)); fi
+    done
+    echo -e ""
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    echo -e "${gl_bai}汇总：镜像成功 ${gl_lv}$ok${gl_bai} / 失败 ${gl_hong}$bad${gl_bai}"
+    mf_cu_prune_snapshots quiet
+    return 0
+}
+
+# 列出快照（时间倒序）：<项目>/<时间戳>
+mf_cu_list_snapshots() {
+    local base="${1:-}" d
+    [[ -d "$base" ]] || return 0
+    find "$base" -mindepth 2 -maxdepth 2 -type d 2>/dev/null | while IFS= read -r d; do
+        printf '%s\n' "${d#"$base"/}"
+    done | sort -r
+}
+
+# 快照总数（供 12 清理前提示使用：prune 会删掉回滚依赖的旧镜像）
+mf_cu_snapshot_count() {
+    local base n
+    base=$(mf_cu_rollback_dir)
+    [[ -d "$base" ]] || { printf '0'; return 0; }
+    n=$(find "$base" -mindepth 2 -maxdepth 2 -type d 2>/dev/null | wc -l | tr -d ' ')
+    printf '%s' "${n:-0}"
+    return 0
+}
+
+# 清理快照：每个项目保留最近 MF_CU_KEEP_SNAPSHOTS 份
+mf_cu_prune_snapshots() {
+    local quiet="${1:-}" base p n
+    base=$(mf_cu_rollback_dir)
+    [[ -d "$base" ]] || return 0
+    for p in "$base"/*/; do
+        [[ -d "$p" ]] || continue
+        n=$(find "$p" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l | tr -d ' ')
+        if ((n > MF_CU_KEEP_SNAPSHOTS)); then
+            find "$p" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort -r | tail -n +$((MF_CU_KEEP_SNAPSHOTS + 1)) | while IFS= read -r d; do
+                rm -rf "$d" 2>/dev/null
+            done
+        fi
+    done
+    [[ "$quiet" == "quiet" ]] && return 0
+    echo -e "${gl_bai}已按「每项目保留 ${gl_lv}${MF_CU_KEEP_SNAPSHOTS}${gl_bai} 份」清理旧快照${gl_bai}"
+    return 0
+}
+
+# 更新历史
+mf_cu_history_show() {
+    local hist
+    hist=$(mf_cu_history_file)
+    if [[ ! -s "$hist" ]]; then
+        log_info "暂无更新历史（第一次更新后才会记录）"
+        return 0
+    fi
+    printf '%s\n' "$(mf_ssl_trow "20 18 26 10 10 0" "${gl_hui}时间${gl_bai}" "${gl_hui}项目${gl_bai}" "${gl_hui}容器${gl_bai}" "${gl_hui}旧${gl_bai}" "${gl_hui}新${gl_bai}" "${gl_hui}结果${gl_bai}")"
+    printf '%s\n' "$(mf_ssl_trow "20 18 26 10 10 0" "$(mf_dashes 19)" "$(mf_dashes 17)" "$(mf_dashes 25)" "$(mf_dashes 9)" "$(mf_dashes 9)" "$(mf_dashes 24)")"
+    tail -n 30 "$hist" 2>/dev/null | while IFS=$'\t' read -r t proj ctr img old new result; do
+        printf '%s\n' "$(mf_ssl_trow "20 18 26 10 10 0" \
+            "$t" "$(mf_cut_disp "$proj" 17)" "$(mf_cut_disp "$ctr" 25)" \
+            "${old:--}" "${new:--}" "${result}")"
+    done
+    echo -e "${gl_hui}仅显示最近 30 条；完整记录：$hist${gl_bai}"
+    return 0
+}
+
+# ===== 31：更新与回滚（子菜单，0 直接 return 3 回容器管理）=====
+mf_cu_apply_menu() {
+    local choice summary when imgs up new oth k pick sdesc snap base snaps total_ctr i
+    while :; do
+        clear
+        echo -e "${gl_zi}>>> 容器镜像更新与回滚${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        if command -v docker >/dev/null 2>&1; then
+            total_ctr=$(docker ps -q 2>/dev/null | wc -l | tr -d ' ')
+            echo -e "${gl_bai}现有运行容器：${gl_lv}${total_ctr:-0}${gl_bai} 个  快照保留：${gl_lv}每项目 ${MF_CU_KEEP_SNAPSHOTS} 份${gl_bai}"
+        else
+            echo -e "${gl_bai}Docker 状态：${gl_hong}未安装${gl_bai}"
+        fi
+        summary=$(mf_cu_last_summary)
+        if [[ -n "$summary" ]]; then
+            IFS='|' read -r when imgs up new oth <<<"$summary"
+            echo -e "${gl_bai}上次检查：${gl_hui}${when}${gl_bai}  镜像 ${gl_lv}${imgs}${gl_bai}  可更新 ${gl_huang}${up}${gl_bai}  已最新 ${gl_lv}${new}${gl_bai}  其他 ${gl_hui}${oth}${gl_bai}"
+        else
+            echo -e "${gl_bai}上次检查：${gl_hui}暂无（先选 1 检查一次）${gl_bai}"
+        fi
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        echo -e "${gl_lv}1.${gl_bai} 重新检查并查看清单"
+        echo -e "${gl_huang}2.${gl_bai} 一键更新所有可更新项（逐个快照 + 失败自动回滚）"
+        echo -e "${gl_bufan}3.${gl_bai} 更新指定镜像"
+        echo -e "${gl_bufan}4.${gl_bai} 从快照回滚"
+        echo -e "${gl_bufan}5.${gl_bai} 查看更新历史"
+        echo -e "${gl_bufan}6.${gl_bai} 清理旧快照（每项目保留 ${MF_CU_KEEP_SNAPSHOTS} 份）"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        echo -e "${gl_huang}0.${gl_bai} 返回容器管理    ${gl_hong}00.${gl_bai} 退出脚本"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" choice || return 130
+        case "$choice" in
+        1)
+            mf_cu_check_view
+            ;;
+        2)
+            MF_CU_INCLUDE_ALL=0
+            mf_cu_scan
+            mf_cu_update_all
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            break_end
+            ;;
+        3)
+            MF_CU_INCLUDE_ALL=0
+            mf_cu_scan
+            if ((${#MF_CU_IMG[@]} == 0)); then
+                log_info "没有容器镜像可更新"
+                break_end
+                continue
+            fi
+            echo -e ""
+            echo -e "${gl_zi}>>> 选择要更新的镜像${gl_bai}"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            for i in "${!MF_CU_IMG[@]}"; do
+                echo -e "${gl_bufan}$((i + 1)). ${gl_bai}${MF_CU_IMG[$i]}  ${gl_hui}${MF_CU_VERDICT[$i]}${gl_bai}"
+            done
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            read -r -e -p "$(echo -e "${gl_bai}镜像编号 (${gl_huang}0${gl_bai} 返回): ")" pick || return 130
+            if [[ -z "$pick" || "$pick" == "0" ]]; then
+                continue
+            fi
+            if ! [[ "$pick" =~ ^[0-9]+$ ]] || ((pick < 1 || pick > ${#MF_CU_IMG[@]})); then
+                handle_invalid_input
+                continue
+            fi
+            mf_cu_update_image "$((pick - 1))"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            break_end
+            ;;
+        4)
+            base=$(mf_cu_rollback_dir)
+            snaps=$(mf_cu_list_snapshots "$base")
+            if [[ -z "$snaps" ]]; then
+                log_info "暂无快照（每次更新前会自动创建）"
+                break_end
+                continue
+            fi
+            echo -e ""
+            echo -e "${gl_zi}>>> 从快照回滚${gl_bai}"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            local -a arr=()
+            while IFS= read -r k; do
+                [[ -n "$k" ]] && arr+=("$k")
+            done <<<"$snaps"
+            for k in "${!arr[@]}"; do
+                echo -e "${gl_bufan}$((k + 1)). ${gl_bai}${arr[$k]}"
+            done
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            read -r -e -p "$(echo -e "${gl_bai}快照编号 (${gl_huang}0${gl_bai} 返回): ")" pick || return 130
+            if [[ -z "$pick" || "$pick" == "0" ]]; then
+                continue
+            fi
+            if ! [[ "$pick" =~ ^[0-9]+$ ]] || ((pick < 1 || pick > ${#arr[@]})); then
+                handle_invalid_input
+                continue
+            fi
+            snap="$base/${arr[$((pick - 1))]}"
+            read -r -e -p "$(echo -e "${gl_bai}确认回滚到 ${gl_huang}${arr[$((pick - 1))]}${gl_bai}？(${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" sdesc || return 130
+            if [[ "$sdesc" =~ ^[Yy]$ ]]; then
+                mf_cu_ui_section_soft "按快照回滚"
+                mf_cu_rollback_dir_by_snap "$snap" && log_ok "已回滚：${arr[$((pick - 1))]}"
+            else
+                log_info "已取消"
+            fi
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            break_end
+            ;;
+        5)
+            echo -e ""
+            mf_cu_ui_section_soft "更新历史"
+            mf_cu_history_show
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            break_end
+            ;;
+        6)
+            echo -e ""
+            mf_cu_ui_section_soft "清理旧快照"
+            mf_cu_prune_snapshots
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            break_end
+            ;;
+        0 | "")
+            return 3
+            ;;
+        00 | 000 | 0000)
+            exit_script
+            ;;
+        *)
+            handle_invalid_input
+            ;;
+        esac
+    done
+}
+
 clean_docker_resources() {
     echo -e ""
     echo -e "${gl_zi}>>> 清理镜像容器网络${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    local _cu_snap _cu_ans
+    _cu_snap=$(mf_cu_snapshot_count 2>/dev/null)
+    _cu_snap="${_cu_snap//[!0-9]/}"
+    if [[ -n "$_cu_snap" ]] && ((_cu_snap > 0)); then
+        log_warn "检测到 ${_cu_snap} 份容器更新快照：prune 会删掉回滚所需的旧镜像，之后无法回滚"
+        read -r -e -p "$(echo -e "${gl_bai}仍要清理？(${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}，默认N): ")" _cu_ans
+        [[ "$_cu_ans" =~ ^[Yy]$ ]] || { log_info "已取消，快照保留"; return 0; }
+    fi
     read -r -e -p "$(echo -e "${gl_huang}提示: ${gl_bai}将清理无用的镜像容器网络，包括停止的容器，确定清理吗？(${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" choice
     [ "$choice" = "0" ] && return 1
     case "$choice" in
@@ -24925,7 +26226,7 @@ linux_docker() {
         echo -e "${gl_bufan}23. ${gl_bai}Compose停止所有      ${gl_bufan}24. ${gl_bai}Compose启动所有"
         echo -e "${gl_bufan}25. ${gl_bai}远程备份Compose      ${gl_bufan}26. ${gl_bai}远程恢复Compose"
         echo -e "${gl_bufan}27. ${gl_bai}本地备份Compose      ${gl_bufan}28. ${gl_bai}本地恢复Compose"
-        echo -e "${gl_bufan}29. ${gl_bai}备份迁移Compose项目"
+        echo -e "${gl_bufan}29. ${gl_bai}备份迁移Compose项目  ${gl_bufan}30. ${gl_bai}更新与回滚(快照)"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_lv}66. ${gl_bai}安装${gl_bufan}Docker${gl_bai}环境       ${gl_hong}99. ${gl_bai}卸载${gl_bufan}Docker${gl_bai}环境"
         echo -e "${gl_lv}666.${gl_bai}安装${gl_bufan}Compose${gl_bai}环境      ${gl_hong}999.${gl_bai}卸载${gl_bufan}Compose${gl_bai}环境"
@@ -24962,6 +26263,7 @@ linux_docker() {
         26) download_docker_repo ;;                     # 恢复Compose项目
         28) compose_restore_local /vol2/1000/file/myfile/compose/downloads /vol1/1000/compose ;;  # 恢复Compose项目
         29) docker_compose_env_tools ;;                 # 备份/迁移/还原 docker-compose 项目
+            30) mf_cu_apply_menu || continue ;;                             # 更新与回滚（含快照）
         66) install_add_docker ;;                       # 安装更新Docker环境
         99) uninstall_docker_environment ;;             # 卸载Docker环境
         666) install_docker_compose ;;                  # 安装Compose
@@ -42893,6 +44195,10 @@ MF_STATE_FILES_META=(
     "apps/|700|应用状态根目录|编号与端口记录的上级目录|dir:deny"
     "apps/appno.txt|600|每行一个应用编号|应用市场安装记录（原 /home/docker/appno.txt）|none"
     "apps/ports/|700|容器名=对外端口|Docker Run 应用端口记录目录（原 /home/docker/*_port.conf）|dir:list"
+    "apps/rollback/|700|项目/时间戳/ 快照|容器镜像回滚快照（compose 文件 + images.txt 记镜像 ID）|dir:deny"
+    "apps/scan/|700|YYYYMMDD.tsv|容器镜像更新检查历史（保留 30 天）|dir:list"
+    "apps/scan/digest-cache.tsv|600|镜像,digest,时间戳|远端 digest 缓存（删掉后下次重新查询）|none"
+    "apps/update-history.tsv|600|时间,项目,容器,镜像,旧ID,新ID,结果|容器镜像更新与回滚历史|none"
     "docker-mirrors.conf|600|每行一个镜像地址（JSON 亦兼容）|Docker 镜像加速自定义列表|none"
     "prefs.conf|600|KEY=VALUE|交互参数记忆（swap/流量阈值/日志行数/邮箱/FRP地址等，敏感键脱敏）|key:CF_API_KEY,FRP_SERVER_TOKEN,TELEGRAM_BOT_TOKEN"
     "cache/|700|键,值,时间戳|TTL 缓存目录（版本查询、硬件信息）|dir:deny"
