@@ -1,5 +1,5 @@
 #!/bin/bash
-sh_v="3.5.0"
+sh_v="3.5.1"
 
 # ===== 统一退出码常量（E01）=====
 readonly MF_EXIT_OK=0
@@ -19247,7 +19247,7 @@ mf_schedule_overview() {
     fi
 
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-    echo -e "${gl_hui}提示: 远程/本地任务的管理请在对应 Rsync 工具中进行，本页只读${gl_bai}"
+    echo -e "${gl_hui}提示: 本页只读；Rsync任务请在对应同步工具管理，其他任务进 系统工具37/38 或 m crontab${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     break_end
 }
@@ -44751,7 +44751,7 @@ linux_Settings() {
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_bufan}71. ${gl_bai}展示所有系统信息    ${gl_bufan}72. ${gl_bai}磁盘测试工具"
         echo -e "${gl_bufan}73. ${gl_bai}备份目录与份数      ${gl_bufan}74. ${gl_bai}管理GitHub加速链接"
-        echo -e "${gl_bufan}75. ${gl_bai}数据持久化文件管理  ${gl_bufan}76. ${gl_bai}Linux状态通知"
+        echo -e "${gl_bufan}75. ${gl_bai}数据持久化文件管理  ${gl_bufan}76. ${gl_bai}Linux状态通知(Bark)"
         echo -e "${gl_bufan}77. ${gl_bai}后台工作管理"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回主菜单          ${gl_hong}00. ${gl_bai}退出脚本"
@@ -70797,7 +70797,7 @@ mf_doctor_export() {
     local d f ts
     d=$(mf_doctor_data_dir)
     [[ -f "$d/latest.tsv" ]] || { log_warn "还没有体检结果，先做一次体检"; return 1; }
-    ts=$(date '+%Y%m%d-%H%M')
+    ts=$(date '+%Y%m%d_%H%M%S')
     f="$d/report-${ts}.txt"
     {
         echo "运维体检报告"
@@ -73875,6 +73875,7 @@ mobufan_sh() {
         echo -e "${gl_bufan}14. ${gl_bai}Git 管理"
         echo -e "${gl_bufan}15. ${gl_bai}常用工具"
         echo -e "${gl_bufan}16. ${gl_bai}运维体检"
+        echo -e "${gl_hui}Bark通知: 系统工具76 / Docker888·889 / PVE888${gl_bai}"
         echo -e "${gl_bufan}————————————————————————${gl_bai}"
         echo -e "${gl_lv}66. ${gl_bai}脚本更新"
         echo -e "${gl_hong}00. ${gl_bai}退出脚本"
@@ -73991,6 +73992,7 @@ linux_m_info() {
     echo -e "${gl_bufan}检查并安装${gl_bai}          ${gl_huang}m 查看安装 ${gl_lv}<包名>${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     echo -e "${gl_bufan}定时任务总览${gl_bai}        ${gl_huang}m cron ${gl_hong}| ${gl_huang}m 定时任务 ${gl_hong}| ${gl_huang}m 定时任务总览${gl_bai}"
+    echo -e "${gl_bufan}定时任务管理${gl_bai}        ${gl_huang}m crontab ${gl_hong}| ${gl_huang}m 定时任务管理${gl_bai}"
     echo -e "${gl_bufan}SMB目标表管理${gl_bai}       ${gl_huang}m smbtarget ${gl_hong}| ${gl_huang}m SMB目标表 ${gl_hong}| ${gl_huang}m 管理SMB目标表${gl_bai}"
     echo -e "${gl_bufan}中文环境一键配置${gl_bai}    ${gl_huang}m zh ${gl_hong}| ${gl_huang}m 中文 ${gl_hong}| ${gl_huang}m locale${gl_bai}"
     echo -e "${gl_bufan}默认备份根目录${gl_bai}      ${gl_huang}m backupdir ${gl_hong}| ${gl_huang}m 备份目录${gl_bai}"
@@ -74036,6 +74038,7 @@ mobufan.sh v${sh_v:-unknown} — 服务器运维菜单与命令行工具
   m h                     完整命令参考
   m info                  系统信息
   m cron                  定时任务总览
+  m crontab               定时任务管理
   m rsync                 远程同步管理
   m ssh                   远程连接管理
   m docker                容器管理
@@ -74368,6 +74371,10 @@ else
         ;;
     cron | 定时任务 | 定时任务总览)
         mf_schedule_overview
+        ;;
+    crontab | 定时任务管理)
+        mf_is_interactive || { log_error "定时任务管理为交互菜单，非交互环境请使用 m cron 查看总览"; exit "$MF_EXIT_USAGE"; }
+        linux_cron_management
         ;;
     smbtarget | SMB目标表 | 管理SMB目标表)
         mf_smb_targets_edit
