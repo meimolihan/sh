@@ -1,5 +1,5 @@
 #!/bin/bash
-sh_v="3.3.2"
+sh_v="3.5.0"
 
 # ===== 统一退出码常量（E01）=====
 readonly MF_EXIT_OK=0
@@ -44199,6 +44199,9 @@ MF_STATE_FILES_META=(
     "apps/scan/|700|YYYYMMDD.tsv|容器镜像更新检查历史（保留 30 天）|dir:list"
     "apps/scan/digest-cache.tsv|600|镜像,digest,时间戳|远端 digest 缓存（删掉后下次重新查询）|none"
     "apps/update-history.tsv|600|时间,项目,容器,镜像,旧ID,新ID,结果|容器镜像更新与回滚历史|none"
+    "apps/doctor/|700|YYYYMMDD.tsv / latest.tsv / prev.tsv|运维体检历史（保留 30 天）|dir:list"
+    "apps/doctor/latest.tsv|600|时间,组,级别,项名,说明|最近一次体检结果|none"
+    "doctor.conf|600|KEY=VALUE（CPU_WARN 等阈值）|运维体检阈值配置|none"
     "docker-mirrors.conf|600|每行一个镜像地址（JSON 亦兼容）|Docker 镜像加速自定义列表|none"
     "prefs.conf|600|KEY=VALUE|交互参数记忆（swap/流量阈值/日志行数/邮箱/FRP地址等，敏感键脱敏）|key:CF_API_KEY,FRP_SERVER_TOKEN,TELEGRAM_BOT_TOKEN"
     "cache/|700|键,值,时间戳|TTL 缓存目录（版本查询、硬件信息）|dir:deny"
@@ -44749,6 +44752,7 @@ linux_Settings() {
         echo -e "${gl_bufan}71. ${gl_bai}展示所有系统信息    ${gl_bufan}72. ${gl_bai}磁盘测试工具"
         echo -e "${gl_bufan}73. ${gl_bai}备份目录与份数      ${gl_bufan}74. ${gl_bai}管理GitHub加速链接"
         echo -e "${gl_bufan}75. ${gl_bai}数据持久化文件管理  ${gl_bufan}76. ${gl_bai}Linux状态通知"
+        echo -e "${gl_bufan}77. ${gl_bai}后台工作管理"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回主菜单          ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -44831,6 +44835,7 @@ linux_Settings() {
         74) mf_gh_proxy_menu ;;                 # 管理GitHub加速链接
         75) mf_state_files_menu ;;              # 数据持久化文件管理
         76) mf_linux_bark_menu ;;               # Linux状态通知
+        77) linux_work ;;                       # 后台工作管理
         0) cancel_return "主菜单"; mobufan ;;
         00 | 000 | 0000) exit_script ;;
         *) handle_invalid_input ;;
@@ -69893,7 +69898,7 @@ linux_work() {
         echo -e "${gl_bufan}23. ${gl_bai}注入命令到后台工作区"
         echo -e "${gl_bufan}24. ${gl_bai}删除指定工作区"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        echo -e "${gl_huang}0.  ${gl_bai}返回主菜单"
+        echo -e "${gl_huang}0.  ${gl_bai}返回上一级"
         echo -e "${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" sub_choice
@@ -70006,9 +70011,962 @@ linux_work() {
             read -r -e -p "请输入要删除的工作区名称: " gongzuoqu_name
             tmux kill-session -t "$gongzuoqu_name"
             ;;
-        0) cancel_return "主菜单"; break ;;
+        0) cancel_return "上一级"; break ;;
         00 | 000 | 0000) exit_script ;;
         *) handle_invalid_input ;;
+        esac
+    done
+}
+
+# ====================== 运维体检（doctor）======================
+# 主菜单 16 号入口：资源 / 服务 / 证书 / 数据 / 安全 五组打分，只给建议不改配置
+MF_DOC_GROUPS=("资源" "服务" "证书" "数据" "安全")
+MF_DOC_WEIGHTS=(40 25 15 10 10)
+
+mf_doctor_conf_file() { printf '%s/doctor.conf' "$MF_STATE_DIR"; }
+mf_doctor_data_dir() { printf '%s/apps/doctor' "$MF_STATE_DIR"; }
+
+# 阈值：默认值 + doctor.conf 覆盖（KEY=VALUE，行格式校验不过就整体忽略）
+mf_doctor_load_conf() {
+    MF_DOC_CPU_WARN=85
+    MF_DOC_MEM_WARN=85
+    MF_DOC_SWAP_WARN=80
+    MF_DOC_DISK_WARN=85
+    MF_DOC_INODE_WARN=80
+    MF_DOC_TEMP_WARN=80
+    MF_DOC_LOAD_FACTOR=2
+    MF_DOC_BACKUP_DAYS=7
+    MF_DOC_CERT_DAYS=30
+    local conf
+    conf=$(mf_doctor_conf_file)
+    [[ -f "$conf" ]] || return 0
+    bash -n "$conf" 2>/dev/null || return 0
+    local CPU_WARN=$MF_DOC_CPU_WARN MEM_WARN=$MF_DOC_MEM_WARN SWAP_WARN=$MF_DOC_SWAP_WARN
+    local DISK_WARN=$MF_DOC_DISK_WARN INODE_WARN=$MF_DOC_INODE_WARN TEMP_WARN=$MF_DOC_TEMP_WARN
+    local LOAD_FACTOR=$MF_DOC_LOAD_FACTOR BACKUP_DAYS=$MF_DOC_BACKUP_DAYS CERT_DAYS=$MF_DOC_CERT_DAYS
+    # shellcheck disable=SC1090
+    source "$conf" 2>/dev/null || true
+    [[ "${CPU_WARN:-}" =~ ^[0-9]+$ ]]        && MF_DOC_CPU_WARN=$CPU_WARN
+    [[ "${MEM_WARN:-}" =~ ^[0-9]+$ ]]        && MF_DOC_MEM_WARN=$MEM_WARN
+    [[ "${SWAP_WARN:-}" =~ ^[0-9]+$ ]]       && MF_DOC_SWAP_WARN=$SWAP_WARN
+    [[ "${DISK_WARN:-}" =~ ^[0-9]+$ ]]       && MF_DOC_DISK_WARN=$DISK_WARN
+    [[ "${INODE_WARN:-}" =~ ^[0-9]+$ ]]      && MF_DOC_INODE_WARN=$INODE_WARN
+    [[ "${TEMP_WARN:-}" =~ ^[0-9]+$ ]]       && MF_DOC_TEMP_WARN=$TEMP_WARN
+    [[ "${LOAD_FACTOR:-}" =~ ^[0-9]+([.][0-9]+)?$ ]] && MF_DOC_LOAD_FACTOR=$LOAD_FACTOR
+    [[ "${BACKUP_DAYS:-}" =~ ^[0-9]+$ ]]     && MF_DOC_BACKUP_DAYS=$BACKUP_DAYS
+    [[ "${CERT_DAYS:-}" =~ ^[0-9]+$ ]]       && MF_DOC_CERT_DAYS=$CERT_DAYS
+    return 0
+}
+
+mf_doctor_reset() {
+    MF_DOC_OK=0
+    MF_DOC_WARN=0
+    MF_DOC_BAD=0
+    MF_DOC_SKIP=0
+    MF_DOC_ROWS=""
+    MF_DOC_G_OK=(0 0 0 0 0)
+    MF_DOC_G_WARN=(0 0 0 0 0)
+    MF_DOC_G_BAD=(0 0 0 0 0)
+    MF_DOC_G_SKIP=(0 0 0 0 0)
+}
+
+# 数值判级：<值> <警告线> <异常线>
+mf_doctor_level() {
+    awk -v v="${1:-0}" -v w="${2:-0}" -v b="${3:-0}" 'BEGIN{
+        if (v + 0 >= b + 0) print "bad";
+        else if (v + 0 >= w + 0) print "warn";
+        else print "ok";
+    }'
+}
+
+# KB 转人类可读
+mf_doctor_h() {
+    awk -v k="${1:-0}" 'BEGIN{
+        if (k >= 1048576) printf "%.1fG", k / 1048576;
+        else if (k >= 1024) printf "%.1fM", k / 1024;
+        else printf "%dK", k;
+    }'
+}
+
+# 记录一项：<组号 0-4> <级别 ok/warn/bad/skip> <项名> <说明>
+mf_doctor_row() {
+    local g="${1:-0}" lv="${2:-skip}" name="${3:-}" desc="${4:-}"
+    case "$lv" in
+        ok)   MF_DOC_OK=$((MF_DOC_OK + 1));     MF_DOC_G_OK[g]=$(( ${MF_DOC_G_OK[g]} + 1 )) ;;
+        warn) MF_DOC_WARN=$((MF_DOC_WARN + 1)); MF_DOC_G_WARN[g]=$(( ${MF_DOC_G_WARN[g]} + 1 )) ;;
+        bad)  MF_DOC_BAD=$((MF_DOC_BAD + 1));   MF_DOC_G_BAD[g]=$(( ${MF_DOC_G_BAD[g]} + 1 )) ;;
+        *)    MF_DOC_SKIP=$((MF_DOC_SKIP + 1)); MF_DOC_G_SKIP[g]=$(( ${MF_DOC_G_SKIP[g]} + 1 )) ;;
+    esac
+    MF_DOC_ROWS+="${g}|${lv}|${name}|${desc}"$'\n'
+    return 0
+}
+
+# ---------------- 第 1 组：资源 ----------------
+mf_doctor_check_res() {
+    local cores lv
+    cores=$(nproc 2>/dev/null || echo 1)
+
+    # CPU
+    local t1 i1 t2 i2 dt di cpu
+    read -r t1 i1 < <(awk '/^cpu /{s=0; for(i=2;i<=NF;i++) s+=$i; printf "%s %s\n", s, $5}' /proc/stat 2>/dev/null)
+    sleep 1
+    read -r t2 i2 < <(awk '/^cpu /{s=0; for(i=2;i<=NF;i++) s+=$i; printf "%s %s\n", s, $5}' /proc/stat 2>/dev/null)
+    if [[ -n "${t1:-}" && -n "${t2:-}" ]] && (( t2 > t1 )); then
+        dt=$((t2 - t1)); di=$((i2 - i1))
+        cpu=$(awk -v d="$dt" -v i="$di" 'BEGIN{printf "%.1f", (d - i) * 100 / d}')
+        lv=$(mf_doctor_level "$cpu" "$MF_DOC_CPU_WARN" "$((MF_DOC_CPU_WARN + 15))")
+        mf_doctor_row 0 "$lv" "CPU 使用率" "${cpu}%（${cores} 核）"
+    else
+        mf_doctor_row 0 skip "CPU 使用率" "采样失败（/proc/stat 不可读）"
+    fi
+
+    # 负载
+    local l1 l5 l15 _r load_warn load_bad
+    if read -r l1 l5 l15 _r < /proc/loadavg 2>/dev/null; then
+        load_warn=$(awk -v c="$cores" -v f="$MF_DOC_LOAD_FACTOR" 'BEGIN{printf "%.2f", c * f}')
+        load_bad=$(awk -v w="$load_warn" 'BEGIN{printf "%.2f", w * 2}')
+        lv=$(mf_doctor_level "$l1" "$load_warn" "$load_bad")
+        mf_doctor_row 0 "$lv" "系统负载" "${l1} / ${l5} / ${l15}（警告线 ${load_warn}）"
+    else
+        mf_doctor_row 0 skip "系统负载" "/proc/loadavg 不可读"
+    fi
+
+    # 内存
+    local mem_total mem_avail mem_pct
+    mem_total=$(awk '/^MemTotal:/{print $2}' /proc/meminfo 2>/dev/null)
+    mem_avail=$(awk '/^MemAvailable:/{print $2}' /proc/meminfo 2>/dev/null)
+    if [[ -z "${mem_avail:-}" ]]; then
+        mem_avail=$(awk '/^MemFree:/{f=$2} /^Buffers:/{b=$2} /^Cached:/{c=$2} END{print f+b+c}' /proc/meminfo 2>/dev/null)
+    fi
+    if [[ -n "${mem_total:-}" && -n "${mem_avail:-}" ]] && (( mem_total > 0 )); then
+        mem_pct=$(awk -v t="$mem_total" -v a="$mem_avail" 'BEGIN{printf "%.1f", (t - a) * 100 / t}')
+        lv=$(mf_doctor_level "$mem_pct" "$MF_DOC_MEM_WARN" "$((MF_DOC_MEM_WARN + 10))")
+        mf_doctor_row 0 "$lv" "内存使用" "$(mf_doctor_h $((mem_total - mem_avail))) / $(mf_doctor_h "$mem_total")（${mem_pct}%）"
+    else
+        mf_doctor_row 0 skip "内存使用" "/proc/meminfo 不可读"
+    fi
+
+    # Swap
+    local swap_total swap_free swap_pct
+    swap_total=$(awk '/^SwapTotal:/{print $2}' /proc/meminfo 2>/dev/null)
+    swap_free=$(awk '/^SwapFree:/{print $2}' /proc/meminfo 2>/dev/null)
+    if [[ "${swap_total:-0}" -eq 0 ]]; then
+        mf_doctor_row 0 ok "Swap" "未启用"
+    elif [[ -n "${swap_free:-}" ]] && (( swap_total > 0 )); then
+        swap_pct=$(awk -v t="$swap_total" -v f="$swap_free" 'BEGIN{printf "%.1f", (t - f) * 100 / t}')
+        lv=$(mf_doctor_level "$swap_pct" "$MF_DOC_SWAP_WARN" "$((MF_DOC_SWAP_WARN + 10))")
+        mf_doctor_row 0 "$lv" "Swap" "$(mf_doctor_h $((swap_total - swap_free))) / $(mf_doctor_h "$swap_total")（${swap_pct}%）"
+    else
+        mf_doctor_row 0 skip "Swap" "/proc/meminfo 不可读"
+    fi
+
+    # 磁盘
+    local df_rows line mp sz used usepct p
+    df_rows=$(df -P -l -x tmpfs -x devtmpfs -x squashfs -x overlay -x iso9660 2>/dev/null)
+    line=$(printf '%s\n' "$df_rows" | awk 'NR>1 && $6=="/" && $1 ~ /^\/dev\// {print $6"|"$2"|"$3"|"$5; exit}')
+    if [[ -n "$line" ]]; then
+        IFS='|' read -r mp sz used usepct <<< "$line"
+        p=${usepct%\%}
+        lv=$(mf_doctor_level "$p" "$MF_DOC_DISK_WARN" "$((MF_DOC_DISK_WARN + 5))")
+        mf_doctor_row 0 "$lv" "根分区 /" "$(mf_doctor_h "$used") / $(mf_doctor_h "$sz")（$usepct）"
+    else
+        mf_doctor_row 0 skip "根分区 /" "df 无输出"
+    fi
+    local worst
+    worst=$(printf '%s\n' "$df_rows" | awk 'NR>1 && $6!="/" && $1 ~ /^\/dev\// {
+            p = $5; gsub("%", "", p);
+            if (p + 0 >= max + 0) { max = p; m = $6; s = $2; u = $3 }
+        } END{ if (m != "") print m"|"s"|"u"|"max }')
+    if [[ -n "$worst" ]]; then
+        local wmp wsz wused wpct
+        IFS='|' read -r wmp wsz wused wpct <<< "$worst"
+        lv=$(mf_doctor_level "$wpct" "$MF_DOC_DISK_WARN" "$((MF_DOC_DISK_WARN + 5))")
+        mf_doctor_row 0 "$lv" "数据盘 ${wmp}" "$(mf_doctor_h "$wused") / $(mf_doctor_h "$wsz")（${wpct}%）"
+    else
+        mf_doctor_row 0 ok "数据盘" "无额外挂载点"
+    fi
+
+    # inode
+    local inode_worst imp ipct
+    inode_worst=$(df -P -i -l -x tmpfs -x devtmpfs -x squashfs -x overlay 2>/dev/null | awk '
+        NR>1 { p = $5; gsub("%", "", p);
+            if ($1 ~ /^\/dev\//) { if (p + 0 >= dmax + 0) { dmax = p; dmp = $6 } }
+            else if (p + 0 >= omax + 0) { omax = p; omp = $6 }
+        } END { if (dmp != "") print dmp"|"dmax; else if (omp != "") print omp"|"omax }')
+    if [[ -n "$inode_worst" ]] && [[ "${inode_worst#*|}" =~ ^[0-9]+$ ]]; then
+        IFS='|' read -r imp ipct <<< "$inode_worst"
+        lv=$(mf_doctor_level "$ipct" "$MF_DOC_INODE_WARN" "$((MF_DOC_INODE_WARN + 10))")
+        mf_doctor_row 0 "$lv" "inode 使用" "${ipct}%（${imp}）"
+    else
+        mf_doctor_row 0 skip "inode 使用" "df -i 无输出"
+    fi
+
+    # 温度
+    local tf tval tname max_t=""
+    for tf in /sys/class/hwmon/hwmon*/temp*_input; do
+        [[ -r "$tf" ]] || continue
+        tval=$(cat "$tf" 2>/dev/null || true)
+        [[ "$tval" =~ ^[0-9]+$ ]] || continue
+        tval=$((tval / 1000))
+        tname=$(cat "${tf%/*}/name" 2>/dev/null || true)
+        case "$tname" in
+            coretemp|k10temp|zenpower|cpu_thermal|soc_thermal|nvme|acpitz)
+                if [[ -z "$max_t" ]] || (( tval > max_t )); then max_t=$tval; fi
+                ;;
+        esac
+    done
+    if [[ -n "$max_t" ]]; then
+        lv=$(mf_doctor_level "$max_t" "$MF_DOC_TEMP_WARN" "$((MF_DOC_TEMP_WARN + 10))")
+        mf_doctor_row 0 "$lv" "温度" "最高 ${max_t}°C"
+    else
+        mf_doctor_row 0 skip "温度" "未检测到 hwmon 传感器"
+    fi
+    return 0
+}
+
+# ---------------- 第 2 组：服务 ----------------
+mf_doctor_check_svc() {
+    local lv docker_ok=0
+    if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+        docker_ok=1
+        mf_doctor_row 1 ok "Docker 守护" "运行中（$(docker version --format '{{.Server.Version}}' 2>/dev/null)）"
+    elif command -v docker >/dev/null 2>&1; then
+        mf_doctor_row 1 bad "Docker 守护" "docker info 不可用（未启动/无权限）"
+    else
+        mf_doctor_row 1 skip "Docker 守护" "未安装 docker"
+    fi
+
+    # systemd 失败单元
+    if command -v systemctl >/dev/null 2>&1; then
+        local n list
+        n=$(systemctl --failed --no-legend --no-pager 2>/dev/null | grep -c . || true)
+        n=${n:-0}
+        if (( n > 0 )); then
+            list=$(systemctl --failed --no-legend --no-pager 2>/dev/null | awk '{
+                for (i = 1; i <= NF; i++)
+                    if ($i ~ /\.(service|socket|timer|mount|target|path|slice|scope|device)$/) { print $i; break }
+            }' | paste -sd, - | cut -c1-60)
+            mf_doctor_row 1 bad "失败服务" "systemd failed ${n} 个（${list}）"
+        else
+            mf_doctor_row 1 ok "失败服务" "systemd 无失败单元"
+        fi
+    else
+        mf_doctor_row 1 skip "失败服务" "未使用 systemd"
+    fi
+
+    # Nginx 配置（容器优先，非容器退原生）
+    local ctr=""
+    if declare -F mf_nginx_container >/dev/null 2>&1; then
+        ctr=$(mf_nginx_container 2>/dev/null || true)
+    fi
+    if [[ -n "$ctr" ]] && (( docker_ok == 1 )) && docker ps --format '{{.Names}}' 2>/dev/null | grep -qx "$ctr"; then
+        if docker exec "$ctr" nginx -t >/dev/null 2>&1; then
+            mf_doctor_row 1 ok "Nginx 配置" "容器 ${ctr}：nginx -t 通过"
+        else
+            mf_doctor_row 1 bad "Nginx 配置" "容器 ${ctr}：nginx -t 失败（进 Web 管理排查）"
+        fi
+    elif command -v nginx >/dev/null 2>&1; then
+        if nginx -t >/dev/null 2>&1; then
+            mf_doctor_row 1 ok "Nginx 配置" "nginx -t 通过"
+        else
+            mf_doctor_row 1 bad "Nginx 配置" "nginx -t 失败（进 Web 管理排查）"
+        fi
+    else
+        mf_doctor_row 1 skip "Nginx 配置" "本机未检测到 nginx"
+    fi
+
+    # 站点端口与监听比对
+    local confd="${MF_NGINX_CONFD:-/etc/nginx/conf.d}"
+    if [[ -d "$confd" ]]; then
+        local sites ports missing np nm
+        sites=$(find "$confd" -maxdepth 1 -name '*.conf' 2>/dev/null | wc -l | tr -d ' ')
+        ports=$(awk '/^[[:space:]]*listen[[:space:]]/ { p=$2; gsub(";.*", "", p); if (p ~ /^[0-9]+$/) print p }' "$confd"/*.conf 2>/dev/null | sort -u)
+        np=$(printf '%s\n' "$ports" | grep -c . || true)
+        missing=""
+        nm=0
+        local p1 listening
+        if command -v ss >/dev/null 2>&1; then
+            listening=$(ss -lntH 2>/dev/null | awk '{print $4}' | sed 's/.*://' | sort -u)
+        else
+            listening=$(awk 'NR>1 { h=$2; sub(/.*:/, "", h); printf "%d\n", strtonum("0x" h) }' /proc/net/tcp 2>/dev/null | sort -u)
+        fi
+        while IFS= read -r p1; do
+            [[ -n "$p1" ]] || continue
+            if ! printf '%s\n' "$listening" | grep -qx "$p1"; then
+                missing+="${p1} "
+                nm=$((nm + 1))
+            fi
+        done <<< "$ports"
+        if (( sites == 0 )); then
+            mf_doctor_row 1 skip "站点监听" "${confd} 无站点配置（未建站）"
+        elif (( nm > 0 )); then
+            mf_doctor_row 1 warn "站点监听" "conf.d ${sites} 个配置、端口 ${np} 个，缺监听 ${nm} 个（${missing% }）"
+        else
+            mf_doctor_row 1 ok "站点监听" "conf.d ${sites} 个配置、端口 ${np} 个，均已监听"
+        fi
+    else
+        mf_doctor_row 1 skip "站点监听" "无 ${confd} 目录"
+    fi
+
+    # 容器异常退出
+    if (( docker_ok == 1 )); then
+        local exbad rs total
+        exbad=$(docker ps -a --format '{{.Status}}' 2>/dev/null | awk '/^Exited \(/ {
+            s = $0; gsub(/[()]/, " ", s); split(s, a, " "); if (a[2] + 0 != 0) c++
+        } END { print c + 0 }')
+        rs=$(docker ps -a --format '{{.State}}' 2>/dev/null | grep -cx 'restarting' || true)
+        total=$(docker ps -a -q 2>/dev/null | grep -c . || true)
+        if (( ${exbad:-0} > 0 || ${rs:-0} > 0 )); then
+            mf_doctor_row 1 warn "容器异常" "共 ${total} 个容器：异常退出 ${exbad} 个、反复重启 ${rs} 个"
+        else
+            mf_doctor_row 1 ok "容器异常" "共 ${total} 个容器，无异常退出"
+        fi
+    else
+        mf_doctor_row 1 skip "容器异常" "Docker 不可用"
+    fi
+    return 0
+}
+
+# ---------------- 第 3 组：证书 ----------------
+mf_doctor_check_cert() {
+    local total=0 soon=0 urgent=0 unknown=0 days cert dir name
+    for dir in ${MF_LE_LIVE_DIR:-/etc/letsencrypt/live}/*; do
+        [[ -d "$dir" && -f "$dir/fullchain.pem" ]] || continue
+        cert="$dir/fullchain.pem"
+        total=$((total + 1))
+        if days=$(mf_ssl_days_left "$cert" 2>/dev/null); then
+            (( days <= 7 )) && urgent=$((urgent + 1))
+            (( days <= MF_DOC_CERT_DAYS )) && soon=$((soon + 1))
+        else
+            unknown=$((unknown + 1))
+        fi
+    done
+    for dir in "${HOME:-/root}"/.acme.sh/*; do
+        [[ -d "$dir" ]] || continue
+        name=$(basename "$dir")
+        case "$name" in
+            .*|ca|ca_ecc|deploy|notify|dnsapi|http.header) continue ;;
+        esac
+        cert="$dir/fullchain.cer"
+        [[ -f "$cert" ]] || continue
+        total=$((total + 1))
+        if days=$(mf_ssl_days_left "$cert" 2>/dev/null); then
+            (( days <= 7 )) && urgent=$((urgent + 1))
+            (( days <= MF_DOC_CERT_DAYS )) && soon=$((soon + 1))
+        else
+            unknown=$((unknown + 1))
+        fi
+    done
+    # 站点配置里实际引用的证书（建站机更贴近现实，优先于 LE/acme 扫描）
+    local confd0="${MF_NGINX_CONFD:-/etc/nginx/conf.d}" cpath
+    local -a refs=()
+    if [[ -d "$confd0" ]]; then
+        while IFS= read -r cpath; do
+            [[ -n "$cpath" ]] || continue
+            [[ -f "$cpath" ]] || continue
+            case " ${refs[*]:-} " in *" $cpath "*) continue ;; esac
+            refs+=("$cpath")
+        done < <(awk '/^[[:space:]]*ssl_certificate[[:space:]]/ { p=$2; gsub(";", "", p); print p }' "$confd0"/*.conf 2>/dev/null | sort -u)
+    fi
+    if (( ${#refs[@]} > 0 )); then
+        local r_total=0 r_soon=0 r_urgent=0 r_unknown=0
+        for cpath in "${refs[@]}"; do
+            r_total=$((r_total + 1))
+            if days=$(mf_ssl_days_left "$cpath" 2>/dev/null); then
+                (( days <= 7 )) && r_urgent=$((r_urgent + 1))
+                (( days <= MF_DOC_CERT_DAYS )) && r_soon=$((r_soon + 1))
+            else
+                r_unknown=$((r_unknown + 1))
+            fi
+        done
+        local rlv="ok"
+        (( r_soon > 0 )) && rlv="warn"
+        (( r_urgent > 0 )) && rlv="bad"
+        mf_doctor_row 2 "$rlv" "站点证书" "站点引用 ${r_total} 张，≤${MF_DOC_CERT_DAYS} 天 ${r_soon} 张（≤7 天 ${r_urgent} 张）"
+        (( r_unknown > 0 )) && mf_doctor_row 2 warn "证书读取" "${r_unknown} 张站点证书读不出到期时间"
+    fi
+    if (( total == 0 && ${#refs[@]} == 0 )); then
+        mf_doctor_row 2 skip "证书到期" "未发现 certbot / acme.sh 证书"
+    else
+        local lv="ok"
+        (( soon > 0 )) && lv="warn"
+        (( urgent > 0 )) && lv="bad"
+        mf_doctor_row 2 "$lv" "证书到期" "共 ${total} 张，≤${MF_DOC_CERT_DAYS} 天 ${soon} 张（≤7 天 ${urgent} 张）"
+    fi
+    if (( unknown > 0 )); then
+        mf_doctor_row 2 warn "证书解析" "${unknown} 张到期时间取不到（进 Web 管理 15/16 看详情）"
+    fi
+
+    # HTTPS 覆盖
+    local confd="${MF_NGINX_CONFD:-/etc/nginx/conf.d}" nconf=0
+    [[ -d "$confd" ]] && nconf=$(find "$confd" -maxdepth 1 -name '*.conf' 2>/dev/null | wc -l | tr -d ' ')
+    if (( ${nconf:-0} > 0 )) && declare -F mf_ssl_conf_uncovered >/dev/null 2>&1; then
+        local unc
+        unc=$(mf_ssl_conf_uncovered 2>/dev/null | grep -c . || true)
+        unc=${unc:-0}
+        if (( unc > 0 )); then
+            mf_doctor_row 2 warn "HTTPS 覆盖" "${unc} 个站点无有效证书（Web 管理 12 / 证书加固）"
+        else
+            mf_doctor_row 2 ok "HTTPS 覆盖" "conf.d 站点均有所属证书"
+        fi
+    else
+        mf_doctor_row 2 skip "HTTPS 覆盖" "无站点配置（未建站）"
+    fi
+    return 0
+}
+
+# ---------------- 第 4 组：数据 ----------------
+mf_doctor_check_data() {
+    local root newest days lv
+    root=$(mf_backup_root 2>/dev/null || true)
+    if [[ -n "$root" && -d "$root" ]]; then
+        newest=$(find "$root" -maxdepth 3 -type f -printf '%T@\n' 2>/dev/null | sort -nr | head -1)
+        if [[ -n "$newest" ]]; then
+            days=$(awk -v t="$newest" -v n="$(date +%s)" 'BEGIN{printf "%d", (n - t) / 86400}')
+            lv=$(mf_doctor_level "$days" "$MF_DOC_BACKUP_DAYS" "$((MF_DOC_BACKUP_DAYS * 2))")
+            mf_doctor_row 3 "$lv" "备份时效" "最新备份 ${days} 天前（${root}）"
+        else
+            mf_doctor_row 3 bad "备份时效" "${root} 下没有备份文件"
+        fi
+    else
+        mf_doctor_row 3 skip "备份时效" "未配置备份根目录（系统工具 73 设置）"
+    fi
+
+    local d="${MF_STATE_DIR:-/root/.mobufan}"
+    if [[ -d "$d" ]]; then
+        local perm
+        perm=$(stat -c '%a' "$d" 2>/dev/null || echo "?")
+        if [[ "$perm" == "700" ]]; then
+            mf_doctor_row 3 ok "状态目录权限" "700（${d}）"
+        else
+            mf_doctor_row 3 warn "状态目录权限" "${perm}（建议 700，系统工具 75 可修）"
+        fi
+        if [[ -w "$d" ]]; then
+            mf_doctor_row 3 ok "状态目录可写" "可写"
+        else
+            mf_doctor_row 3 bad "状态目录可写" "不可写（查挂载与权限）"
+        fi
+    else
+        mf_doctor_row 3 bad "状态目录" "不存在（${d}）"
+    fi
+    return 0
+}
+
+# ---------------- 第 5 组：安全 ----------------
+mf_doctor_check_sec() {
+    local v lv
+    v=$(sshd -T 2>/dev/null | awk '/^permitrootlogin/{print $2; exit}')
+    if [[ -z "$v" ]]; then
+        v=$(awk '/^[[:space:]]*PermitRootLogin[[:space:]]/{print $2; exit}' /etc/ssh/sshd_config 2>/dev/null)
+    fi
+    if [[ -n "$v" ]]; then
+        case "$v" in
+            no)  mf_doctor_row 4 ok "ROOT 登录" "PermitRootLogin no" ;;
+            yes) mf_doctor_row 4 warn "ROOT 登录" "PermitRootLogin yes（可改 prohibit-password）" ;;
+            *)   mf_doctor_row 4 ok "ROOT 登录" "PermitRootLogin ${v}" ;;
+        esac
+    else
+        mf_doctor_row 4 skip "ROOT 登录" "取不到 sshd 配置"
+    fi
+
+    v=$(sshd -T 2>/dev/null | awk '/^passwordauthentication/{print $2; exit}')
+    if [[ -n "$v" ]]; then
+        if [[ "$v" == "yes" ]]; then
+            mf_doctor_row 4 warn "SSH 密码登录" "PasswordAuthentication yes（可改密钥登录）"
+        else
+            mf_doctor_row 4 ok "SSH 密码登录" "PasswordAuthentication ${v}"
+        fi
+    else
+        mf_doctor_row 4 skip "SSH 密码登录" "取不到 sshd 配置"
+    fi
+
+    if command -v fail2ban-client >/dev/null 2>&1; then
+        if fail2ban-client status >/dev/null 2>&1; then
+            mf_doctor_row 4 ok "fail2ban" "运行中"
+        else
+            mf_doctor_row 4 warn "fail2ban" "已安装但未运行（安全防御 9 可启停）"
+        fi
+    else
+        mf_doctor_row 4 skip "fail2ban" "未安装"
+    fi
+
+    local pub="" n=0
+    if command -v ss >/dev/null 2>&1; then
+        pub=$(ss -lntH 2>/dev/null | awk '{print $4}' | grep -vE '^(127\.|\[::1\]|::1)' | sed 's/.*://' | sort -un)
+        n=$(printf '%s\n' "$pub" | grep -c . || true)
+        n=${n:-0}
+    fi
+    if (( n > 0 )); then
+        mf_doctor_row 4 warn "对外端口" "${n} 个端口监听在非回环地址（$(printf '%s' "$pub" | paste -sd, - | cut -c1-46)）"
+    else
+        mf_doctor_row 4 ok "对外端口" "无对外监听端口"
+    fi
+
+    if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+        local pn=0 c
+        pn=$(docker ps -q 2>/dev/null | while IFS= read -r c; do
+                docker inspect -f '{{.HostConfig.Privileged}}' "$c" 2>/dev/null
+             done | grep -c '^true$' || true)
+        pn=${pn:-0}
+        if (( pn > 0 )); then
+            mf_doctor_row 4 warn "特权容器" "${pn} 个容器以 privileged 运行"
+        else
+            mf_doctor_row 4 ok "特权容器" "无 privileged 容器"
+        fi
+    else
+        mf_doctor_row 4 skip "特权容器" "Docker 不可用"
+    fi
+    return 0
+}
+
+# 有效权重：整组全是跳过（未评估）的组不计入分母
+mf_doctor_effw() {
+    local g n eff=0
+    for g in 0 1 2 3 4; do
+        n=$(( ${MF_DOC_G_OK[g]} + ${MF_DOC_G_WARN[g]} + ${MF_DOC_G_BAD[g]} ))
+        (( n == 0 )) || eff=$(( eff + ${MF_DOC_WEIGHTS[g]} ))
+    done
+    printf '%s' "$eff"
+}
+
+# 分组得分：bad 扣满、warn 扣一半、skip 不计分项，最后按有效权重折算成百分制
+mf_doctor_score() {
+    local total=0 g n sc eff
+    eff=$(mf_doctor_effw)
+    if (( eff == 0 )); then
+        printf '%s' "0.0"
+        return 0
+    fi
+    for g in 0 1 2 3 4; do
+        n=$(( ${MF_DOC_G_OK[g]} + ${MF_DOC_G_WARN[g]} + ${MF_DOC_G_BAD[g]} ))
+        (( n == 0 )) && continue
+        sc=$(awk -v w="${MF_DOC_WEIGHTS[g]}" -v o="${MF_DOC_G_OK[g]}" -v wn="${MF_DOC_G_WARN[g]}" -v n="$n" \
+            'BEGIN{printf "%.1f", w * (o + wn * 0.5) / n}')
+        total=$(awk -v t="$total" -v s="$sc" 'BEGIN{printf "%.1f", t + s}')
+    done
+    awk -v t="$total" -v e="$eff" 'BEGIN{printf "%.1f", t * 100 / e}'
+}
+
+mf_doctor_grade() {
+    awk -v s="${1:-0}" 'BEGIN{
+        if (s >= 90) print "健康";
+        else if (s >= 75) print "良好";
+        else if (s >= 60) print "需处理";
+        else print "风险";
+    }'
+}
+
+# 一票封顶：只要有异常项，等级最高只到「需处理」，分数照算
+mf_doctor_grade_cap() {
+    local grade="${1:-}"
+    if (( ${MF_DOC_BAD:-0} > 0 )) && [[ "$grade" == "健康" || "$grade" == "良好" ]]; then
+        printf '%s' "需处理"
+    else
+        printf '%s' "$grade"
+    fi
+}
+
+mf_doctor_grade_color() {
+    awk -v s="${1:-0}" 'BEGIN{
+        if (s >= 90) print "lv";
+        else if (s >= 75) print "huang";
+        else print "hong";
+    }'
+}
+
+# 渲染结果表：<0 全部 | 1 只看异常与警告>
+mf_doctor_render() {
+    local only="${1:-0}" last_g=-1 g lv name desc icon col
+    while IFS='|' read -r g lv name desc; do
+        [[ -n "$g" ]] || continue
+        if (( only == 1 )) && [[ "$lv" != "warn" && "$lv" != "bad" ]]; then
+            continue
+        fi
+        if [[ "$g" != "$last_g" ]]; then
+            (( last_g >= 0 )) && echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            echo -e "${gl_zi}▸ ${MF_DOC_GROUPS[$g]}组${gl_bai}${gl_hui}（权重 ${MF_DOC_WEIGHTS[$g]}）${gl_bai}"
+            last_g="$g"
+        fi
+        case "$lv" in
+            ok)   icon="●"; col="${gl_lv}" ;;
+            warn) icon="▲"; col="${gl_huang}" ;;
+            bad)  icon="✖"; col="${gl_hong}" ;;
+            *)    icon="–"; col="${gl_hui}" ;;
+        esac
+        printf '  %s%s%s %s%s\n' "$col" "$icon" "$gl_bai" "$(mf_pad "$name" 20)" "$desc"
+    done <<< "$MF_DOC_ROWS"
+    return 0
+}
+
+# 保存：latest.tsv（覆盖）+ prev.tsv（上一轮）+ 当日累积 tsv
+mf_doctor_save() {
+    local d ts day
+    d=$(mf_doctor_data_dir)
+    mkdir -p "$d" 2>/dev/null
+    chmod 700 "$d" 2>/dev/null
+    ts=$(date '+%Y-%m-%d %H:%M:%S')
+    day=$(date '+%Y%m%d')
+    [[ -f "$d/latest.tsv" ]] && cp -f "$d/latest.tsv" "$d/prev.tsv" 2>/dev/null
+    {
+        while IFS='|' read -r g lv name desc; do
+            [[ -n "$g" ]] || continue
+            printf '%s\t%s\t%s\t%s\t%s\n' "$ts" "${MF_DOC_GROUPS[$g]}" "$lv" "$name" "$desc"
+        done <<< "$MF_DOC_ROWS"
+    } > "$d/latest.tsv" 2>/dev/null
+    {
+        while IFS='|' read -r g lv name desc; do
+            [[ -n "$g" ]] || continue
+            printf '%s\t%s\t%s\t%s\t%s\n' "$ts" "${MF_DOC_GROUPS[$g]}" "$lv" "$name" "$desc"
+        done <<< "$MF_DOC_ROWS"
+    } >> "$d/${day}.tsv" 2>/dev/null
+    chmod 600 "$d/latest.tsv" "$d/${day}.tsv" 2>/dev/null
+    chmod 600 "$d/prev.tsv" 2>/dev/null
+    find "$d" -maxdepth 1 -name '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9].tsv' -mtime +30 -delete 2>/dev/null
+    MF_DOC_LAST_SAVED="$d/latest.tsv"
+    return 0
+}
+
+# 与上一轮对比：新增异常 / 级别变化 / 已恢复
+mf_doctor_diff() {
+    local d prev cur
+    d=$(mf_doctor_data_dir)
+    prev="$d/prev.tsv"
+    cur="$d/latest.tsv"
+    if [[ ! -f "$prev" || ! -f "$cur" ]]; then
+        echo -e "${gl_hui}还没有可比对的两轮结果（至少体检两次）${gl_bai}"
+        return 1
+    fi
+    local out
+    out=$(awk -F'\t' '
+        NR == FNR { if ($3 == "warn" || $3 == "bad") old[$4] = $3; oldall[$4] = $3; next }
+        { seen[$4] = $3
+          if ($3 == "warn" || $3 == "bad") {
+              if (!($4 in old)) print "new|" $3 "|" $4 "|" $5
+              else if (old[$4] != $3) print "worse|" $3 "|" $4 "|" $5
+          }
+        }
+        END {
+            for (k in old)
+                if ((k in seen) && seen[k] != "warn" && seen[k] != "bad") print "back|ok|" k "|"
+        }
+    ' "$prev" "$cur")
+    if [[ -z "$out" ]]; then
+        echo -e "${gl_lv}与上次相比没有变化${gl_bai}"
+        return 0
+    fi
+    local n_new=0 n_worse=0 n_back=0 kind lv2 name desc
+    while IFS='|' read -r kind lv2 name desc; do
+        case "$kind" in
+            new)
+                n_new=$((n_new + 1))
+                echo -e "  ${gl_hong}+ 新增异常${gl_bai}  $(mf_pad "$name" 20)${desc}"
+                ;;
+            worse)
+                n_worse=$((n_worse + 1))
+                echo -e "  ${gl_huang}! 级别变差${gl_bai}  $(mf_pad "$name" 20)${desc}"
+                ;;
+            back)
+                n_back=$((n_back + 1))
+                echo -e "  ${gl_lv}✓ 已恢复正常${gl_bai}  ${name}"
+                ;;
+        esac
+    done <<< "$out"
+    echo -e "${gl_hui}新增 ${n_new} · 变差 ${n_worse} · 恢复 ${n_back}${gl_bai}"
+    return 0
+}
+
+# 下一步建议（只给指引，不改任何配置）
+mf_doctor_next_steps() {
+    local n=0 has=0
+    (( ${MF_DOC_G_BAD[1]} + ${MF_DOC_G_WARN[1]} > 0 )) && has=1
+    (( ${MF_DOC_G_BAD[2]} + ${MF_DOC_G_WARN[2]} > 0 )) && has=1
+    (( ${MF_DOC_G_BAD[0]} + ${MF_DOC_G_WARN[0]} > 0 )) && has=1
+    (( ${MF_DOC_G_BAD[3]} + ${MF_DOC_G_WARN[3]} > 0 )) && has=1
+    (( ${MF_DOC_G_BAD[4]} + ${MF_DOC_G_WARN[4]} > 0 )) && has=1
+    if (( has == 0 )); then
+        echo -e "${gl_lv}本次体检没有需要处理的项${gl_bai}"
+        return 0
+    fi
+    echo -e "${gl_zi}下一步建议（只给指引，不改配置）${gl_bai}"
+    if (( ${MF_DOC_G_BAD[1]} + ${MF_DOC_G_WARN[1]} > 0 )); then
+        n=$((n + 1))
+        echo -e "  ${gl_huang}${n}${gl_bai}) 服务/站点问题：${gl_lv}systemctl status <单元名>${gl_bai}，或进 系统工具 4 查看服务状态"
+    fi
+    if (( ${MF_DOC_G_BAD[2]} + ${MF_DOC_G_WARN[2]} > 0 )); then
+        n=$((n + 1))
+        echo -e "  ${gl_huang}${n}${gl_bai}) 证书问题：Web 管理 ${gl_lv}15/16${gl_bai}（查看/续期）或 ${gl_lv}12 证书加固${gl_bai}"
+    fi
+    if (( ${MF_DOC_G_BAD[0]} + ${MF_DOC_G_WARN[0]} > 0 )); then
+        n=$((n + 1))
+        echo -e "  ${gl_huang}${n}${gl_bai}) 资源问题：主菜单 ${gl_lv}3 系统清理${gl_bai} 清缓存/大文件，或 ${gl_lv}14 磁盘占用分析${gl_bai}"
+    fi
+    if (( ${MF_DOC_G_BAD[3]} + ${MF_DOC_G_WARN[3]} > 0 )); then
+        n=$((n + 1))
+        echo -e "  ${gl_huang}${n}${gl_bai}) 数据问题：系统工具 ${gl_lv}73 备份目录与份数${gl_bai} / ${gl_lv}75 数据持久化文件管理${gl_bai}"
+    fi
+    if (( ${MF_DOC_G_BAD[4]} + ${MF_DOC_G_WARN[4]} > 0 )); then
+        n=$((n + 1))
+        echo -e "  ${gl_huang}${n}${gl_bai}) 安全问题：主菜单 ${gl_lv}9 安全防御${gl_bai}（fail2ban / 端口与 IP 限制）"
+    fi
+    return 0
+}
+
+# 执行体检：<all|issues|quiet>
+mf_doctor_run() {
+    local mode="${1:-all}"
+    mf_doctor_load_conf
+    mf_doctor_reset
+    local t0=$SECONDS
+    echo -e "${gl_zi}>>> 运维体检${gl_bai}"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    echo -e "${gl_bai}主机：${gl_lv}$(hostname 2>/dev/null || echo '-')${gl_bai}  内核：${gl_lv}$(uname -r 2>/dev/null)${gl_bai}  架构：${gl_lv}$(uname -m 2>/dev/null)${gl_bai}"
+    echo -e "${gl_hui}阈值：CPU ${MF_DOC_CPU_WARN}% / 内存 ${MF_DOC_MEM_WARN}% / 磁盘 ${MF_DOC_DISK_WARN}% / inode ${MF_DOC_INODE_WARN}% / 备份 ${MF_DOC_BACKUP_DAYS} 天 / 证书 ${MF_DOC_CERT_DAYS} 天${gl_bai}"
+    echo -e "${gl_huang}正在检查 5 组（资源/服务/证书/数据/安全）${gl_bai}${gl_hui} ...${gl_bai}"
+
+    mf_doctor_check_res
+    mf_doctor_check_svc
+    mf_doctor_check_cert
+    mf_doctor_check_data
+    mf_doctor_check_sec
+
+    local score grade gcolor skip_part="" eff
+    score=$(mf_doctor_score)
+    grade=$(mf_doctor_grade_cap "$(mf_doctor_grade "$score")")
+    eff=$(mf_doctor_effw)
+    case "$grade" in
+        健康|良好) gcolor="lv" ;;
+        需处理)   gcolor="huang" ;;
+        *)        gcolor="hong" ;;
+    esac
+    (( MF_DOC_SKIP > 0 )) && skip_part=" · 跳过 ${MF_DOC_SKIP}"
+
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    if [[ "$mode" == "issues" ]]; then
+        mf_doctor_render 1
+    else
+        mf_doctor_render 0
+    fi
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+
+    local cs="${gl_lv}"
+    case "$gcolor" in
+        huang) cs="${gl_huang}" ;;
+        hong)  cs="${gl_hong}" ;;
+    esac
+    echo -e "${gl_bai}体检 $((MF_DOC_OK + MF_DOC_WARN + MF_DOC_BAD)) 项：${gl_lv}正常 ${MF_DOC_OK}${gl_bai} · ${gl_huang}警告 ${MF_DOC_WARN}${gl_bai} · ${gl_hong}异常 ${MF_DOC_BAD}${gl_bai}${gl_hui}${skip_part}${gl_bai}"
+    local g sc_line="" unscored=""
+    for g in 0 1 2 3 4; do
+        local n=$(( ${MF_DOC_G_OK[g]} + ${MF_DOC_G_WARN[g]} + ${MF_DOC_G_BAD[g]} ))
+        if (( n == 0 )); then
+            sc_line+="${MF_DOC_GROUPS[$g]} 未评估　"
+            unscored+="${MF_DOC_GROUPS[$g]} "
+        else
+            sc=$(awk -v w="${MF_DOC_WEIGHTS[g]}" -v o="${MF_DOC_G_OK[g]}" -v wn="${MF_DOC_G_WARN[g]}" -v n="$n" 'BEGIN{printf "%.1f", w * (o + wn * 0.5) / n}')
+            sc_line+="${MF_DOC_GROUPS[$g]} ${sc}/${MF_DOC_WEIGHTS[$g]}　"
+        fi
+    done
+    if (( eff < 100 )); then
+        echo -e "${gl_bai}得分：${cs}${score} / 100（${grade}）${gl_bai}${gl_hui}　有效权重 ${eff}/100，未评估：${unscored% }${gl_bai}"
+    else
+        echo -e "${gl_bai}得分：${cs}${score} / 100（${grade}）${gl_bai}"
+    fi
+    echo -e "${gl_hui}分组：${sc_line%　}${gl_bai}"
+    echo -e "${gl_hui}耗时 $((SECONDS - t0)) 秒${gl_bai}"
+
+    mf_doctor_save
+
+    if [[ "$mode" == "quiet" ]]; then
+        echo "doctor ${score} ${grade} bad=${MF_DOC_BAD} warn=${MF_DOC_WARN} skip=${MF_DOC_SKIP} eff=${eff}"
+        return 0
+    fi
+
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    if [[ -f "$(mf_doctor_data_dir)/prev.tsv" ]]; then
+        echo -e "${gl_zi}与上次对比${gl_bai}"
+        mf_doctor_diff
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    fi
+    mf_doctor_next_steps
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    echo -e "${gl_hui}结果已写入 $(mf_doctor_data_dir)/latest.tsv${gl_bai}"
+    return 0
+}
+
+# 导出纯文本报告
+mf_doctor_export() {
+    local d f ts
+    d=$(mf_doctor_data_dir)
+    [[ -f "$d/latest.tsv" ]] || { log_warn "还没有体检结果，先做一次体检"; return 1; }
+    ts=$(date '+%Y%m%d-%H%M')
+    f="$d/report-${ts}.txt"
+    {
+        echo "运维体检报告"
+        echo "主机: $(hostname 2>/dev/null)  内核: $(uname -r 2>/dev/null)  架构: $(uname -m 2>/dev/null)"
+        echo "生成: $(date '+%Y-%m-%d %H:%M:%S')"
+        echo "------------------------------------------------------------"
+        awk -F'\t' '{
+            if ($3 == "ok") t = "正常";
+            else if ($3 == "warn") t = "警告";
+            else if ($3 == "bad") t = "异常";
+            else t = "跳过";
+            printf "[%s] %-10s %-22s %s\n", t, $2, $4, $5
+        }' "$d/latest.tsv"
+        echo "------------------------------------------------------------"
+        awk -F'\t' '{ if ($3 == "bad") b++; else if ($3 == "warn") w++; else if ($3 == "ok") o++; else s++ }
+            END { printf "正常 %d · 警告 %d · 异常 %d · 跳过 %d\n", o, w, b, s }' "$d/latest.tsv"
+        awk -F'\t' '
+            BEGIN { W["资源"]=40; W["服务"]=25; W["证书"]=15; W["数据"]=10; W["安全"]=10 }
+            $3 == "ok"   { o[$2]++; n[$2]++ }
+            $3 == "warn" { w[$2]++; n[$2]++ }
+            $3 == "bad"  { bd[$2]++; n[$2]++ }
+            END {
+                for (g in W) if (n[g] > 0) { eff += W[g]; tot += W[g] * (o[g] + w[g] * 0.5) / n[g] }
+                if (eff == 0) { print "得分: 无有效数据"; exit }
+                sc = tot * 100 / eff
+                if (sc >= 90) gd = "健康"; else if (sc >= 75) gd = "良好"; else if (sc >= 60) gd = "需处理"; else gd = "风险"
+                badn = 0; for (g in bd) badn += bd[g]
+                if (badn > 0 && (gd == "健康" || gd == "良好")) gd = "需处理"
+                printf "得分: %.1f / 100（%s）· 有效权重 %d/100\n", sc, gd, eff
+            }' "$d/latest.tsv"
+    } > "$f" 2>/dev/null
+    chmod 600 "$f" 2>/dev/null
+    log_ok "报告已生成：$f"
+    return 0
+}
+
+# 阈值配置：生成模板 / 查看 / 恢复默认
+mf_doctor_conf_menu() {
+    local conf
+    conf=$(mf_doctor_conf_file)
+    clear
+    echo -e "${gl_zi}>>> 体检阈值配置${gl_bai}"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    echo -e "${gl_bai}配置文件：${gl_lv}${conf}${gl_bai}"
+    if [[ -f "$conf" ]]; then
+        echo -e "${gl_hui}当前内容：${gl_bai}"
+        sed 's/^/  /' "$conf" 2>/dev/null
+    else
+        echo -e "${gl_huang}尚未创建，使用内置默认值${gl_bai}"
+    fi
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    echo -e "${gl_bufan}1. ${gl_bai}生成 / 覆盖为默认模板"
+    echo -e "${gl_bufan}2. ${gl_bai}恢复默认（删除配置文件）"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    echo -e "${gl_huang}0.  ${gl_bai}返回     ${gl_hong}00. ${gl_bai}退出脚本"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    local c
+    read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" c || return 130
+    case "$c" in
+        1)
+            mkdir -p "$(dirname "$conf")" 2>/dev/null
+            cat > "$conf" <<'EOF'
+# mobufan 运维体检阈值（改完保存即可，下一次体检生效）
+CPU_WARN=85
+MEM_WARN=85
+SWAP_WARN=80
+DISK_WARN=85
+INODE_WARN=80
+TEMP_WARN=80
+LOAD_FACTOR=2
+BACKUP_DAYS=7
+CERT_DAYS=30
+EOF
+            chmod 600 "$conf" 2>/dev/null
+            log_ok "模板已写入：$conf（可用 nano 编辑）"
+            ;;
+        2)
+            if [[ -f "$conf" ]]; then
+                rm -f "$conf" 2>/dev/null
+                log_ok "已删除，阈值回到内置默认"
+            else
+                log_warn "配置文件不存在，无需删除"
+            fi
+            ;;
+        0) return 0 ;;
+        00 | 000 | 0000) exit_script ;;
+        *) handle_invalid_input ;;
+    esac
+    return 0
+}
+
+# 主菜单 16 号：运维体检
+mf_doctor_menu() {
+    while true; do
+        clear
+        mf_doctor_load_conf
+        local d last_time="暂无" last_sum="暂无结果"
+        d=$(mf_doctor_data_dir)
+        if [[ -f "$d/latest.tsv" ]]; then
+            last_time=$(awk -F'\t' 'NR==1{print $1}' "$d/latest.tsv" 2>/dev/null)
+            last_sum=$(awk -F'\t' '
+                NF >= 5 {
+                    if ($3 == "bad") b++; else if ($3 == "warn") w++;
+                    else if ($3 == "ok") o++; else s++
+                }
+                END { printf "正常 %d · 警告 %d · 异常 %d · 跳过 %d", o, w, b, s }' "$d/latest.tsv" 2>/dev/null)
+        fi
+
+        echo -e "${gl_zi}>>> 运维体检${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        echo -e "${gl_bai}上次体检：${gl_lv}${last_time}${gl_bai}  ${gl_hui}${last_sum}${gl_bai}"
+        echo -e "${gl_bai}机器：${gl_lv}$(hostname 2>/dev/null || echo '-')${gl_bai}  内核：${gl_lv}$(uname -r 2>/dev/null)${gl_bai}  运行：${gl_lv}$(awk '{d=int($1/86400); h=int(($1%86400)/3600); printf "%d 天 %d 小时", d, h}' /proc/uptime 2>/dev/null || echo '-')${gl_bai}"
+        echo -e "${gl_hui}体检项：资源 40 / 服务 25 / 证书 15 / 数据 10 / 安全 10，只给建议不改配置${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        echo -e "${gl_bufan}1. ${gl_bai}开始体检（全项，约 5–10 秒）"
+        echo -e "${gl_bufan}2. ${gl_bai}只看上次的异常与警告"
+        echo -e "${gl_bufan}3. ${gl_bai}与上次体检对比"
+        echo -e "${gl_bufan}4. ${gl_bai}导出体检报告"
+        echo -e "${gl_bufan}5. ${gl_bai}体检阈值配置"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        echo -e "${gl_huang}0.  ${gl_bai}返回主菜单    ${gl_hong}00. ${gl_bai}退出脚本"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        local c
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" c || return 130
+        case "$c" in
+            1)
+                clear
+                mf_doctor_run all
+                break_end
+                ;;
+            2)
+                clear
+                if [[ -s "$d/latest.tsv" ]]; then
+                    echo -e "${gl_zi}>>> 上次体检的异常与警告${gl_bai}"
+                    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+                    awk -F'\t' '$3 == "warn" || $3 == "bad" {
+                            printf "%s\t%s\t%s\t%s\n", $2, $3, $4, $5
+                        }' "$d/latest.tsv" | while IFS=$'\t' read -r grp lv nm ds; do
+                        if [[ "$lv" == "bad" ]]; then
+                            printf '  %s✖%s %s%s\n' "${gl_hong}" "${gl_bai}" "$(mf_pad "$nm" 20)" "$ds"
+                        else
+                            printf '  %s▲%s %s%s\n' "${gl_huang}" "${gl_bai}" "$(mf_pad "$nm" 20)" "$ds"
+                        fi
+                    done
+                    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+                else
+                    log_warn "还没有体检结果，先选 1 做一次体检"
+                fi
+                break_end
+                ;;
+            3)
+                clear
+                echo -e "${gl_zi}>>> 与上次体检对比${gl_bai}"
+                echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+                mf_doctor_diff
+                echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+                break_end
+                ;;
+            4)
+                mf_doctor_export
+                break_end
+                ;;
+            5)
+                mf_doctor_conf_menu
+                break_end
+                ;;
+            0 | q | Q) return 0 ;;
+            00 | 000 | 0000) exit_script ;;
+            *) handle_invalid_input ;;
         esac
     done
 }
@@ -72916,7 +73874,7 @@ mobufan_sh() {
         echo -e "${gl_bufan}13. ${gl_bai}Web 管理"
         echo -e "${gl_bufan}14. ${gl_bai}Git 管理"
         echo -e "${gl_bufan}15. ${gl_bai}常用工具"
-        echo -e "${gl_bufan}16. ${gl_bai}后台工作"
+        echo -e "${gl_bufan}16. ${gl_bai}运维体检"
         echo -e "${gl_bufan}————————————————————————${gl_bai}"
         echo -e "${gl_lv}66. ${gl_bai}脚本更新"
         echo -e "${gl_hong}00. ${gl_bai}退出脚本"
@@ -72940,7 +73898,7 @@ mobufan_sh() {
         13) linux_nginx_menu "$@" ;;        # Web 管理
         14) linux_git_menu ;;               # Git 管理
         15) temp_dir_menu "" "主菜单" ;;     # 常用工具
-        16) linux_work ;;                   # 后台工作
+        16) mf_doctor_menu ;;               # 运维体检
         66) mobufan_update ;;               # 更新脚本
         00) exit_script ;;
         0) cancel_return; break ;;
@@ -72963,6 +73921,7 @@ linux_m_info() {
     echo -e "${gl_bufan}更新系统${gl_bai}            ${gl_huang}m update ${gl_hong}| ${gl_huang}m 更新${gl_bai}"
     echo -e "${gl_bufan}更新脚本${gl_bai}            ${gl_huang}m g ${gl_hong}| ${gl_huang}m u ${gl_hong}| ${gl_huang}m up${gl_bai}"
     echo -e "${gl_bufan}安全防御${gl_bai}            ${gl_huang}m fy ${gl_hong}| ${gl_huang}m f2b ${gl_hong}| ${gl_huang}m 安全防御${gl_bai}"
+    echo -e "${gl_bufan}运维体检${gl_bai}            ${gl_huang}m doctor ${gl_hong}| ${gl_huang}m 体检${gl_bai}"
     echo -e "${gl_bufan}FnOS容器${gl_bai}            ${gl_huang}m fnos ${gl_hong}| ${gl_huang}m 飞牛${gl_bai}"
     echo -e "${gl_bufan}私钥登录${gl_bai}            ${gl_huang}m sshkey ${gl_hong}| ${gl_huang}m sshkey ${gl_lv}<url>${gl_hong}| ${gl_huang}m sshkey github ${gl_lv}<用户>${gl_bai}"
     echo -e "${gl_bufan}导入公钥链接示例${gl_bai}    ${gl_huang}m sshkey https://example.com/ssh/your_ssh_key.txt${gl_bai}"
@@ -73415,6 +74374,14 @@ else
         ;;
     backupdir | 备份目录)
         mf_backup_root_set
+        ;;
+    doctor | 体检 | tj)
+        shift
+        case "${1:-}" in
+            -q | --quiet) mf_doctor_run quiet ;;
+            -i | --issues) mf_doctor_run issues ;;
+            *) mf_doctor_menu ;;
+        esac
         ;;
     state | 状态管理)
         shift
