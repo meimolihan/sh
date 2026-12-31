@@ -1,5 +1,5 @@
 #!/bin/bash
-sh_v="3.5.4"
+sh_v="3.5.6"
 
 # ===== 统一退出码常量（E01）=====
 readonly MF_EXIT_OK=0
@@ -63059,6 +63059,49 @@ mf_nginx_assets_dir() {
     printf '%s' "${MF_NGINX_ASSETS_DIR:-$MF_STATE_DIR/nginx/templates}"
 }
 
+# 探测 Nginx 是否编译 ngx_http_sub_module：支持时用 $nginx_version 响应时实时渲染欢迎页版本
+mf_nginx_sub_filter_supported() {
+    command -v nginx &>/dev/null || return 1
+    nginx -V 2>&1 | grep -q -- '--with-http_sub_module'
+}
+
+# 统一收口模板占位符：注入 sub_filter 指令 + 欢迎页版本实时/静态双模式
+# 参数：$1=临时模板文件路径  $2=默认站点配置路径（可选）
+mf_nginx_apply_version_markers() {
+    local tmp="$1" site_cfg="${2:-/etc/nginx/sites-enabled/default}"
+    local line_no live_marker="" nginx_ver keep_token="__MF_NGINX_KEEP_LIVE__"
+    local sub_supported=0
+    mf_nginx_sub_filter_supported && sub_supported=1
+
+    if grep -q '__NGINX_SUB_FILTER_DIRECTIVES__' "$tmp" 2>/dev/null; then
+        line_no=$(grep -n '__NGINX_SUB_FILTER_DIRECTIVES__' "$tmp" | head -n1 | cut -d: -f1)
+        if [[ -n "$line_no" ]]; then
+            {
+                head -n $((line_no - 1)) "$tmp"
+                if (( sub_supported )); then
+                    printf "    sub_filter '__NGINX_LIVE_VERSION__' '\$nginx_version';\n"
+                    printf "    sub_filter_once off;\n"
+                fi
+                tail -n +$((line_no + 1)) "$tmp"
+            } >"${tmp}.mk" && mv -f "${tmp}.mk" "$tmp" || { rm -f "${tmp}.mk"; return 1; }
+        fi
+    fi
+
+    if grep -qE '__NGINX_(LIVE_)?VERSION__' "$tmp" 2>/dev/null; then
+        # 站点配置或当前模板自身已用 sub_filter 将某标记映射到 $nginx_version 时，保留该标记由 Nginx 实时替换
+        if (( sub_supported )); then
+            live_marker=$(grep -F "'\$nginx_version'" "$tmp" "$site_cfg" 2>/dev/null | head -n1 | \
+                sed -n "s/.*sub_filter[[:space:]]*'\([^']*\)'.*/\1/p")
+        fi
+        [[ -n "$live_marker" ]] && sed -i "s/${live_marker}/${keep_token}/g" "$tmp"
+        nginx_ver=$(nginx -v 2>&1 | sed -n 's#.*nginx/\([^ ]*\).*#\1#p')
+        nginx_ver="${nginx_ver:-未知}"
+        sed -i "s/__NGINX_VERSION__/${nginx_ver}/g; s/__NGINX_LIVE_VERSION__/${nginx_ver}/g" "$tmp" || return 1
+        [[ -n "$live_marker" ]] && sed -i "s/${keep_token}/${live_marker}/g" "$tmp"
+    fi
+    return 0
+}
+
 # 脚本内置通用模板（无个人域名、无私有仓库、无外部依赖），输出内容到 stdout
 mf_nginx_builtin_template() {
     local name="$1"
@@ -63258,6 +63301,7 @@ server {
   index index.html;
 
   location / {
+      __NGINX_SUB_FILTER_DIRECTIVES__
       try_files $uri $uri/ =404;
   }
 
@@ -63651,7 +63695,7 @@ EOF
                 </div>
                 <div class="status-item">
                     <div class="status-label">Nginx版本</div>
-                    <div class="status-value">1.18.0</div>
+                    <div class="status-value">__NGINX_LIVE_VERSION__</div>
                 </div>
                 <div class="status-item">
                     <div class="status-label">服务器时间</div>
@@ -63803,7 +63847,7 @@ mf_nginx_fetch_remote_template() {
 
 # 模板解析：本地目录 > 可选校验过的 HTTPS 模板包 > 脚本内置通用模板；原子写入
 mf_nginx_resolve_template() {
-    local rel="$1" dest="$2" assets_dir src tmp
+    local rel="$1" dest="$2" site_cfg="${3:-/etc/nginx/sites-enabled/default}" assets_dir src tmp
     assets_dir="$(mf_nginx_assets_dir)"
     mkdir -p "$(dirname "$dest")" || { log_error "无法创建目录: $(dirname "$dest")"; return 1; }
     tmp=$(mktemp "${dest}.XXXXXX") || { log_error "无法创建临时文件: $dest"; return 1; }
@@ -63815,6 +63859,7 @@ mf_nginx_resolve_template() {
         if ! mf_nginx_fetch_remote_template "$rel" "$tmp"; then
             rm -f "$tmp"; return 1
         fi
+        mf_nginx_apply_version_markers "$tmp" "$site_cfg" || { rm -f "$tmp"; return 1; }
         chmod 644 "$tmp" 2>/dev/null || true
         mv -f "$tmp" "$dest" && return 0
         rm -f "$tmp"; log_error "写入配置失败: $dest"; return 1
@@ -63827,6 +63872,8 @@ mf_nginx_resolve_template() {
     if [[ -n "$src" ]] && ! cp -f "$src" "$tmp"; then
         rm -f "$tmp"; log_error "复制模板失败: $src"; return 1
     fi
+    # 统一收口：sub_filter 指令注入 + 欢迎页版本实时/静态双模式
+    mf_nginx_apply_version_markers "$tmp" "$site_cfg" || { rm -f "$tmp"; return 1; }
     chmod 644 "$tmp" 2>/dev/null || true
     if mv -f "$tmp" "$dest"; then return 0; fi
     rm -f "$tmp"
@@ -63961,6 +64008,38 @@ install_nginx() {
     esac
 }
 
+# 66 首屏自检：欢迎页版本号与真实 nginx -v 不一致时，仅原子替换对应行（不覆盖用户自定义页面）
+mf_nginx_sync_page_version() {
+    local page="${1:-/etc/nginx/html/index.html}" site_cfg="${2:-/etc/nginx/sites-enabled/default}"
+    local nginx_ver cur line_no tmp
+    [[ -r "$page" ]] || return 0
+    command -v nginx &>/dev/null || return 0
+    if mf_nginx_sub_filter_supported && [[ -r "$site_cfg" ]] && grep -F "'\$nginx_version'" "$site_cfg" &>/dev/null; then
+        return 0
+    fi
+    grep -q 'Nginx版本' "$page" || return 0
+    nginx_ver=$(nginx -v 2>&1 | sed -n 's#.*nginx/\([^ ]*\).*#\1#p')
+    nginx_ver="${nginx_ver:-未知}"
+    line_no=$(grep -n -A1 'Nginx版本' "$page" | sed -n 's/^\([0-9]*\)[-:].*<div class="status-value">.*/\1/p' | head -n1)
+    [[ -n "$line_no" ]] || return 0
+    cur=$(sed -n "${line_no}s/.*<div class=\"status-value\">\([^<]*\)<\/div>.*/\1/p" "$page")
+    [[ "$cur" != "$nginx_ver" && -n "$cur" ]] || return 0
+    tmp=$(mktemp "${page}.XXXXXX") || return 1
+    awk -v n="$line_no" -v ver="$nginx_ver" '
+        NR == n {
+            if (match($0, /<div class="status-value">[^<]*<\/div>/)) {
+                print substr($0, 1, RSTART - 1) "<div class=\"status-value\">" ver "</div>" substr($0, RSTART + RLENGTH)
+            } else print
+            next
+        }
+        { print }
+    ' "$page" >"$tmp" || { rm -f "$tmp"; return 1; }
+    chmod 644 "$tmp" 2>/dev/null || true
+    mv -f "$tmp" "$page" || { rm -f "$tmp"; return 1; }
+    log_info "已同步欢迎页 Nginx 版本: $nginx_ver"
+    return 0
+}
+
 # 66 首屏状态：以 command -v nginx + nginx -v 为准，已安装必须显示真实版本
 mf_nginx_install_status() {
     local ver state="" runtime="" conf_count=0 backup_count=0 latest="" latest_name="" internal_ip
@@ -63970,6 +64049,7 @@ mf_nginx_install_status() {
         return 0
     fi
     ver=$(nginx -v 2>&1 | sed -n 's#.*nginx/\([^ ]*\).*#\1#p')
+    mf_nginx_sync_page_version
     echo -e "${gl_bai}安装状态：${gl_lv}已安装${gl_bai}        ${gl_bai}版本：${gl_lv}${ver:-未知}${gl_bai}"
 
     if command -v systemctl &>/dev/null && [[ "$(mf_service_ctl nginx is-active 2>/dev/null)" == "active" ]]; then
