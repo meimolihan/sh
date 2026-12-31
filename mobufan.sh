@@ -63064,70 +63064,710 @@ mf_nginx_builtin_template() {
     local name="$1"
     case "$name" in
         nginx.conf)
-            cat <<'EOF'
+            cat <<'EOFNGINX'
+# 全局配置块 - 影响 Nginx 整体运行的基础配置
+#######################################################################
+
+# 指定Nginx运行的系统用户身份
+user www-data;
+
+# 工作进程数，设为auto可自动根据CPU核心数调整，充分利用硬件资源
 worker_processes auto;
+
+# Nginx进程PID文件存放路径
 pid /run/nginx.pid;
 
+# 错误日志存放路径
+error_log /var/log/nginx/error.log;
+
+# 调整每个工作进程可打开的最大文件描述符数量，提升并发处理能力
+worker_rlimit_nofile 65535;
+
+
+# 事件处理配置块 - 定义网络连接相关的处理策略
+#######################################################################
 events {
-    worker_connections 1024;
+    # 每个工作进程的最大并发连接数，根据系统资源调整
+    worker_connections 65535;
+    
+    # 采用epoll事件模型（适用于Linux系统，提升IO效率）
+    use epoll;
+    
+    # 允许一个事件周期内接受多个连接请求，提高连接建立效率
+    multi_accept on;
 }
 
+
+# HTTP核心配置块 - 定义HTTP服务器的主要行为和参数
+#######################################################################
 http {
-    include /etc/nginx/mime.types;
-    default_type application/octet-stream;
+    # 高效传输配置
+    ###########################################################
+    sendfile on;                  # 启用高效文件传输模式
+    tcp_nopush on;                # 启用TCP无推送模式，减少网络碎片
+    tcp_nodelay on;               # 启用TCP_NODELAY，降低交互延迟
+    server_names_hash_bucket_size 1024; #服务器名字的 hash 表大小
+    client_header_buffer_size 32k; #上传文件大小限制
 
-    sendfile on;
-    keepalive_timeout 65;
-    server_tokens off;
+    # 连接保持配置
+    ###########################################################
+    keepalive_timeout 120;           # HTTP长连接超时时间（秒）
+    keepalive_requests 200;          # 单个长连接允许的最大请求数
+    client_header_timeout 10;        #客户端请求头的超时时间
+    client_body_timeout 10;          #客户端请求主体超时时间
+    reset_timedout_connection on;    #告诉 nginx 关闭不响应的客户端连接。这将会释放那个客户端所占有的内存空间
+    send_timeout 10;                 #客户端响应超时时间，在两次客户端读取操作之间。如果在这段时间内，客户端没有读取任何数据，nginx 就会关闭连接
 
-    access_log /var/log/nginx/access.log;
-    error_log /var/log/nginx/error.log warn;
 
-    include /etc/nginx/conf.d/*.conf;
+    # MIME类型与请求限制
+    ###########################################################
+    types_hash_max_size 2048;               # 类型文件哈希表大小，加速MIME类型判断
+    client_max_body_size 1024m;              # 限制客户端请求体最大大小
+    include /etc/nginx/mime.types;          # 引入MIME类型映射表
+    default_type application/octet-stream;  # 默认MIME类型
+
+
+    # SSL/TLS安全配置
+    ###########################################################
+    ssl_prefer_server_ciphers on;                 # 优先使用服务器指定的加密套件
+    ssl_session_cache shared:SSL:10m;             # SSL会话缓存（共享内存，10MB）
+    ssl_session_timeout 5m;                       # SSL会话超时时间
+    ssl_protocols TLSv1.2 TLSv1.3;                # 支持的TLS协议版本（禁用不安全的旧版本）
+    ssl_ciphers 'ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256';  # 加密套件（优先选择安全且高效的）
+
+
+    # 日志配置
+    ###########################################################
+    # 定义日志格式
+    # log_format mobufan_log '客户端IP: [$remote_addr] 访问时间: [$time_local] 来源: [$http_referer] 请求行: [$request] \n'
+    #                       '状态码: [$status] 发送字节: [$body_bytes_sent] 用户代理: [$http_user_agent]\n';
+    # access_log /var/log/nginx/access.log mobufan_log;  # 访问日志存放路径
+
+    log_format  main  '$remote_addr - $remote_user [$time_local] "$request" '
+                      '$status $body_bytes_sent "$http_referer" '
+                      '"$http_user_agent" "$http_x_forwarded_for"\n';
+
+    access_log  /var/log/nginx/access.log main buffer=512k flush=10s; # 访问日志存放路径
+
+
+
+    # Gzip压缩配置
+    ###########################################################
+    gzip on;                          # 启用Gzip压缩
+    gzip_static on;                   # 支持预压缩的静态文件（.gz）
+    gzip_min_length 1k;               # 最小压缩文件大小（小于此值不压缩）
+    gzip_buffers 4 16k;               # 压缩缓冲区（4个16KB缓冲区）
+    gzip_http_version 1.1;            # 支持的HTTP协议版本
+    gzip_comp_level 5;                # 压缩级别（1-9，5为平衡值）
+    gzip_vary on;                     # 响应头添加Vary: Accept-Encoding，支持代理缓存
+    gzip_disable "MSIE [1-6]\.";      # 禁用IE6及以下版本的压缩支持
+    gzip_proxied any;                 # 对所有代理请求启用压缩
+    gzip_types                        # 需要压缩的MIME类型
+        text/plain
+        text/css
+        application/json
+        application/javascript
+        text/xml
+        application/xml
+        application/xml+rss
+        application/atom+xml
+        application/geo+json
+        application/rss+xml
+        application/vnd.ms-fontobject
+        font/opentype
+        image/svg+xml
+        text/javascript
+        application/x-javascript
+        application/xhtml+xml;
+
+
+    # FastCGI代理配置（适用于PHP等后端）
+    ###########################################################
+    fastcgi_connect_timeout 300;       # 连接FastCGI超时时间
+    fastcgi_send_timeout 300;          # 发送数据到FastCGI超时时间
+    fastcgi_read_timeout 300;          # 从FastCGI读取数据超时时间
+    fastcgi_buffer_size 128k;          # FastCGI缓冲区大小
+    fastcgi_buffers 4 128k;            # FastCGI缓冲区数量和大小
+    fastcgi_busy_buffers_size 256k;    # 忙碌状态下的缓冲区大小
+    fastcgi_temp_file_write_size 256k; # 临时文件写入大小
+    fastcgi_intercept_errors on;       # 拦截FastCGI错误页面，避免暴露细节
+
+
+    # 安全防护头配置
+    ###########################################################
+    add_header X-Content-Type-Options nosniff always;          # 防止MIME类型混淆攻击
+    add_header X-XSS-Protection "1; mode=block" always;        # 启用XSS过滤
+    add_header X-Frame-Options SAMEORIGIN always;              # 防止点击劫持
+    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;  # HSTS
+
+
+    # 安全与隐藏信息配置
+    ###########################################################
+    autoindex on;                     # 开启目录列表访问，合适下载服务器，默认关闭。
+    server_tokens off;                # 隐藏Nginx版本号
+    proxy_hide_header X-Powered-By;   # 隐藏后端程序版本（如PHP）
+    proxy_hide_header Server;         # 隐藏代理服务器标识
+    proxy_buffer_size 128k;           # 代理缓冲区大小
+    proxy_buffers 4 256k;             # 代理缓冲区数量和大小
+    proxy_busy_buffers_size 256k;     # 代理忙碌状态下的缓冲区大小
+    
+
+    # 防DDoS配置
+    ###########################################################
+    limit_conn_zone $binary_remote_addr zone=addr:10m;  # 定义IP连接限制的共享内存区域
+    limit_conn_zone $binary_remote_addr zone=perip:10m; # 新增：为server块中的限制定义区域
+    limit_conn addr 100;                                # 限制单个IP最大并发连接数
+
+
+    # 文件缓存配置
+    ###########################################################
+    open_file_cache max=1000 inactive=20s;  # 缓存打开的文件描述符（最多1000个，20秒无活动失效）
+    open_file_cache_valid 30s;              # 验证缓存有效性的时间间隔
+    open_file_cache_min_uses 2;             # 最少使用2次才会被缓存
+    open_file_cache_errors on;              # 缓存文件错误信息
+
+    # 设置默认字符集
+    charset utf-8;
+
+    # 站点配置与错误页面
+    ###########################################################
+    include /etc/nginx/conf.d/*.conf;  # 包含所有已启用的站点配置文件
     include /etc/nginx/sites-enabled/*;
+
+    # 自定义错误页面
+    root /etc/nginx/html;     # 全局网站根目录
+    error_page 404 /404.html;
+    error_page 500 502 503 504 /50x.html;
 }
-EOF
+EOFNGINX
             ;;
         sites-enabled/default)
             cat <<'EOF'
+# 80端口默认页
 server {
-    listen 80 default_server;
-    listen [::]:80 default_server;
-    server_name _;
+  listen 80 default_server;      # 添加 default_server
+  listen [::]:80 default_server; # 添加 default_server
+  server_name _;
 
-    root /etc/nginx/html;
-    index index.html index.htm;
+  # 阻止不良爬虫和机器人
+  if ($http_user_agent ~* (Spider|bot|python|curl|wget)) {
+      return 403;
+  }
 
-    location / {
-        try_files $uri $uri/ =404;
-    }
+  root /etc/nginx/html;
+  index index.html;
+
+  location / {
+      try_files $uri $uri/ =404;
+  }
+
+  error_page 404 /404.html;
+  location = /404.html {
+      internal;
+  }
 }
 EOF
             ;;
         html/index.html)
-            cat <<'EOF'
-<!doctype html>
-<html lang="en">
+            cat <<'EOFHTML'
+<!DOCTYPE html>
+<html lang="zh-CN">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Welcome to Nginx</title>
-<style>
-body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;background:#f5f7fa;color:#303133;display:flex;align-items:center;justify-content:center;min-height:100vh}
-.card{max-width:560px;margin:24px;padding:36px 40px;background:#fff;border-radius:12px;box-shadow:0 8px 32px rgba(0,0,0,.06)}
-h1{margin:0 0 12px;font-size:24px;color:#1f2329}
-p{line-height:1.8;color:#606266}
-</style>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Welcome to Nginx</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            -webkit-tap-highlight-color: transparent; /* 移除移动端点击高亮 */
+        }
+        
+        body {
+            background: linear-gradient(135deg, #e8f5e9 0%, #c8e6c9 100%);
+            color: #2e7d32;
+            min-height: 100vh;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            padding: 20px;
+            overflow-x: hidden;
+            position: relative;
+        }
+        
+        /* 动态背景元素 */
+        .bg-animation {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            z-index: -1;
+            overflow: hidden;
+        }
+        
+        .bg-circle {
+            position: absolute;
+            border-radius: 50%;
+            background: rgba(200, 230, 201, 0.4);
+            animation: float 15s infinite linear;
+        }
+        
+        .container {
+            max-width: 800px;
+            width: 100%;
+            text-align: center;
+            z-index: 1;
+        }
+        
+        .logo {
+            font-size: 5rem;
+            margin-bottom: 20px;
+            color: #388e3c;
+            text-shadow: 0 4px 8px rgba(0, 0, 0, 0.1);
+            animation: pulse 3s infinite;
+        }
+        
+        .card {
+            background: rgba(255, 255, 255, 0.85);
+            backdrop-filter: blur(10px);
+            border-radius: 16px;
+            padding: 40px;
+            box-shadow: 0 8px 32px rgba(0, 0, 0, 0.1);
+            border: 1px solid rgba(255, 255, 255, 0.5);
+            margin-bottom: 30px;
+            transition: transform 0.3s ease;
+        }
+        
+        .card:hover {
+            transform: translateY(-5px);
+        }
+        
+        h1 {
+            font-size: 2.8rem;
+            margin-bottom: 20px;
+            color: #1b5e20;
+        }
+        
+        p {
+            font-size: 1.2rem;
+            line-height: 1.6;
+            margin-bottom: 25px;
+            color: #2e7d32;
+        }
+        
+        .status-container {
+            display: flex;
+            justify-content: space-around;
+            flex-wrap: wrap;
+            margin: 30px 0;
+        }
+        
+        .status-item {
+            background: rgba(232, 245, 233, 0.8);
+            padding: 15px 20px;
+            border-radius: 10px;
+            margin: 10px;
+            min-width: 180px;
+            transition: all 0.3s ease;
+            border: 1px solid rgba(200, 230, 201, 0.5);
+        }
+        
+        .status-item:hover {
+            background: rgba(200, 230, 201, 0.9);
+            transform: translateY(-3px);
+        }
+        
+        .status-label {
+            font-size: 0.9rem;
+            color: #4caf50;
+            margin-bottom: 5px;
+        }
+        
+        .status-value {
+            font-size: 1.4rem;
+            font-weight: bold;
+            color: #1b5e20;
+        }
+        
+        .btn-container {
+            display: flex;
+            justify-content: center;
+            flex-wrap: wrap;
+            margin-top: 20px;
+        }
+        
+        .btn {
+            display: inline-block;
+            background: #4CAF50;
+            color: white;
+            padding: 14px 30px;
+            border-radius: 50px;
+            text-decoration: none;
+            font-weight: bold;
+            margin: 10px;
+            transition: all 0.3s ease;
+            box-shadow: 0 4px 15px rgba(76, 175, 80, 0.3);
+            cursor: pointer;
+            border: none;
+            font-size: 1rem;
+            min-width: 160px;
+            text-align: center;
+            -webkit-user-select: none;
+            -moz-user-select: none;
+            -ms-user-select: none;
+            user-select: none;
+        }
+        
+        .btn:hover, .btn:active {
+            background: #45a049;
+            transform: translateY(-3px);
+            box-shadow: 0 6px 20px rgba(76, 175, 80, 0.4);
+        }
+        
+        .btn-secondary {
+            background: transparent;
+            border: 2px solid #4CAF50;
+            color: #4CAF50;
+        }
+        
+        .btn-secondary:hover, .btn-secondary:active {
+            background: rgba(76, 175, 80, 0.1);
+        }
+        
+        .footer {
+            margin-top: 30px;
+            color: #4caf50;
+            font-size: 0.9rem;
+        }
+        
+        /* 修复链接样式 */
+        .link-btn {
+            display: inline-block;
+            background: #4CAF50;
+            color: white;
+            padding: 14px 30px;
+            border-radius: 50px;
+            text-decoration: none;
+            font-weight: bold;
+            margin: 10px;
+            transition: all 0.3s ease;
+            box-shadow: 0 4px 15px rgba(76, 175, 80, 0.3);
+            font-size: 1rem;
+            min-width: 160px;
+            text-align: center;
+            -webkit-user-select: none;
+            -moz-user-select: none;
+            -ms-user-select: none;
+            user-select: none;
+        }
+        
+        .link-btn:hover, .link-btn:active {
+            background: #45a049;
+            transform: translateY(-3px);
+            box-shadow: 0 6px 20px rgba(76, 175, 80, 0.4);
+            text-decoration: none;
+            color: white;
+        }
+        
+        .link-btn-secondary {
+            background: transparent;
+            border: 2px solid #4CAF50;
+            color: #4CAF50;
+        }
+        
+        .link-btn-secondary:hover, .link-btn-secondary:active {
+            background: rgba(76, 175, 80, 0.1);
+            color: #4CAF50;
+        }
+        
+        @keyframes pulse {
+            0% { transform: scale(1); }
+            50% { transform: scale(1.05); }
+            100% { transform: scale(1); }
+        }
+        
+        @keyframes float {
+            0% {
+                transform: translateY(0) rotate(0deg);
+                opacity: 1;
+            }
+            100% {
+                transform: translateY(-1000px) rotate(720deg);
+                opacity: 0;
+            }
+        }
+        
+        /* 平板设备适配 */
+        @media (max-width: 768px) {
+            .logo {
+                font-size: 4rem;
+            }
+            
+            h1 {
+                font-size: 2.2rem;
+            }
+            
+            .card {
+                padding: 25px;
+            }
+            
+            .status-item {
+                min-width: 140px;
+            }
+            
+            .btn, .link-btn {
+                padding: 12px 25px;
+                min-width: 140px;
+            }
+        }
+        
+        /* 手机设备适配 */
+        @media (max-width: 480px) {
+            body {
+                padding: 15px;
+            }
+            
+            .logo {
+                font-size: 3rem;
+            }
+            
+            h1 {
+                font-size: 1.8rem;
+            }
+            
+            .card {
+                padding: 20px 15px;
+            }
+            
+            p {
+                font-size: 1.1rem;
+            }
+            
+            .status-container {
+                flex-direction: column;
+                align-items: center;
+            }
+            
+            .status-item {
+                width: 100%;
+                max-width: 250px;
+                margin: 8px 0;
+            }
+            
+            .btn-container {
+                flex-direction: column;
+                align-items: center;
+            }
+            
+            .btn, .link-btn {
+                width: 100%;
+                max-width: 280px;
+                margin: 8px 0;
+                padding: 16px 20px;
+                font-size: 1.1rem;
+            }
+            
+            .footer {
+                font-size: 0.8rem;
+            }
+        }
+        
+        /* 小屏幕手机适配 */
+        @media (max-width: 360px) {
+            .logo {
+                font-size: 2.5rem;
+            }
+            
+            h1 {
+                font-size: 1.5rem;
+            }
+            
+            .card {
+                padding: 15px 10px;
+            }
+            
+            p {
+                font-size: 1rem;
+            }
+            
+            .status-item {
+                padding: 12px 15px;
+            }
+            
+            .status-value {
+                font-size: 1.2rem;
+            }
+        }
+        
+        /* 防止移动端横屏时字体过大 */
+        @media (max-width: 768px) and (orientation: landscape) {
+            .container {
+                max-height: 100vh;
+                overflow-y: auto;
+            }
+            
+            .card {
+                padding: 15px;
+            }
+            
+            .logo {
+                font-size: 3rem;
+                margin-bottom: 10px;
+            }
+            
+            h1 {
+                font-size: 1.8rem;
+                margin-bottom: 15px;
+            }
+            
+            p {
+                margin-bottom: 15px;
+            }
+            
+            .status-container {
+                margin: 15px 0;
+            }
+        }
+    </style>
 </head>
 <body>
-<div class="card">
-<h1>Welcome to Nginx</h1>
-<p>The Nginx web server is installed and running.</p>
-<p>Configure your sites in <code>/etc/nginx/conf.d/</code> or <code>/etc/nginx/sites-enabled/</code>.</p>
-</div>
+    <div class="bg-animation" id="bg-animation"></div>
+    
+    <div class="container">
+        <div class="logo">🌿</div>
+        
+        <div class="card">
+            <h1>Welcome to Nginx!</h1>
+            <p>您已成功安装并运行了Nginx服务器。这个页面是默认的欢迎页面，表明您的服务器正在正常工作。</p>
+            
+            <div class="status-container">
+                <div class="status-item">
+                    <div class="status-label">服务器状态</div>
+                    <div class="status-value">运行中</div>
+                </div>
+                <div class="status-item">
+                    <div class="status-label">Nginx版本</div>
+                    <div class="status-value">1.18.0</div>
+                </div>
+                <div class="status-item">
+                    <div class="status-label">服务器时间</div>
+                    <div class="status-value" id="server-time">加载中...</div>
+                </div>
+            </div>
+            
+            <p>要替换此页面，请将您的网站文件上传到服务器文档根目录。</p>
+            
+            <div class="btn-container">
+                <!-- 使用真实的链接而不是按钮 -->
+                <a href="https://nginx.org/en/docs/" class="link-btn" target="_blank" id="docs-link">Nginx 文档</a>
+                <a href="https://nginx.org/" class="link-btn link-btn-secondary" target="_blank" id="support-link">社区支持</a>
+            </div>
+        </div>
+        
+        <div class="footer">
+            <p>感谢您选择 Nginx - 高性能的HTTP和反向代理服务器</p>
+        </div>
+    </div>
+    
+    <script>
+        // 更新服务器时间
+        function updateServerTime() {
+            const now = new Date();
+            const options = { 
+                year: 'numeric', 
+                month: 'short', 
+                day: 'numeric',
+                hour: '2-digit', 
+                minute: '2-digit',
+                second: '2-digit'
+            };
+            document.getElementById('server-time').textContent = now.toLocaleDateString('zh-CN', options);
+        }
+        
+        // 初始加载时更新时间
+        updateServerTime();
+        
+        // 每秒更新时间
+        setInterval(updateServerTime, 1000);
+        
+        // 添加动态背景元素
+        document.addEventListener('DOMContentLoaded', function() {
+            const bgAnimation = document.getElementById('bg-animation');
+            const colors = ['rgba(200, 230, 201, 0.3)', 'rgba(165, 214, 167, 0.3)', 'rgba(129, 199, 132, 0.3)'];
+            
+            // 根据屏幕大小调整气泡数量
+            const isMobile = window.innerWidth <= 768;
+            const circleCount = isMobile ? 5 : 10;
+            
+            for (let i = 0; i < circleCount; i++) {
+                const circle = document.createElement('div');
+                circle.classList.add('bg-circle');
+                
+                // 移动端使用更小的气泡
+                const maxSize = isMobile ? 60 : 80;
+                const minSize = isMobile ? 20 : 30;
+                const size = Math.random() * maxSize + minSize;
+                circle.style.width = `${size}px`;
+                circle.style.height = `${size}px`;
+                
+                circle.style.left = `${Math.random() * 100}%`;
+                circle.style.top = `${Math.random() * 100}%`;
+                
+                circle.style.background = colors[Math.floor(Math.random() * colors.length)];
+                
+                const duration = Math.random() * 20 + 10;
+                const delay = Math.random() * -20;
+                circle.style.animation = `float ${duration}s infinite linear`;
+                circle.style.animationDelay = `${delay}s`;
+                
+                bgAnimation.appendChild(circle);
+            }
+            
+            // 为移动端添加额外的点击处理
+            const docsLink = document.getElementById('docs-link');
+            const supportLink = document.getElementById('support-link');
+            
+            // 添加触摸事件处理
+            function handleTouchStart(e) {
+                this.style.transform = 'translateY(-1px)';
+            }
+            
+            function handleTouchEnd(e) {
+                this.style.transform = '';
+                // 允许默认行为（链接跳转）
+            }
+            
+            // 为移动端添加触摸事件
+            if ('ontouchstart' in window) {
+                docsLink.addEventListener('touchstart', handleTouchStart, {passive: true});
+                docsLink.addEventListener('touchend', handleTouchEnd, {passive: true});
+                
+                supportLink.addEventListener('touchstart', handleTouchStart, {passive: true});
+                supportLink.addEventListener('touchend', handleTouchEnd, {passive: true});
+            }
+            
+            // 添加点击事件作为备用
+            docsLink.addEventListener('click', function(e) {
+                // 允许默认行为
+            });
+            
+            supportLink.addEventListener('click', function(e) {
+                // 允许默认行为
+            });
+        });
+        
+        // 窗口大小改变时重新调整布局
+        window.addEventListener('resize', function() {
+            // 可以添加响应式调整逻辑
+        });
+    </script>
 </body>
 </html>
-EOF
+EOFHTML
             ;;
         *) return 1 ;;
     esac
