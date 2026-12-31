@@ -1,5 +1,5 @@
 #!/bin/bash
-sh_v="3.5.1"
+sh_v="3.5.3"
 
 # ===== 统一退出码常量（E01）=====
 readonly MF_EXIT_OK=0
@@ -44183,6 +44183,7 @@ MF_STATE_FILES_META=(
     "nginx/nginx-compose.conf|600|KEY=VALUE（MF_DOMAIN_PAIRS 多组：域名+端口，用分号分隔；MF_COMPOSE_ROLE 本机角色；MF_SSL_* 基础域名/端口；服务名=基础域名+端口）|Compose 公网基础域名多组、角色与项目映射|none"
     "nginx/cf-purge-cache.conf|600|API_TOKEN EMAIL ZONE_IDS|Cloudflare 缓存清理凭据（旧路径自动迁移）|space:1"
     "nginx/|700|状态子目录|Nginx 反代持久化配置目录|dir:deny"
+    "nginx/templates/|700|nginx.conf、sites-enabled/default、html/index.html|Nginx 通用安装本地模板目录|dir:deny"
     "frp/|700|FRP 配置目录|FRP frps/frpc 状态配置目录（兼容 /home/frp）|dir:deny"
     "frp/frps.toml|600|TOML|FRP 服务端配置（token / 面板密码脱敏）|key:token,dashboard_pwd,dashboard_user"
     "frp/frpc.toml|600|TOML|FRP 客户端配置（token 可能包含敏感信息）|key:token,auth.token"
@@ -62412,7 +62413,7 @@ nginx_ops_rollback() {
     return 0
 }
 
-# 交互式回滚菜单：列出备份供选择，带确认与等待，供 Web 管理菜单 23 调用
+# 交互式回滚菜单：列出备份供选择，带确认与等待，供 Web 管理菜单 r 调用
 nginx_ops_rollback_menu() {
     echo -e ""
     echo -e "${gl_zi}>>> 一键回滚 Nginx 配置 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
@@ -62476,7 +62477,7 @@ nginx_ops_rollback_menu() {
     break_end
 }
 
-# 交互式备份菜单：手动创建一份配置备份，供 23 号回滚使用
+# 交互式备份菜单：手动创建一份配置备份，供 r 一键回滚使用
 nginx_ops_backup_menu() {
     echo -e ""
     echo -e "${gl_zi}>>> 手动备份 Nginx 配置 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
@@ -62949,8 +62950,8 @@ view_cert_expiry() {
     return 0
 }
 
-# 安装Nginx
-install_nginx() {
+# 安装Nginx（legacy 实现，保留供 MF_NGINX_INSTALL_MODE=legacy 回退）
+install_nginx_legacy() {
     clear
     mf_pkg_install nginx
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -63033,6 +63034,344 @@ install_nginx() {
     break_end
 }
 
+# ===== Nginx 通用化安装（方案 4 原生安装 + 方案 2 本地资源包，模式开关 + 事务回滚）=====
+# 开关优先级：环境变量 > paths.conf 的 NGINX_INSTALL_MODE > native
+#   MF_NGINX_INSTALL_MODE=native|template|legacy
+#     native   : 仅安装软件包并校验启动，不覆盖任何现有配置（发行版原生默认）
+#     template : 本地资源包 > 可选校验过的 HTTPS 模板包 > 脚本内置通用模板
+#     legacy   : 旧实现回退（原 Gitee 三文件 + 自签占位流程）
+#   MF_NGINX_ASSETS_DIR=<目录>       本地模板目录，默认 $MF_STATE_DIR/nginx/templates
+#   MF_NGINX_CONFIG_URL=<tar.gz>     可选远端模板包，必须同时设置 MF_NGINX_CONFIG_SHA256
+#   MF_NGINX_CONFIG_SHA256=<sha256>  远端模板包完整性校验值（缺失即拒绝下载）
+#   MF_NGINX_OPEN_PORTS=1            可选判重放行 80/443（默认不改动防火墙）
+#   MF_NGINX_ROLLBACK_ON_FAIL=1      失败自动回滚到安装前备份（设 0 保留现场排障）
+
+mf_nginx_install_mode() {
+    local mode="${MF_NGINX_INSTALL_MODE:-}"
+    [[ -n "$mode" ]] || mode="$(mf_paths_get NGINX_INSTALL_MODE native)"
+    case "$mode" in
+        native | template | legacy) printf '%s' "$mode" ;;
+        *) printf '%s' "native" ;;
+    esac
+}
+
+mf_nginx_assets_dir() {
+    printf '%s' "${MF_NGINX_ASSETS_DIR:-$MF_STATE_DIR/nginx/templates}"
+}
+
+# 脚本内置通用模板（无个人域名、无私有仓库、无外部依赖），输出内容到 stdout
+mf_nginx_builtin_template() {
+    local name="$1"
+    case "$name" in
+        nginx.conf)
+            cat <<'EOF'
+worker_processes auto;
+pid /run/nginx.pid;
+
+events {
+    worker_connections 1024;
+}
+
+http {
+    include /etc/nginx/mime.types;
+    default_type application/octet-stream;
+
+    sendfile on;
+    keepalive_timeout 65;
+    server_tokens off;
+
+    access_log /var/log/nginx/access.log;
+    error_log /var/log/nginx/error.log warn;
+
+    include /etc/nginx/conf.d/*.conf;
+    include /etc/nginx/sites-enabled/*;
+}
+EOF
+            ;;
+        sites-enabled/default)
+            cat <<'EOF'
+server {
+    listen 80 default_server;
+    listen [::]:80 default_server;
+    server_name _;
+
+    root /etc/nginx/html;
+    index index.html index.htm;
+
+    location / {
+        try_files $uri $uri/ =404;
+    }
+}
+EOF
+            ;;
+        html/index.html)
+            cat <<'EOF'
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Welcome to Nginx</title>
+<style>
+body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;background:#f5f7fa;color:#303133;display:flex;align-items:center;justify-content:center;min-height:100vh}
+.card{max-width:560px;margin:24px;padding:36px 40px;background:#fff;border-radius:12px;box-shadow:0 8px 32px rgba(0,0,0,.06)}
+h1{margin:0 0 12px;font-size:24px;color:#1f2329}
+p{line-height:1.8;color:#606266}
+</style>
+</head>
+<body>
+<div class="card">
+<h1>Welcome to Nginx</h1>
+<p>The Nginx web server is installed and running.</p>
+<p>Configure your sites in <code>/etc/nginx/conf.d/</code> or <code>/etc/nginx/sites-enabled/</code>.</p>
+</div>
+</body>
+</html>
+EOF
+            ;;
+        *) return 1 ;;
+    esac
+}
+
+# 可选远端模板包：HTTPS + sha256 强校验，用完即清理临时目录
+mf_nginx_fetch_remote_template() {
+    local rel="$1" dest="$2" url="${MF_NGINX_CONFIG_URL:-}" sum="${MF_NGINX_CONFIG_SHA256:-}"
+    local tmp_dir tmp_file actual
+    [[ "$url" == https://* ]] || { log_error "仅允许 HTTPS 模板包地址: $url"; return 1; }
+    [[ -n "$sum" ]] || { log_error "已设置 MF_NGINX_CONFIG_URL，必须同时设置 MF_NGINX_CONFIG_SHA256"; return 1; }
+    command -v sha256sum &>/dev/null || { log_error "缺少 sha256sum，无法校验模板包"; return 1; }
+    tmp_dir=$(mktemp -d) || { log_error "无法创建临时目录"; return 1; }
+    tmp_file="$tmp_dir/assets.tar.gz"
+    if ! mf_curl_download "$tmp_file" "$url"; then
+        log_error "模板包下载失败: $url"; rm -rf "$tmp_dir"; return 1
+    fi
+    actual=$(sha256sum "$tmp_file" 2>/dev/null | awk '{print $1}' | tr '[:upper:]' '[:lower:]')
+    if [[ "$actual" != "$(printf '%s' "$sum" | tr '[:upper:]' '[:lower:]')" ]]; then
+        log_error "模板包 sha256 校验失败，已拒绝使用"; rm -rf "$tmp_dir"; return 1
+    fi
+    if ! tar -xzf "$tmp_file" -C "$tmp_dir" 2>/dev/null; then
+        log_error "模板包解压失败"; rm -rf "$tmp_dir"; return 1
+    fi
+    if [[ ! -s "$tmp_dir/$rel" ]]; then
+        log_error "模板包内缺少或为空文件: $rel"; rm -rf "$tmp_dir"; return 1
+    fi
+    cp -f "$tmp_dir/$rel" "$dest" || { rm -rf "$tmp_dir"; log_error "复制模板失败: $rel"; return 1; }
+    rm -rf "$tmp_dir"
+    log_ok "已使用校验通过的远程模板: $rel"
+    return 0
+}
+
+# 模板解析：本地目录 > 可选校验过的 HTTPS 模板包 > 脚本内置通用模板；原子写入
+mf_nginx_resolve_template() {
+    local rel="$1" dest="$2" assets_dir src tmp
+    assets_dir="$(mf_nginx_assets_dir)"
+    mkdir -p "$(dirname "$dest")" || { log_error "无法创建目录: $(dirname "$dest")"; return 1; }
+    tmp=$(mktemp "${dest}.XXXXXX") || { log_error "无法创建临时文件: $dest"; return 1; }
+    src=""
+    if [[ -s "$assets_dir/$rel" ]]; then
+        src="$assets_dir/$rel"
+        log_info "使用本地模板: $src"
+    elif [[ -n "${MF_NGINX_CONFIG_URL:-}" ]]; then
+        if ! mf_nginx_fetch_remote_template "$rel" "$tmp"; then
+            rm -f "$tmp"; return 1
+        fi
+        chmod 644 "$tmp" 2>/dev/null || true
+        mv -f "$tmp" "$dest" && return 0
+        rm -f "$tmp"; log_error "写入配置失败: $dest"; return 1
+    else
+        if ! mf_nginx_builtin_template "$rel" >"$tmp"; then
+            rm -f "$tmp"; log_error "生成内置模板失败: $rel"; return 1
+        fi
+        log_info "使用内置通用模板: $rel"
+    fi
+    if [[ -n "$src" ]] && ! cp -f "$src" "$tmp"; then
+        rm -f "$tmp"; log_error "复制模板失败: $src"; return 1
+    fi
+    chmod 644 "$tmp" 2>/dev/null || true
+    if mv -f "$tmp" "$dest"; then return 0; fi
+    rm -f "$tmp"
+    log_error "写入配置失败: $dest"
+    return 1
+}
+
+# 可选放行 80/443：默认不改动防火墙，仅在 MF_NGINX_OPEN_PORTS=1 时判重追加
+mf_nginx_open_ports_if_enabled() {
+    [[ "${MF_NGINX_OPEN_PORTS:-0}" == "1" ]] || return 0
+    command -v iptables &>/dev/null || { log_warn "未检测到 iptables，跳过端口放行"; return 0; }
+    local port
+    for port in 80 443; do
+        iptables -C INPUT -p tcp --dport "$port" -j ACCEPT &>/dev/null || \
+            iptables -A INPUT -p tcp --dport "$port" -j ACCEPT || \
+            log_warn "放行 ${port} 端口失败，请检查防火墙规则"
+    done
+    log_info "已按需检查 80/443 放行规则（iptables 规则不持久化）"
+    return 0
+}
+
+# 事务回滚封装：MF_NGINX_ROLLBACK_ON_FAIL=0 时保留现场供排障
+mf_nginx_install_rollback() {
+    local backup="${1:-}" reason="${2:-}"
+    if [[ "${MF_NGINX_ROLLBACK_ON_FAIL:-1}" != "1" ]]; then
+        log_warn "已关闭失败自动回滚，保留现场供排障；回滚点: ${backup:-最新备份}"
+        return 0
+    fi
+    log_warn "正在回滚到安装前配置: ${backup:-最新备份}${reason:+（$reason）}"
+    if nginx_ops_rollback "$backup" "silent"; then
+        log_ok "已回滚到安装前配置"
+        return 0
+    fi
+    log_error "自动回滚失败，请手工恢复: ${backup:-最新备份}"
+    return 1
+}
+
+# 方案 4：发行版原生安装，只装包 + 校验 + 启用启动，不覆盖配置
+mf_nginx_install_native() {
+    mf_is_root || { log_error "安装 Nginx 需要 root 权限"; return "$MF_EXIT_PERM"; }
+    mf_pkg_install nginx || { log_error "Nginx 软件包安装失败"; return "$MF_EXIT_FAIL"; }
+    nginx_ops_backup "pre-install" || return "$MF_EXIT_FAIL"
+    local install_pre_backup="$NGINX_OPS_LAST_BACKUP"
+    mf_nginx_open_ports_if_enabled
+    if ! nginx_ops_test systemd; then
+        mf_nginx_install_rollback "$install_pre_backup" "配置校验失败"
+        return "$MF_EXIT_FAIL"
+    fi
+    mf_service_ctl nginx enable &>/dev/null || log_warn "未能设置开机自启，可手动配置"
+    if ! mf_service_ctl nginx start &>/dev/null; then
+        mf_nginx_install_rollback "$install_pre_backup" "服务启动失败"
+        return "$MF_EXIT_FAIL"
+    fi
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    log_ok "Nginx 原生安装完成，未覆盖任何现有配置（回滚点: $install_pre_backup）"
+    command -v nginx &>/dev/null && nginx -v 2>&1
+    local internal_ip
+    internal_ip=$(get_internal_ip)
+    [[ -n "$internal_ip" ]] && log_ok "访问地址: ${gl_lv}http://${internal_ip}${gl_bai}"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    break_end
+}
+
+# 方案 2：本地资源包 + 内置模板，仅在模板引用时按需生成通用自签占位证书
+mf_nginx_install_template() {
+    mf_is_root || { log_error "安装 Nginx 需要 root 权限"; return "$MF_EXIT_PERM"; }
+    mf_pkg_install nginx || { log_error "Nginx 软件包安装失败"; return "$MF_EXIT_FAIL"; }
+    nginx_ops_backup "pre-install" || return "$MF_EXIT_FAIL"
+    local install_pre_backup="$NGINX_OPS_LAST_BACKUP"
+    mf_service_ctl nginx stop 2>/dev/null
+    sleep_fractional 3
+    mf_nginx_open_ports_if_enabled
+
+    local conf="/etc/nginx/nginx.conf" site="/etc/nginx/sites-enabled/default" page="/etc/nginx/html/index.html"
+    mf_nginx_resolve_template "nginx.conf" "$conf" || {
+        mf_nginx_install_rollback "$install_pre_backup" "nginx.conf 准备失败"; break_end; return "$MF_EXIT_FAIL"; }
+    mf_nginx_resolve_template "sites-enabled/default" "$site" || {
+        mf_nginx_install_rollback "$install_pre_backup" "默认站点准备失败"; break_end; return "$MF_EXIT_FAIL"; }
+    mf_nginx_resolve_template "html/index.html" "$page" || {
+        mf_nginx_install_rollback "$install_pre_backup" "默认页面准备失败"; break_end; return "$MF_EXIT_FAIL"; }
+
+    # 仅在自定义模板显式引用通用占位证书且文件缺失时本地自签，不绑定任何个人域名
+    if grep -qE 'default_server\.(key|crt)' "$conf" "$site" 2>/dev/null; then
+        mkdir -pm 755 /etc/nginx/keyfile || {
+            mf_nginx_install_rollback "$install_pre_backup" "证书目录创建失败"; break_end; return "$MF_EXIT_FAIL"; }
+        if [[ ! -s /etc/nginx/keyfile/default_server.key || ! -s /etc/nginx/keyfile/default_server.crt ]]; then
+            if ! command -v openssl &>/dev/null; then
+                mf_nginx_install_rollback "$install_pre_backup" "缺少 openssl"; break_end; return "$MF_EXIT_FAIL"
+            fi
+            local placeholder_cn
+            placeholder_cn=$(hostname 2>/dev/null || echo localhost)
+            if ! openssl req -x509 -nodes -newkey rsa:2048 -days 3650 \
+                -keyout /etc/nginx/keyfile/default_server.key \
+                -out /etc/nginx/keyfile/default_server.crt \
+                -subj "/CN=${placeholder_cn}" 2>/dev/null; then
+                mf_nginx_install_rollback "$install_pre_backup" "占位证书生成失败"; break_end; return "$MF_EXIT_FAIL"
+            fi
+            chmod 600 /etc/nginx/keyfile/default_server.key
+            log_warn "已按需生成通用自签占位证书 default_server.{key,crt}；正式站点请用 Certbot/ACME"
+        fi
+    fi
+
+    if ! nginx_ops_test systemd; then
+        mf_nginx_install_rollback "$install_pre_backup" "配置校验失败"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        break_end
+        return "$MF_EXIT_FAIL"
+    fi
+    if ! mf_service_ctl nginx restart &>/dev/null; then
+        mf_nginx_install_rollback "$install_pre_backup" "服务重启失败"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        break_end
+        return "$MF_EXIT_FAIL"
+    fi
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    log_ok "Nginx 模板安装完成（模式: template，回滚点: $install_pre_backup）"
+    local internal_ip
+    internal_ip=$(get_internal_ip)
+    [[ -n "$internal_ip" ]] && log_ok "访问地址: ${gl_lv}http://${internal_ip}${gl_bai}"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    break_end
+}
+
+# 安装入口分发器：默认 native，可按开关切 template 或 legacy
+install_nginx() {
+    local mode
+    mode="$(mf_nginx_install_mode)"
+    case "$mode" in
+        template) mf_nginx_install_template ;;
+        legacy)   install_nginx_legacy ;;
+        *)        mf_nginx_install_native ;;
+    esac
+}
+
+# 安装模式与回滚面板（Web 管理 67 / m nginx-rollback 交互入口）
+mf_nginx_install_panel() {
+    mf_is_interactive || { log_error "Nginx 安装模式设置为交互菜单，请在终端运行"; return "$MF_EXIT_USAGE"; }
+    local mode sub_choice target_mode latest
+    while :; do
+        mode="$(mf_nginx_install_mode)"
+        latest=$(ls -1t "$NGINX_OPS_BACKUP_DIR"/*.tar.gz 2>/dev/null | head -n1)
+        clear
+        echo -e "${gl_zi}>>> Nginx 安装模式与回滚${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        echo -e "${gl_bai}当前模式: ${gl_huang}${mode}${gl_bai}  ${gl_hui}(native 原生 / template 本地模板 / legacy 旧实现)${gl_bai}"
+        echo -e "${gl_bai}模板目录: ${gl_huang}$(mf_nginx_assets_dir)${gl_bai}"
+        echo -e "${gl_bai}最近备份: ${gl_huang}${latest:-无}${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        echo -e "${gl_bufan}1.  ${gl_bai}原生安装模式 (native，不覆盖配置)"
+        echo -e "${gl_bufan}2.  ${gl_bai}本地模板模式 (template，资源包+内置模板)"
+        echo -e "${gl_bufan}3.  ${gl_bai}旧实现回退 (legacy)"
+        echo -e "${gl_hong}4.  ${gl_bai}立即回滚最近备份"
+        echo -e "${gl_huang}0.  ${gl_bai}返回上一级"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" sub_choice || return "$MF_EXIT_INTERRUPT"
+        case "$sub_choice" in
+            1 | 2 | 3)
+                target_mode="native"
+                [[ "$sub_choice" == "2" ]] && target_mode="template"
+                [[ "$sub_choice" == "3" ]] && target_mode="legacy"
+                if mf_paths_set NGINX_INSTALL_MODE "$target_mode"; then
+                    log_ok "安装模式已设为: $target_mode（环境变量 MF_NGINX_INSTALL_MODE 可临时覆盖）"
+                else
+                    log_error "保存安装模式失败"
+                fi
+                echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+                break_end
+                ;;
+            4)
+                if [[ -z "$latest" ]]; then
+                    log_warn "暂无可回滚的备份"
+                elif mf_confirm_danger "回滚 Nginx 配置" "$latest"; then
+                    nginx_ops_rollback "$latest" && log_ok "回滚完成" || log_error "回滚失败"
+                else
+                    log_info "已取消回滚"
+                fi
+                echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+                break_end
+                ;;
+            0) cancel_return "Web 管理"; return 3 ;;
+            *) handle_invalid_input ;;
+        esac
+    done
+}
+
 # 卸载Nginx
 uninstall_nginx() {
     if ! command -v nginx &>/dev/null; then
@@ -63113,6 +63452,7 @@ linux_nginx_menu() {
 
         echo -e "${gl_lv}b.  ${gl_bai}手动备份配置        ${gl_hong}r.  ${gl_bai}一键回滚配置"
         echo -e "${gl_lv}66. ${gl_bai}安装${gl_bufan}Nginx${gl_bai}           ${gl_hong}99. ${gl_bai}卸载${gl_bufan}Nginx${gl_bai}"
+        echo -e "${gl_bufan}67. ${gl_bai}Nginx安装模式与回滚${gl_bai}"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
         echo -e "${gl_huang}0.  ${gl_bai}返回主菜单          ${gl_hong}00. ${gl_bai}退出脚本"
@@ -63145,9 +63485,10 @@ linux_nginx_menu() {
         22) mf_nginx_proxy_wizard static; mf_nginx_proxy_finish || continue ;; # 反代配置(静态)[本地向导]
         23) linux_ldnmp ;;                                                   # LDNMP 一键建站
         24) view_cert_expiry ;;                                              # 批量检查所有证书
-        b | B | 24) nginx_ops_backup_menu ;;                                 # 手动备份配置
-        r | R | 23) nginx_ops_rollback_menu ;;                               # 一键回滚配置
-        66) install_nginx ;;                                                 # 安装Nginx
+        b | B) nginx_ops_backup_menu ;;                                      # 手动备份配置
+        r | R) nginx_ops_rollback_menu ;;                                    # 一键回滚配置
+        66) install_nginx ;;                                                 # 安装Nginx（按开关分流）
+        67) mf_nginx_install_panel || continue ;;                            # Nginx安装模式与回滚
         99) uninstall_nginx || continue ;;                                   # 卸载Nginx
         0) cancel_return "主菜单"; mobufan ;;
         00 | 000 | 0000) exit_script ;;
@@ -73875,7 +74216,6 @@ mobufan_sh() {
         echo -e "${gl_bufan}14. ${gl_bai}Git 管理"
         echo -e "${gl_bufan}15. ${gl_bai}常用工具"
         echo -e "${gl_bufan}16. ${gl_bai}运维体检"
-        echo -e "${gl_hui}Bark通知: 系统工具76 / Docker888·889 / PVE888${gl_bai}"
         echo -e "${gl_bufan}————————————————————————${gl_bai}"
         echo -e "${gl_lv}66. ${gl_bai}脚本更新"
         echo -e "${gl_hong}00. ${gl_bai}退出脚本"
@@ -73991,6 +74331,8 @@ linux_m_info() {
     echo -e "${gl_bufan}显示系统信息${gl_bai}        ${gl_huang}m info${gl_bai}"
     echo -e "${gl_bufan}检查并安装${gl_bai}          ${gl_huang}m 查看安装 ${gl_lv}<包名>${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    echo -e "${gl_bufan}Nginx通用安装${gl_bai}       ${gl_huang}m nginx-install ${gl_hong}| ${gl_huang}m Nginx安装${gl_bai}"
+    echo -e "${gl_bufan}Nginx配置回滚${gl_bai}       ${gl_huang}m nginx-rollback ${gl_hong}| ${gl_huang}m Nginx回滚${gl_bai}"
     echo -e "${gl_bufan}定时任务总览${gl_bai}        ${gl_huang}m cron ${gl_hong}| ${gl_huang}m 定时任务 ${gl_hong}| ${gl_huang}m 定时任务总览${gl_bai}"
     echo -e "${gl_bufan}定时任务管理${gl_bai}        ${gl_huang}m crontab ${gl_hong}| ${gl_huang}m 定时任务管理${gl_bai}"
     echo -e "${gl_bufan}SMB目标表管理${gl_bai}       ${gl_huang}m smbtarget ${gl_hong}| ${gl_huang}m SMB目标表 ${gl_hong}| ${gl_huang}m 管理SMB目标表${gl_bai}"
@@ -74039,6 +74381,8 @@ mobufan.sh v${sh_v:-unknown} — 服务器运维菜单与命令行工具
   m info                  系统信息
   m cron                  定时任务总览
   m crontab               定时任务管理
+  m nginx-install         Nginx 通用安装（模式开关见 Web 管理 67）
+  m nginx-rollback        Nginx 配置回滚（非交互需 MF_DANGER_ACK=<主机名>）
   m rsync                 远程同步管理
   m ssh                   远程连接管理
   m docker                容器管理
@@ -74375,6 +74719,22 @@ else
     crontab | 定时任务管理)
         mf_is_interactive || { log_error "定时任务管理为交互菜单，非交互环境请使用 m cron 查看总览"; exit "$MF_EXIT_USAGE"; }
         linux_cron_management
+        ;;
+    nginx-install | Nginx安装)
+        mf_is_interactive || { log_error "Nginx 安装为交互流程，非交互环境请设置 MF_NGINX_INSTALL_MODE 后执行"; exit "$MF_EXIT_USAGE"; }
+        install_nginx
+        ;;
+    nginx-rollback | Nginx回滚)
+        if mf_is_interactive; then
+            mf_nginx_install_panel || true
+        else
+            local latest
+            latest=$(ls -1t "$NGINX_OPS_BACKUP_DIR"/*.tar.gz 2>/dev/null | head -n1)
+            [[ -n "$latest" ]] || { log_error "暂无可回滚的 Nginx 配置备份"; exit "$MF_EXIT_FAIL"; }
+            mf_confirm_danger "回滚 Nginx 配置" "$latest" || exit $?
+            nginx_ops_rollback "$latest" || exit "$MF_EXIT_FAIL"
+            log_ok "已回滚到: $latest"
+        fi
         ;;
     smbtarget | SMB目标表 | 管理SMB目标表)
         mf_smb_targets_edit
