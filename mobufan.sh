@@ -3430,7 +3430,6 @@ mobufan() {
 
 # ===== GitHub 加速前缀自动选优（方案 2A）=====
 # 优先级：MF_GH_PROXY > 状态缓存（TTL 内）> 候选探测 > 直连
-# 拼接形式为 "${gh_proxy}github.com/..."，代理前缀必须以 https:// 结尾
 MF_GH_PROXY_CONF="$MF_STATE_DIR/gh_proxy.conf"
 MF_GH_PROXY_LIST="$MF_STATE_DIR/gh_proxy_candidates.conf"
 MF_GH_PROXY_TTL=1800
@@ -3598,10 +3597,6 @@ mf_gh_target_url() {
     esac
 }
 
-# 用法: mf_curl_download <输出文件> <url> [额外 curl 参数...]
-# 统一下载：显示进度条 + 低速中断保护（弱网/大文件时避免长时间无反馈，表现为界面卡死）
-# 环境变量：MF_DL_MAX_TIME（单次最大秒数，默认 180）、MF_DL_SPEED_TIME（低速判定秒数，默认 30）
-#           MF_DL_SPEED_LIMIT（最低速率 B/s，默认 1024）、MF_DL_QUIET（设为 1 时不显示进度条）
 mf_curl_download() {
     local out="$1" url="$2"
     shift 2
@@ -3622,14 +3617,12 @@ mf_curl_download() {
         "$@" -o "$out" "$url"
 }
 
-# 用法: mf_gh_download <url> <输出文件> [额外 curl 参数...]
 mf_gh_download() {
     local url="$1" out="$2" p target ok=0
     shift 2
     command -v curl &>/dev/null || return 1
     url="$(mf_gh_normalize_url "$url")"
     if ! mf_gh_accelerable "$url"; then
-        # 非 GitHub 地址：带进度条 + 低速中断保护，避免弱网下长时间无反馈（表现为界面卡死）
         mf_curl_download "$out" "$url" "$@"
         return $?
     fi
@@ -3663,7 +3656,6 @@ mf_guard_eval_args() {
     return 0
 }
 
-# 安全地给「按变量名传入的数组」赋值（替代 eval "$var=(...)"）
 mf_set_named_array() {
     local varname="$1"
     shift
@@ -3766,7 +3758,6 @@ mf_expected_remote_hash() {
     fi
 }
 
-# 用法: mf_run_remote "<https-url>" [传给远程脚本的参数...]
 mf_run_remote() {
     local url="${1:-}"
     shift || true
@@ -4364,10 +4355,6 @@ remove() {
     done
 }
 
-# ===== N63/N64/N65 统一封装（服务管理 / 容器探测 / Compose 命令）=====
-# N63: 服务启停统一入口，systemd 与 OpenRC/Alpine 分流
-# 用法: mf_service_ctl <服务名> <动作> [额外参数...]
-#   动作: start|stop|restart|reload|status|enable|disable|is-active|is-enabled|...
 mf_service_ctl() {
     local svc_name="${1:-}" svc_action="${2:-}"
     [[ -n "$svc_name" && -n "$svc_action" ]] || { log_error "mf_service_ctl 参数不完整"; return 2; }
@@ -4596,13 +4583,11 @@ mf_docker_wrap_install() {
 # shellcheck disable=SC2032
 systemctl() {
     if command -v apk &>/dev/null; then
-        # Alpine: service <名称> <动作> [其余参数...]
         local COMMAND="$1"
         local SERVICE_NAME="$2"
         shift 2
         service "$SERVICE_NAME" "$COMMAND" "$@"
     else
-        # systemd: 完整透传，避免丢弃 --no-pager / -l / --quiet 等参数
         /bin/systemctl "$@"
     fi
 }
@@ -25472,8 +25457,6 @@ mf_cu_mirror_refs() {
 }
 
 # 兜底拉取：直连仓库失败时改从镜像源拉，校验 digest 一致后回贴原标签
-# 参数 <原镜像引用> <期望 digest（sha256:... 或 8 位十六进制，可空）>
-# 返回 0 成功（原标签已指向新镜像）/ 1 失败
 MF_CU_PULL_NOTE=""
 mf_cu_pull_via_mirror() {
     local ref="$1" want="$2" m got
@@ -44383,7 +44366,7 @@ mf_state_files_masked_one() {
         esac
     done < "$path"
     if [[ "$rule" == head:[0-9]* && "$total" -gt "$head_limit" ]]; then
-        echo -e "${gl_hui}... 共 ${total} 行，仅显示前 ${head_limit} 行${gl_bai}"
+        echo -e "${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai} 共 ${total} 行，仅显示前 ${head_limit} 行${gl_bai}"
     fi
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     return 0
@@ -53972,7 +53955,6 @@ git_status() {
 mf_docker_mirrors_conf() { printf '%s/docker-mirrors.conf' "$MF_STATE_DIR"; }
 
 mf_docker_mirrors_save() {
-    # $1: JSON 数组字符串，如 ["https://...","https://..."]
     local json="$1" conf tmp line
     [[ -n "$json" ]] || return 2
     mf_state_init || return 1
@@ -64936,16 +64918,16 @@ mf_certbot_status() {
         reload_status="${gl_huang}未配置${gl_bai} (按 7 配置续期后重载)"
     fi
     if command -v certbot &>/dev/null; then
-        mf_ssl_status_row "客户端：" "${gl_lv}已安装${gl_bai}  $(certbot --version 2>/dev/null | head -n1)"
+        mf_ssl_status_row "客 户 端：" "${gl_lv}已安装${gl_bai}  $(certbot --version 2>/dev/null | head -n1)"
     else
-        mf_ssl_status_row "客户端：" "${gl_hong}未安装${gl_bai}  ${gl_huang}按 1 安装${gl_bai}"
+        mf_ssl_status_row "客 户 端：" "${gl_hong}未安装${gl_bai}  ${gl_huang}按 1 安装${gl_bai}"
     fi
     mf_ssl_status_row "安装路径：" "${gl_huang}${certbot_bin}${gl_bai}"
-    mf_ssl_status_row "DNS插件：" "$plugin"
-    mf_ssl_status_row "CF凭据：" "$cf"
-    mf_ssl_status_row "默认CA：" "${gl_huang}${ca}${gl_bai}"
+    mf_ssl_status_row "DNS 插件：" "$plugin"
+    mf_ssl_status_row "CF  凭据：" "$cf"
+    mf_ssl_status_row "默认  CA：" "${gl_huang}${ca}${gl_bai}"
     mf_ssl_status_row "自动续签：" "$auto_renew"
-    mf_ssl_status_row "续期自动重载：" "$reload_status"
+    mf_ssl_status_row "自动续期：" "$reload_status"
     mf_ssl_status_row "证书清单：" ""
     mf_letsencrypt_cert_list
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -65017,7 +64999,7 @@ mf_certbot_issue_api() {
     mf_ssl_check_domains "${domain_arr[@]}" || return 1
     local d
     for d in "${domain_arr[@]}"; do args+=(-d "$d"); done
-    log_info "正在通过 Cloudflare DNS-01 申请证书，传播等待 60 秒..."
+    log_info "正在通过 Cloudflare DNS-01 申请证书，传播等待 60 秒 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
     certbot "${args[@]}" || { log_error "证书申请失败，请检查 Token 权限、DNS 传播与 Let's Encrypt 频率限制"; return 1; }
     log_ok "证书申请完成，证书路径：/etc/letsencrypt/live/<主域名>/"
     if [[ "$confirm" =~ ^[Yy]$ ]]; then
@@ -65069,13 +65051,13 @@ mf_certbot_renew() {
         read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" sub_choice || return 130
         case "$sub_choice" in
         1)
-            log_info "正在测试续签（不会实际签发）..."
+            log_info "正在测试续签（不会实际签发）${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
             certbot renew --dry-run || { log_error "续签测试失败"; mf_ssl_menu_finish; continue; }
             log_ok "续签测试通过"
             mf_ssl_menu_finish
             ;;
         2)
-            log_info "正在强制续签所有证书..."
+            log_info "正在强制续签所有证书 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
             certbot renew --force-renewal || { log_error "强制续签失败"; mf_ssl_menu_finish; continue; }
             log_ok "强制续签完成"
             mf_ssl_menu_finish
@@ -65246,16 +65228,16 @@ mf_acme_status() {
         reload_status="${gl_huang}未配置${gl_bai} (按 12 证书加固，续期自动写入并重载)"
     fi
     if [[ -n "$acme_bin" ]]; then
-        mf_ssl_status_row "客户端：" "${gl_lv}已安装${gl_bai}  $("$acme_bin" --version 2>/dev/null | head -n1)"
+        mf_ssl_status_row "客 户 端：" "${gl_lv}已安装${gl_bai}  $("$acme_bin" --version 2>/dev/null | head -n1)"
     else
-        mf_ssl_status_row "客户端：" "${gl_hong}未安装${gl_bai}  ${gl_huang}按 1 安装${gl_bai}"
+        mf_ssl_status_row "客 户 端：" "${gl_hong}未安装${gl_bai}  ${gl_huang}按 1 安装${gl_bai}"
     fi
     mf_ssl_status_row "安装路径：" "${gl_huang}${acme_bin:-—}${gl_bai}"
-    mf_ssl_status_row "DNS插件：" "$plugin"
-    mf_ssl_status_row "CF凭据：" "$cf"
-    mf_ssl_status_row "默认CA：" "${gl_huang}${ca}${gl_bai}"
+    mf_ssl_status_row "DNS 插件：" "$plugin"
+    mf_ssl_status_row "CF  凭据：" "$cf"
+    mf_ssl_status_row "默认  CA：" "${gl_huang}${ca}${gl_bai}"
     mf_ssl_status_row "自动续签：" "$auto_renew"
-    mf_ssl_status_row "续期自动重载：" "$reload_status"
+    mf_ssl_status_row "自动续期：" "$reload_status"
     mf_ssl_status_row "证书清单：" ""
     [[ -n "$acme_bin" ]] && mf_acme_cert_list_days
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -65372,7 +65354,7 @@ mf_acme_issue_dns() {
     mf_ssl_check_domains "${domain_arr[@]}" || return 1
     local d
     for d in "${domain_arr[@]}"; do args+=(-d "$d"); done
-    log_info "正在通过 Cloudflare DNS API 签发证书..."
+    log_info "正在通过 Cloudflare DNS API 签发证书 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
     "${args[@]}" || { log_error "DNS API 签发失败，请检查 Token 权限与 DNS 生效情况"; return 1; }
     log_ok "证书签发完成，可用 10 安装到 Nginx 路径"
 }
@@ -65420,7 +65402,7 @@ mf_acme_renew_legacy() {
     [[ "$domain" == "00" || "$domain" == "000" || "$domain" == "0000" ]] && exit_script
     [[ "$domain" == "0" ]] && return 3
     if [[ -z "$domain" ]]; then
-        log_info "正在续期所有证书..."
+        log_info "正在续期所有证书 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
         "$acme_bin" --renew-all || { log_error "续期失败"; return 1; }
     else
         log_info "正在强制续期：$domain"
@@ -65459,7 +65441,7 @@ mf_acme_renew_test() {
     mkdir -p "$backup_dir" || { log_error "创建证书备份目录失败"; return 1; }
     cp -a "$src" "$backup_path" || { log_error "备份证书目录失败"; return 1; }
     log_ok "已备份证书目录与 CA 配置：$backup_path"
-    log_info "正在测试续签（--test / letsencrypt_test）：$domain ..."
+    log_info "正在测试续签（--test / letsencrypt_test）：$domain  ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
     "$acme_bin" --renew -d "$domain" --force --test --server letsencrypt_test
     rc=$?
     cp -a "$backup_path/." "$src/" || {
@@ -65485,7 +65467,7 @@ mf_acme_renew_force() {
     [[ "$domain" == "00" || "$domain" == "000" || "$domain" == "0000" ]] && exit_script
     [[ "$domain" == "0" ]] && return 3
     if [[ -z "$domain" ]]; then
-        log_info "正在强制续签所有证书..."
+        log_info "正在强制续签所有证书 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
         "$acme_bin" --renew-all --force || { log_error "强制续签失败"; return 1; }
         log_ok "全部证书强制续签完成"
     else
@@ -65562,12 +65544,12 @@ mf_acme_issue_manual_dns() {
     for d in "${domain_arr[@]}"; do args+=(-d "$d"); done
     log_warn "手动 DNS 模式不能自动续期，每次续期需重加 TXT 记录；有 DNS API 请优先用 3"
     log_info "第一步：生成 _acme-challenge TXT 验证记录..."
-    "$acme_bin" --issue --dns "${args[@]}" --yes-I-know-dns-manual-mode-enough-go-ahead-please \
+    "$acme_bin" --issue --dns "${args[@]}" --yes-I-know ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}-dns-manual-mode-enough-go-ahead-please \
         || { log_error "获取 TXT 验证记录失败"; return 1; }
     read -r -e -p "$(echo -e "${gl_bai}请在 DNS 面板添加上述 TXT 记录并确认生效后回车继续，输入 ${gl_huang}0${gl_bai} 取消: ")" confirm || return 130
     [[ "$confirm" == "00" || "$confirm" == "000" || "$confirm" == "0000" ]] && exit_script
     [[ "$confirm" == "0" ]] && { log_info "已取消手动 DNS 验证"; return 3; }
-    log_info "第二步：向 CA 提交验证并签发证书..."
+    log_info "第二步：向 CA 提交验证并签发证书 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
     "$acme_bin" --renew --dns "${args[@]}" --yes-I-know-dns-manual-mode-enough-go-ahead-please \
         || { log_error "手动 DNS 验证签发失败，请确认 TXT 记录已生效"; return 1; }
     log_ok "证书签发完成，可用 10 安装到 Nginx 路径"
@@ -65685,7 +65667,7 @@ mf_acme_menu() {
         echo -e "${gl_bufan}9.  ${gl_bai}管理已申请证书目录   ${gl_bufan}10. ${gl_bai}安装证书到Nginx"
         echo -e "${gl_bufan}11. ${gl_bai}证书作用站点预览     ${gl_bufan}12. ${gl_bai}证书加固(复制+续期自动重载)"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        echo -e "${gl_huang}0.  ${gl_bai}返回Web管理        ${gl_hong}00. ${gl_bai}退出脚本"
+        echo -e "${gl_huang}0.  ${gl_bai}返回Web管理          ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" choice || return 130
         case "$choice" in
@@ -66050,7 +66032,6 @@ mf_pad() {
     printf '%s%*s' "$text" "$pad" ""
 }
 
-# 生成 n 个半角减号（作表头下横线）
 mf_dashes() {
     local n="${1:-0}" out=""
     while (( n > 0 )); do
@@ -66060,7 +66041,6 @@ mf_dashes() {
     printf '%s' "$out"
 }
 
-# 表格行：mf_ssl_trow "<列宽 空格分隔>" <单元格...>（单元格可带颜色）
 mf_ssl_trow() {
     local widths="${1:-}" line=""
     shift
@@ -66076,7 +66056,6 @@ mf_ssl_trow() {
     printf '%s\n' "$line"
 }
 
-# 按显示宽度截断（超宽时末尾加省略号，中文按 2 列算）
 mf_cut_disp() {
     local text="${1:-}" width="${2:-0}" out n
     ((width > 0)) || { printf '%s' "$text"; return; }
@@ -66238,7 +66217,7 @@ mf_ssl_conf_sites_menu() {
         *)
             if [[ "$choice" =~ ^[0-9]+$ ]] && ((choice >= 1 && choice <= cnt)); then
                 mf_ssl_conf_preview_one "${files[$((choice - 1))]}"
-                echo -e "${gl_hui}按任意键返回列表...${gl_bai}"
+                echo -e "${gl_hui}按任意键返回列表 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
                 read -r -n 1 _ || true
             else
                 handle_invalid_input
@@ -72249,7 +72228,7 @@ mf_doctor_run() {
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     echo -e "${gl_bai}主机：${gl_lv}$(hostname 2>/dev/null || echo '-')${gl_bai}  内核：${gl_lv}$(uname -r 2>/dev/null)${gl_bai}  架构：${gl_lv}$(uname -m 2>/dev/null)${gl_bai}"
     echo -e "${gl_hui}阈值：CPU ${MF_DOC_CPU_WARN}% / 内存 ${MF_DOC_MEM_WARN}% / 磁盘 ${MF_DOC_DISK_WARN}% / inode ${MF_DOC_INODE_WARN}% / 备份 ${MF_DOC_BACKUP_DAYS} 天 / 证书 ${MF_DOC_CERT_DAYS} 天${gl_bai}"
-    echo -e "${gl_huang}正在检查 5 组（资源/服务/证书/数据/安全）${gl_bai}${gl_hui} ...${gl_bai}"
+    echo -e "${gl_huang}正在检查 5 组（资源/服务/证书/数据/安全） ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
 
     mf_doctor_check_res
     mf_doctor_check_svc
