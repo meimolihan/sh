@@ -64268,6 +64268,7 @@ uninstall_nginx() {
 
 # 函数：显示Nginx命令
 linux_nginx_menu() {
+    exit_if_fnos_system || return 1  # 是 FnOS 退出
     while true; do
         clear
         echo -e ""
@@ -65539,16 +65540,15 @@ mf_acme_menu() {
     local choice
     while true; do
         clear
-        is_fnos_system || return 1  # 非FnOS退出
         mf_acme_status
         echo -e ""
         echo -e "${gl_zi}>>> ACME 证书申请 (acme.sh)${gl_bai}"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}【安装与凭据】${gl_bai}"
-        echo -e "${gl_bufan}1.  ${gl_bai}安装acme.sh        ${gl_bufan}2.  ${gl_bai}配置Cloudflare DNS API"
+        echo -e "${gl_bufan}1.  ${gl_bai}安装acme.sh          ${gl_bufan}2.  ${gl_bai}配置Cloudflare DNS API"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}【签发与部署】${gl_bai}"
-        echo -e "${gl_bufan}3.  ${gl_bai}DNS API/Webroot签发 ${gl_bufan}4.  ${gl_bai}手动DNS验证申请"
+        echo -e "${gl_bufan}3.  ${gl_bai}DNS API/Webroot签发  ${gl_bufan}4.  ${gl_bai}手动DNS验证申请"
         echo -e "${gl_bufan}5.  ${gl_bai}查看已管理证书       ${gl_bufan}6.  ${gl_bai}测试/强制续签"
         echo -e "${gl_bufan}7.  ${gl_bai}配置自动续签与重载   ${gl_bufan}8.  ${gl_bai}设置CA / 删除证书 / 查看日志"
         echo -e "${gl_bufan}9.  ${gl_bai}管理已申请证书目录   ${gl_bufan}10. ${gl_bai}安装证书到Nginx"
