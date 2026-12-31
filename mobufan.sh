@@ -1,5 +1,5 @@
 #!/bin/bash
-sh_v="3.5.10"
+sh_v="3.5.11"
 
 # ===== 统一退出码常量（E01）=====
 readonly MF_EXIT_OK=0
@@ -64533,6 +64533,7 @@ mf_ssl_ca_summary() {
 # acme.sh 账户凭据键 → DNS 插件名映射（未收录的 *_Key / *_Token 等按前缀回退）
 mf_ssl_acme_dns_plugin_name() {
     local key="$1" prefix
+    key="${key#SAVED_}"
     case "$key" in
     CF_Key|CF_Token)                        printf '%s' "dns-cloudflare" ;;
     Ali_Key|Ali_Secret)                     printf '%s' "dns-alidns" ;;
@@ -64557,9 +64558,21 @@ mf_ssl_dns_plugins() {
     if [[ "$client" == "certbot" ]]; then
         command -v certbot &>/dev/null || return 0
         raw=$(certbot plugins 2>/dev/null | awk '
-            $1 == "Name:" && $2 ~ /^dns-/ { print $2 }
-            $1 ~ /^\*dns-/ { print substr($1, 2) }
-        ' | sort -u)
+        {
+            prev = ""
+            for (i = 1; i <= NF; i++) {
+                t = $i
+                star = 0
+                if (t ~ /^\*/) { sub(/^\*/, "", t); star = 1 }
+                if (t ~ /^dns-[A-Za-z0-9_-]+$/) {
+                    if (i == 1 || star == 1 || prev == "*" || prev ~ /:$/) { print t; break }
+                }
+                prev = $i
+            }
+        }' | sort -u)
+        if [[ -z "$raw" ]]; then
+            raw=$(certbot plugins 2>/dev/null | grep -oE 'dns-[A-Za-z][A-Za-z0-9_-]{2,}' | sort -u)
+        fi
     else
         conf="$HOME/.acme.sh/account.conf"
         [[ -f "$conf" ]] || return 0
@@ -64581,21 +64594,63 @@ mf_ssl_dns_plugins() {
     printf '%s' "$out"
 }
 
-# 状态面板统一字段行（中文按显示宽度补齐到 20 列，N50）
+# 显示宽度计算：ASCII 计 1 列，3/4 字节字符（CJK、全角、Emoji）计 2 列
+# 按 UTF-8 字节解析，不依赖终端 locale（CJK locale 缺失时仍准确，N40）
+mf_zh_width() {
+    local s="$1" len i=0 b w=0
+    local LC_ALL=C
+    len=${#s}
+    while (( i < len )); do
+        printf -v b '%d' "'${s:i:1}"
+        if (( b < 128 )); then
+            w=$((w + 1)); i=$((i + 1))
+        elif (( b < 192 )); then
+            i=$((i + 1))
+        elif (( b < 224 )); then
+            w=$((w + 1)); i=$((i + 2))
+        elif (( b < 240 )); then
+            w=$((w + 2)); i=$((i + 3))
+        else
+            w=$((w + 2)); i=$((i + 4))
+        fi
+    done
+    printf '%s' "$w"
+}
+
+# 状态面板 8 行字段标签（两套面板唯一来源，改标签只改这里）
+mf_ssl_status_labels() {
+    printf '%s\n' \
+        "客 户 端：" \
+        "安装路径：" \
+        "DNS 插件：" \
+        "CF  凭据：" \
+        "默认  CA：" \
+        "自动续签：" \
+        "自动续期：" \
+        "证书清单："
+}
+
+# 状态面板右列起始列 = 最宽标签 + 6，可用 MF_SSL_STATUS_GUTTER 覆盖
+mf_ssl_status_gutter() {
+    local max=0 w l g
+    while IFS= read -r l; do
+        [[ -n "$l" ]] || continue
+        w=$(mf_zh_width "$l")
+        (( w > max )) && max=$w
+    done <<< "$(mf_ssl_status_labels)"
+    g="${MF_SSL_STATUS_GUTTER:-$((max + 6))}"
+    [[ "$g" =~ ^[0-9]+$ ]] && (( g > 0 )) || g=$((max + 6))
+    printf '%s' "$g"
+}
+
+# 状态面板统一字段行（值列按显示宽度动态对齐，标签改名也不会错位）
 mf_ssl_status_row() {
-    local label="$1" value="$2" pad
+    local label="$1" value="$2" w pad g
     [[ -z "$value" ]] && { printf "%s%s%s\n" "$gl_bai" "$label" "$gl_bai"; return 0; }
-    case "$label" in
-    "客户端：")       pad=12 ;;
-    "安装路径：")     pad=10 ;;
-    "DNS插件：")      pad=11 ;;
-    "CF凭据：")       pad=12 ;;
-    "默认CA：")       pad=12 ;;
-    "自动续签：")     pad=10 ;;
-    "续期自动重载：") pad=6 ;;
-    "证书清单：")     pad=10 ;;
-    *)                pad=6 ;;
-    esac
+    g=$(mf_ssl_status_gutter)
+    w=$(mf_zh_width "$label")
+    pad=$((g - w))
+    (( pad < 1 )) && pad=1
     printf "%s%s%*s%s%s\n" "$gl_bai" "$label" "$pad" "" "$value" "$gl_bai"
 }
 
