@@ -1,5 +1,5 @@
 #!/bin/bash
-sh_v="3.5.3"
+sh_v="3.5.4"
 
 # ===== 统一退出码常量（E01）=====
 readonly MF_EXIT_OK=0
@@ -62225,7 +62225,7 @@ view_nginx_status() {
         if pgrep -x nginx &>/dev/null; then
             echo -e "${gl_bufan}Nginx${gl_bai}状态：${gl_lv}已启动${gl_bai}       版本: ${gl_lv}${ver}${gl_bai}"
         else
-            echo -e "${gl_bufan}Nginx${gl_bai}状态：${gl_hui}已停止${gl_bai}       版本: ${gl_hui}未安装${gl_bai}"
+            echo -e "${gl_bufan}Nginx${gl_bai}状态：${gl_hui}已停止${gl_bai}       版本: ${gl_lv}${ver:-未知}${gl_bai}"
         fi
         return
     fi
@@ -63321,7 +63321,143 @@ install_nginx() {
     esac
 }
 
-# 安装模式与回滚面板（Web 管理 67 / m nginx-rollback 交互入口）
+# 66 首屏状态：以 command -v nginx + nginx -v 为准，已安装必须显示真实版本
+mf_nginx_install_status() {
+    local ver state="" runtime="" conf_count=0 backup_count=0 latest="" latest_name="" internal_ip
+    local t ts_start sec day hr min
+    if ! command -v nginx &>/dev/null; then
+        echo -e "${gl_bai}安装状态：${gl_hong}未安装${gl_bai}   ${gl_hui}按 1 安装 Nginx${gl_bai}"
+        return 0
+    fi
+    ver=$(nginx -v 2>&1 | sed -n 's#.*nginx/\([^ ]*\).*#\1#p')
+    echo -e "${gl_bai}安装状态：${gl_lv}已安装${gl_bai}        ${gl_bai}版本：${gl_lv}${ver:-未知}${gl_bai}"
+
+    if command -v systemctl &>/dev/null && [[ "$(mf_service_ctl nginx is-active 2>/dev/null)" == "active" ]]; then
+        state="${gl_lv}运行中${gl_bai}"
+        t=$(systemctl show nginx 2>/dev/null | awk -F= '/^ActiveEnterTimestamp=/ {print $2; exit}')
+        ts_start=""
+        [[ -n "$t" ]] && ts_start=$(date -d "$t" +%s 2>/dev/null)
+        if [[ -n "$ts_start" ]]; then
+            sec=$(( $(date +%s) - ts_start ))
+            if (( sec < 0 )); then
+                runtime=""
+            elif (( sec >= 86400 )); then
+                runtime="$((sec / 86400)) 天 $(((sec % 86400) / 3600)) 小时前启动"
+            elif (( sec >= 3600 )); then
+                runtime="$((sec / 3600)) 小时 $(((sec % 3600) / 60)) 分钟前启动"
+            else
+                runtime="$((sec / 60)) 分钟前启动"
+            fi
+        fi
+    elif pgrep -x nginx &>/dev/null; then
+        state="${gl_lv}运行中${gl_bai}"
+    else
+        state="${gl_hong}已停止${gl_bai}"
+    fi
+    echo -e "${gl_bai}运行状态：${state}${gl_bai}   ${gl_bai}启动时长：${gl_huang}${runtime:-未知/非 systemd}${gl_bai}"
+
+    [[ -d /etc/nginx/conf.d ]] && conf_count=$(find /etc/nginx/conf.d -maxdepth 1 -name '*.conf' 2>/dev/null | wc -l)
+    [[ -d "$NGINX_OPS_BACKUP_DIR" ]] && backup_count=$(find "$NGINX_OPS_BACKUP_DIR" -maxdepth 1 -name '*.tar.gz' 2>/dev/null | wc -l)
+    latest=$(ls -1t "$NGINX_OPS_BACKUP_DIR"/*.tar.gz 2>/dev/null | head -n1)
+    [[ -n "$latest" ]] && latest_name=$(basename "$latest")
+    echo -e "${gl_bai}站点配置：${gl_huang}${conf_count}${gl_bai}       ${gl_bai}配置备份：${gl_huang}${backup_count}${gl_bai}       ${gl_bai}最近回滚点：${gl_huang}${latest_name:-无}${gl_bai}"
+    echo -e "${gl_bai}安装模式：${gl_huang}$(mf_nginx_install_mode)${gl_bai}  ${gl_hui}(native 原生 / template 本地模板 / legacy 旧实现)${gl_bai}"
+    echo -e "${gl_bai}模板目录：${gl_huang}$(mf_nginx_assets_dir)${gl_bai}"
+    echo -e "${gl_bai}失败回滚：${gl_huang}${MF_NGINX_ROLLBACK_ON_FAIL:-1}${gl_bai}  ${gl_hui}(1=失败自动回滚 / 0=保留现场)${gl_bai}"
+    internal_ip=$(get_internal_ip)
+    [[ -n "$internal_ip" ]] && echo -e "${gl_bai}访问地址：${gl_lv}http://${internal_ip}${gl_bai}"
+}
+
+# 66 一体化面板：状态优先 + 安装/重装、模式切换、最近回滚、手动备份
+mf_nginx_install_center() {
+    mf_is_interactive || { log_error "Nginx 安装为交互菜单，请在终端运行；非交互请使用 m nginx-install"; return "$MF_EXIT_USAGE"; }
+    local sub_choice confirm mode target_mode latest
+    while :; do
+        mode="$(mf_nginx_install_mode)"
+        latest=$(ls -1t "$NGINX_OPS_BACKUP_DIR"/*.tar.gz 2>/dev/null | head -n1)
+        clear
+        echo -e "${gl_zi}>>> 66. 安装 Nginx${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        mf_nginx_install_status
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        echo -e "${gl_bufan}1.  ${gl_bai}安装 / 重装 Nginx（当前模式: ${gl_huang}${mode}${gl_bai}）"
+        echo -e "${gl_bufan}2.  ${gl_bai}切换安装模式（native / template / legacy）"
+        echo -e "${gl_bufan}3.  ${gl_bai}回滚最近备份${gl_huang}${latest:+ ($(basename "$latest"))}${gl_bai}"
+        echo -e "${gl_bufan}4.  ${gl_bai}手动备份配置"
+        echo -e "${gl_huang}0.  ${gl_bai}返回 Web 管理"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" sub_choice || return "$MF_EXIT_INTERRUPT"
+        case "$sub_choice" in
+            1)
+                if command -v nginx &>/dev/null; then
+                    echo -e ""
+                    echo -e "${gl_huang}>>> 安装 / 重装确认${gl_bai}"
+                    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+                    echo -e "${gl_bai}检测到 Nginx ${gl_lv}已安装${gl_bai}，将按 ${gl_huang}${mode}${gl_bai} 模式执行并先创建 pre-install 备份；${gl_hong}template/legacy 模式会覆盖现有主配置${gl_bai}"
+                    read -r -e -p "$(echo -e "${gl_bai}确定继续安装 / 重装吗？ (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" confirm || return "$MF_EXIT_INTERRUPT"
+                    case "$confirm" in
+                        [Yy]) install_nginx ;;
+                        [Nn])
+                            log_info "已取消安装 / 重装"
+                            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+                            break_end
+                            ;;
+                        *) handle_y_n ;;
+                    esac
+                else
+                    install_nginx
+                fi
+                ;;
+            2)
+                echo -e ""
+                echo -e "${gl_huang}>>> 切换安装模式${gl_bai}"
+                echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+                echo -e "${gl_bai}1. ${gl_huang}native${gl_bai}   原生安装，不覆盖任何配置（默认）"
+                echo -e "${gl_bai}2. ${gl_huang}template${gl_bai} 本地模板 + 内置模板兜底"
+                echo -e "${gl_bai}3. ${gl_huang}legacy${gl_bai}   旧实现回退"
+                read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" confirm || return "$MF_EXIT_INTERRUPT"
+                case "$confirm" in
+                    1) target_mode="native" ;;
+                    2) target_mode="template" ;;
+                    3) target_mode="legacy" ;;
+                    0 | "") log_info "已取消模式切换"; echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"; break_end; continue ;;
+                    *) handle_invalid_input; continue ;;
+                esac
+                if mf_paths_set NGINX_INSTALL_MODE "$target_mode"; then
+                    log_ok "安装模式已设为: $target_mode（环境变量 MF_NGINX_INSTALL_MODE 可临时覆盖）"
+                else
+                    log_error "保存安装模式失败"
+                fi
+                echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+                break_end
+                ;;
+            3)
+                echo -e ""
+                echo -e "${gl_huang}>>> 回滚最近备份${gl_bai}"
+                echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+                if [[ -z "$latest" ]]; then
+                    log_warn "暂无可回滚的备份"
+                elif mf_confirm_danger "回滚 Nginx 配置" "$latest"; then
+                    nginx_ops_rollback "$latest" && log_ok "回滚完成" || log_error "回滚失败，请检查备份文件是否完整"
+                else
+                    log_info "已取消回滚"
+                fi
+                echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+                break_end
+                ;;
+            4)
+                nginx_ops_backup_menu
+                ;;
+            0)
+                cancel_return "Web 管理"
+                return 3
+                ;;
+            *) handle_invalid_input ;;
+        esac
+    done
+}
+
+# 安装模式与回滚面板（m nginx-rollback 交互入口，保留旧面板供回退）
 mf_nginx_install_panel() {
     mf_is_interactive || { log_error "Nginx 安装模式设置为交互菜单，请在终端运行"; return "$MF_EXIT_USAGE"; }
     local mode sub_choice target_mode latest
@@ -63452,7 +63588,6 @@ linux_nginx_menu() {
 
         echo -e "${gl_lv}b.  ${gl_bai}手动备份配置        ${gl_hong}r.  ${gl_bai}一键回滚配置"
         echo -e "${gl_lv}66. ${gl_bai}安装${gl_bufan}Nginx${gl_bai}           ${gl_hong}99. ${gl_bai}卸载${gl_bufan}Nginx${gl_bai}"
-        echo -e "${gl_bufan}67. ${gl_bai}Nginx安装模式与回滚${gl_bai}"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
         echo -e "${gl_huang}0.  ${gl_bai}返回主菜单          ${gl_hong}00. ${gl_bai}退出脚本"
@@ -63487,8 +63622,7 @@ linux_nginx_menu() {
         24) view_cert_expiry ;;                                              # 批量检查所有证书
         b | B) nginx_ops_backup_menu ;;                                      # 手动备份配置
         r | R) nginx_ops_rollback_menu ;;                                    # 一键回滚配置
-        66) install_nginx ;;                                                 # 安装Nginx（按开关分流）
-        67) mf_nginx_install_panel || continue ;;                            # Nginx安装模式与回滚
+        66) mf_nginx_install_center || continue ;;                           # 安装Nginx（状态优先一体化面板）
         99) uninstall_nginx || continue ;;                                   # 卸载Nginx
         0) cancel_return "主菜单"; mobufan ;;
         00 | 000 | 0000) exit_script ;;
@@ -74381,7 +74515,7 @@ mobufan.sh v${sh_v:-unknown} — 服务器运维菜单与命令行工具
   m info                  系统信息
   m cron                  定时任务总览
   m crontab               定时任务管理
-  m nginx-install         Nginx 通用安装（模式开关见 Web 管理 67）
+  m nginx-install         Nginx 通用安装（模式开关见 Web 管理 66）
   m nginx-rollback        Nginx 配置回滚（非交互需 MF_DANGER_ACK=<主机名>）
   m rsync                 远程同步管理
   m ssh                   远程连接管理
