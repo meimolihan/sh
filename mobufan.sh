@@ -1,5 +1,5 @@
 #!/bin/bash
-sh_v="3.6.4"
+sh_v="3.6.7"
 
 # ===== 统一退出码常量（E01）=====
 readonly MF_EXIT_OK=0
@@ -17910,12 +17910,14 @@ mf_confirm_danger() {
     echo -e "${gl_bai}本机: ${gl_huang}${current_host}${gl_bai}"
     echo -e "${gl_hong}此操作不可逆，可能导致数据永久丢失与主机失联！${gl_bai}"
     local input
-    read -r -e -p "$(echo -e "${gl_bai}请输入当前主机名 ${gl_huang}${current_host}${gl_bai} 确认，输入 ${gl_huang}q${gl_bai} 或回车取消: ")" input || return 130
-    if [[ -z "$input" || "$input" == "q" || "$input" == "Q" ]]; then
+    read -r -e -p "$(echo -e "${gl_bai}请输入当前主机名 ${gl_huang}${current_host}${gl_bai} 确认（不区分大小写），输入 ${gl_huang}q/0${gl_bai} 或回车取消: ")" input || return 130
+    input="${input#"${input%%[![:space:]]*}"}"
+    input="${input%"${input##*[![:space:]]}"}"
+    if [[ -z "$input" || "$input" == "q" || "$input" == "Q" || "$input" == "0" ]]; then
         log_warn "已取消: ${label}"
         return 130
     fi
-    if [[ "$input" != "$current_host" ]]; then
+    if [[ "${input,,}" != "${current_host,,}" ]]; then
         log_error "输入与当前主机名不匹配，已取消: ${label}"
         return 3
     fi
@@ -53052,14 +53054,16 @@ mf_compose_services() {
     printf '%s\n' "$out"
 }
 
-# 项目容器清单：容器名|服务名|镜像|状态|状态详情
+# 项目容器清单：容器名|服务名|镜像|状态|状态详情（项目名标签与 working_dir 标签取并集，按容器名去重）
 mf_compose_containers() {
-    local proj="${1:-}" dir="${2:-}" fmt out=""
+    local proj="${1:-}" dir="${2:-}" fmt out="" by_dir=""
     fmt='{{.Names}}|{{.Label "com.docker.compose.service"}}|{{.Image}}|{{.State}}|{{.Status}}'
-    out=$(docker ps -a --filter "label=com.docker.compose.project=$proj" --format "$fmt" 2>/dev/null)
-    if [[ -z "$out" && -n "$dir" ]]; then
-        out=$(docker ps -a --filter "label=com.docker.compose.project.working_dir=$dir" --format "$fmt" 2>/dev/null)
+    [[ -n "$proj" ]] && out=$(docker ps -a --filter "label=com.docker.compose.project=$proj" --format "$fmt" 2>/dev/null)
+    if [[ -n "$dir" ]]; then
+        by_dir=$(docker ps -a --filter "label=com.docker.compose.project.working_dir=$dir" --format "$fmt" 2>/dev/null)
+        [[ -n "$by_dir" ]] && out="${out:+$out$'\n'}$by_dir"
     fi
+    out=$(printf '%s\n' "$out" | awk -F'|' 'NF && $1 != "" && !seen[$1]++')
     [[ -n "$out" ]] || return 1
     printf '%s\n' "$out"
 }
@@ -53403,6 +53407,271 @@ mf_compose_restart_live() {
 }
 
 # 函数：显示Compose命令菜单
+# ===== v3.6.7：88/99 项目级资源清理与结果复核（固定项目目录、显式 compose 文件与项目名） =====
+# 真实 compose 项目名：优先取容器 working_dir 标签，其次 .env 的 COMPOSE_PROJECT_NAME，最后目录名
+mf_compose_project_real() {
+    local proj="${1:-}" dir="${2:-}" real=""
+    if [[ -n "$dir" ]]; then
+        real=$(docker ps -a --filter "label=com.docker.compose.project.working_dir=$dir" \
+            --format '{{.Label "com.docker.compose.project"}}' 2>/dev/null | awk 'NF {print; exit}')
+    fi
+    if [[ -z "$real" && -n "$dir" && -f "$dir/.env" ]]; then
+        real=$(awk '/^[[:space:]]*COMPOSE_PROJECT_NAME[[:space:]]*=/ {sub(/^[^=]*=[[:space:]]*/, ""); print; exit}' \
+            "$dir/.env" 2>/dev/null | tr -d "\"' \t\r\n")
+    fi
+    [[ -n "$real" ]] || real="$proj"
+    printf '%s' "$real"
+}
+
+# 在指定项目目录内执行 compose：子 shell 隔离 cwd，显式 -f 与 -p，不依赖也不污染外层当前目录
+mf_compose_exec_in() {
+    local dir="${1:-}" proj="${2:-}" cf=""
+    shift 2 || return 2
+    [[ -n "$dir" && -d "$dir" ]] || { log_error "项目目录不存在，无法执行 compose: ${dir:-空}"; return 1; }
+    cf=$(mf_compose_file "$dir" 2>/dev/null) || cf=""
+    local -a args=()
+    [[ -n "$cf" ]] && args+=(-f "$cf")
+    [[ -n "$proj" ]] && args+=(-p "$proj")
+    ( cd "$dir" 2>/dev/null && mf_compose_exec "${args[@]}" "$@" )
+}
+
+# 本项目容器 ID：项目名标签与 working_dir 标签取并集去重，兼容自定义 -p 与目录名归一化差异
+mf_compose_project_container_ids() {
+    local proj="${1:-}" dir="${2:-}" ids="" by_dir=""
+    if [[ -n "$proj" ]]; then
+        ids=$(docker ps -aq --filter "label=com.docker.compose.project=$proj" 2>/dev/null)
+    fi
+    if [[ -n "$dir" ]]; then
+        by_dir=$(docker ps -aq --filter "label=com.docker.compose.project.working_dir=$dir" 2>/dev/null)
+        [[ -n "$by_dir" ]] && ids="${ids:+$ids$'\n'}$by_dir"
+    fi
+    ids=$(printf '%s\n' "$ids" | awk 'NF' | sort -u)
+    [[ -n "$ids" ]] || return 1
+    printf '%s\n' "$ids"
+}
+
+# 本项目镜像候选清单：命名引用在前、镜像 ID 在后（只来自本项目容器与本项目 compose 配置）
+mf_compose_project_images() {
+    local proj="${1:-}" dir="${2:-}" ids="" cid refs="" names="" cfg_imgs=""
+    ids=$(mf_compose_project_container_ids "$proj" "$dir" 2>/dev/null) || ids=""
+    for cid in $ids; do
+        [[ -n "$cid" ]] || continue
+        refs="$refs"$'\n'$(docker inspect --format '{{.Image}}' "$cid" 2>/dev/null)
+        names="$names"$'\n'$(docker inspect --format '{{.Config.Image}}' "$cid" 2>/dev/null)
+    done
+    if [[ -n "$dir" && -d "$dir" ]]; then
+        cfg_imgs=$(mf_compose_exec_in "$dir" "$proj" config --images 2>/dev/null) || cfg_imgs=""
+    fi
+    {
+        printf '%s\n' "$names" "$cfg_imgs" | awk 'NF && $0 != "<none>" && $0 !~ /^sha256:/'
+        printf '%s\n' "$refs" | awk 'NF && $0 != "<none>"'
+    } | awk '!seen[$0]++'
+}
+
+# 兜底清理本项目候选镜像：按镜像 ID 去重，不用 -f（被其它容器占用时 Docker 会拒绝并保留）
+# 结果写入全局 MF_CLEAN_IMG_REMOVED / MF_CLEAN_IMG_KEPT / MF_CLEAN_IMG_KEPT_LIST（换行分隔）
+MF_CLEAN_IMG_REMOVED=0
+MF_CLEAN_IMG_KEPT=0
+MF_CLEAN_IMG_KEPT_LIST=""
+mf_compose_remove_project_images() {
+    local candidates="${1:-}" img iid processed="" short tags tag
+    MF_CLEAN_IMG_REMOVED=0
+    MF_CLEAN_IMG_KEPT=0
+    MF_CLEAN_IMG_KEPT_LIST=""
+    [[ -n "$candidates" ]] || return 0
+    while IFS= read -r img; do
+        [[ -n "$img" && "$img" != "<none>" ]] || continue
+        iid=$(docker image inspect --format '{{.Id}}' "$img" 2>/dev/null) || iid=""
+        [[ -n "$iid" ]] || continue
+        if [[ -n "$processed" ]] && printf '%s\n' "$processed" | grep -Fxq -- "$iid"; then
+            continue
+        fi
+        processed="${processed:+$processed$'\n'}$iid"
+        # 先解开该镜像的所有标签（同一镜像多标签时只删一个标签会残留），再按 ID 删除；全程不用 -f
+        tags=$(docker image inspect --format '{{range .RepoTags}}{{.}} {{end}}' "$iid" 2>/dev/null)
+        for tag in $tags; do
+            [[ -n "$tag" && "$tag" != "<none>:<none>" ]] || continue
+            docker rmi "$tag" >/dev/null 2>&1 || true
+        done
+        docker rmi "$iid" >/dev/null 2>&1 || true
+        if docker image inspect "$iid" >/dev/null 2>&1; then
+            MF_CLEAN_IMG_KEPT=$((MF_CLEAN_IMG_KEPT + 1))
+            short=$(docker image inspect --format '{{range .RepoTags}}{{.}} {{end}}' "$iid" 2>/dev/null | awk 'NF {print $1}')
+            if [[ -z "$short" ]]; then
+                if [[ "$iid" == sha256:* ]]; then
+                    short="sha256:${iid#sha256:}"
+                else
+                    short="$iid"
+                fi
+                short="${short:0:19}"
+            fi
+            MF_CLEAN_IMG_KEPT_LIST="${MF_CLEAN_IMG_KEPT_LIST:+$MF_CLEAN_IMG_KEPT_LIST$'\n'}$short"
+        else
+            MF_CLEAN_IMG_REMOVED=$((MF_CLEAN_IMG_REMOVED + 1))
+        fi
+    done <<< "$candidates"
+}
+
+# 统计候选清单里仍存在于本机的镜像（按镜像 ID 去重），每行输出 镜像ID|可读名称
+mf_compose_images_remaining() {
+    local candidates="${1:-}" img iid itags short seen_ids="" out=""
+    [[ -n "$candidates" ]] || return 0
+    while IFS= read -r img; do
+        [[ -n "$img" && "$img" != "<none>" ]] || continue
+        iid=$(docker image inspect --format '{{.Id}}' "$img" 2>/dev/null) || iid=""
+        [[ -n "$iid" ]] || continue
+        if [[ -n "$seen_ids" ]] && printf '%s\n' "$seen_ids" | grep -Fxq -- "$iid"; then
+            continue
+        fi
+        seen_ids="${seen_ids:+$seen_ids$'\n'}$iid"
+        itags=$(docker image inspect --format '{{range .RepoTags}}{{.}} {{end}}' "$iid" 2>/dev/null)
+        itags=$(printf '%s' "$itags" | awk 'NF {print $1}')
+        if [[ -n "$itags" ]]; then
+            short="$itags"
+        elif [[ "$iid" == sha256:* ]]; then
+            short="sha256:${iid#sha256:}"
+            short="${short:0:19}"
+        else
+            short="$iid"
+        fi
+        out="${out:+$out$'\n'}$iid|$short"
+    done <<< "$candidates"
+    [[ -n "$out" ]] && printf '%s\n' "$out"
+    return 0
+}
+
+# 兜底移除仍残留的本项目容器（仅限 compose 项目标签或 working_dir 标签匹配的容器）
+MF_CLEAN_CTR_FAILED=0
+mf_compose_remove_leftover_containers() {
+    local proj="${1:-}" dir="${2:-}" ids="" cid
+    MF_CLEAN_CTR_FAILED=0
+    ids=$(mf_compose_project_container_ids "$proj" "$dir" 2>/dev/null) || ids=""
+    for cid in $ids; do
+        [[ -n "$cid" ]] || continue
+        docker rm -f "$cid" >/dev/null 2>&1 || true
+        docker inspect "$cid" >/dev/null 2>&1 && MF_CLEAN_CTR_FAILED=$((MF_CLEAN_CTR_FAILED + 1))
+    done
+    return 0
+}
+
+# 本项目 compose 网络：仅按项目标签匹配
+mf_compose_project_networks() {
+    local proj="${1:-}" out=""
+    [[ -n "$proj" ]] || return 1
+    out=$(docker network ls -q --filter "label=com.docker.compose.project=$proj" 2>/dev/null)
+    out=$(printf '%s\n' "$out" | awk 'NF' | sort -u)
+    [[ -n "$out" ]] || return 1
+    printf '%s\n' "$out"
+}
+
+MF_CLEAN_NET_REMOVED=0
+MF_CLEAN_NET_FAILED=0
+mf_compose_remove_project_networks() {
+    local proj="${1:-}" nets="" n
+    MF_CLEAN_NET_REMOVED=0
+    MF_CLEAN_NET_FAILED=0
+    [[ -n "$proj" ]] || return 0
+    nets=$(mf_compose_project_networks "$proj" 2>/dev/null) || nets=""
+    while IFS= read -r n; do
+        [[ -n "$n" ]] || continue
+        docker network rm "$n" >/dev/null 2>&1 || true
+        if docker network inspect "$n" >/dev/null 2>&1; then
+            MF_CLEAN_NET_FAILED=$((MF_CLEAN_NET_FAILED + 1))
+        else
+            MF_CLEAN_NET_REMOVED=$((MF_CLEAN_NET_REMOVED + 1))
+        fi
+    done <<< "$nets"
+    return 0
+}
+
+# 本项目自有数据卷：只按 compose 项目标签精确匹配（去掉 ${proj}_ 前缀模糊匹配，避免误删前缀相近的其它项目卷）
+mf_compose_project_volumes() {
+    local proj="${1:-}" out=""
+    [[ -n "$proj" ]] || return 1
+    out=$(docker volume ls -q --filter "label=com.docker.compose.project=$proj" 2>/dev/null)
+    out=$(printf '%s\n' "$out" | awk 'NF' | sort -u)
+    [[ -n "$out" ]] || return 1
+    printf '%s\n' "$out"
+}
+
+# 删除本项目卷：不用 -f，删除后逐个 docker volume inspect 复核；数量写入全局变量
+MF_CLEAN_VOL_REMOVED=0
+MF_CLEAN_VOL_FAILED=0
+mf_compose_remove_project_volumes() {
+    local proj="${1:-}" vols="" v
+    MF_CLEAN_VOL_REMOVED=0
+    MF_CLEAN_VOL_FAILED=0
+    [[ -n "$proj" ]] || return 0
+    vols=$(mf_compose_project_volumes "$proj" 2>/dev/null) || vols=""
+    while IFS= read -r v; do
+        [[ -n "$v" ]] || continue
+        docker volume rm "$v" >/dev/null 2>&1 || true
+        if docker volume inspect "$v" >/dev/null 2>&1; then
+            MF_CLEAN_VOL_FAILED=$((MF_CLEAN_VOL_FAILED + 1))
+        else
+            MF_CLEAN_VOL_REMOVED=$((MF_CLEAN_VOL_REMOVED + 1))
+        fi
+    done <<< "$vols"
+    return 0
+}
+
+# 等本项目容器消失：立即先查一次，之后每秒查一次；0=已消失，1=超时仍存在
+mf_compose_wait_gone() {
+    local proj="${1:-}" dir="${2:-}" secs="${3:-6}" i
+    for ((i = 0; i <= secs; i++)); do
+        if ! mf_compose_project_container_ids "$proj" "$dir" >/dev/null 2>&1; then
+            return 0
+        fi
+        [[ "$i" -lt "$secs" ]] && sleep 1
+    done
+    return 1
+}
+
+# 容器消失后稍作观察再复查一次，捕捉外部守护立即自动重建的情况；0=稳定消失，1=仍有容器
+mf_compose_confirm_gone() {
+    local proj="${1:-}" dir="${2:-}" secs="${3:-6}"
+    mf_compose_wait_gone "$proj" "$dir" "$secs" || return 1
+    sleep 2
+    ! mf_compose_project_container_ids "$proj" "$dir" >/dev/null 2>&1
+}
+
+# 删除前的「先停应用」：fnOS 应用中心能停就停，再在项目目录内 compose stop；顺带提示 dockermgr 可能自动拉起
+mf_compose_pre_stop() {
+    local proj="${1:-}" dir="${2:-}" stopped=0
+    if command -v appcenter-cli &>/dev/null && [[ -n "$proj" ]]; then
+        if appcenter-cli list 2>/dev/null | awk -v p="$proj" '{for(i=1;i<=NF;i++) if($i==p){f=1}} END{exit !f}'; then
+            if appcenter-cli stop "$proj" >/dev/null 2>&1; then
+                log_ok "已停止 fnOS 应用：${proj}"
+            else
+                log_warn "fnOS 应用 ${proj} 停止失败，继续按容器方式处理"
+            fi
+        fi
+    fi
+    if [[ -n "$dir" && -d "$dir" ]]; then
+        mf_compose_exec_in "$dir" "$proj" stop >/dev/null 2>&1 && stopped=1
+    else
+        mf_compose_exec stop >/dev/null 2>&1 && stopped=1
+    fi
+    ((stopped)) && log_ok "已执行本项目 compose stop（停止应用容器）"
+    if [[ -x /usr/trim/bin/dockermgr ]] && systemctl is-active --quiet dockermgr 2>/dev/null; then
+        log_warn "检测到 fnOS dockermgr 在运行：若它自动重拉容器，将在最后复核中如实报出"
+    fi
+    return 0
+}
+
+# 高危确认未通过时的统一收尾：把取消原因留在屏幕上，等用户按键后再回菜单（不再直接 clear 闪退）
+mf_compose_clean_cancel_tip() {
+    local crc="${1:-1}"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    case "$crc" in
+        130) log_info "已取消本次操作，未删除任何容器、镜像、卷或目录" ;;
+        3)   log_warn "安全确认未通过（须输入上面提示的当前主机名），已取消本次操作，未删除任何内容" ;;
+        *)   log_warn "确认未完成（返回码 ${crc}），已取消本次操作，未删除任何内容" ;;
+    esac
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    break_end
+}
+
 # ===== v3.6.4：Compose 日志跟踪 =====
 # 原本菜单 10 调用 view_compose_logs，但该函数从未定义，选 10 只会冒出 command not found 然后回菜单。
 # 这里补实现：Ctrl-C 只结束跟踪并回到菜单，不会把整个脚本一起杀掉；非交互环境退化为一次性输出。
@@ -53432,23 +53701,27 @@ view_compose_logs() {
 }
 
 show_compose_commands_menu() {
-    local current_dir="" public_url="" public_found="" rc=0 setup_done=0
+    local current_dir="" current_dir_name="" public_url="" public_found="" rc=0 setup_done=0
     local compose_file="" project_name="" main_container="" svc_count=0 run_count=0 stop_count=0
     local panel_w=13
-    current_dir="$(pwd)"
+    current_dir="$(pwd -P 2>/dev/null || pwd)"
+    current_dir_name=$(basename "$current_dir")
     while true; do
+        # 子功能（如 26 文件管理）可能改变 shell 工作目录；进入下一轮前回到固定项目目录
+        if [[ -d "$current_dir" && "$(pwd -P 2>/dev/null)" != "$current_dir" ]]; then
+            cd "$current_dir" 2>/dev/null || true
+        fi
         clear
         if [[ "$setup_done" -eq 0 ]]; then
             setup_done=1
             # 仅首次进入且本机不承担反代时提示一次；之后统一用 25 号菜单项修改
             if ! mf_compose_role_is_explicit && ! mf_compose_has_base_domain \
-                && [[ "$(mf_compose_role_get "$(basename "$PWD")")" != "nginx" ]]; then
-                mf_compose_setup_menu_domain "$(basename "$PWD")"
+                && [[ "$(mf_compose_role_get "$current_dir_name")" != "nginx" ]]; then
+                mf_compose_setup_menu_domain "$current_dir_name"
             fi
         fi
         echo -e ""
-        local current_dir_name
-        current_dir_name=$(basename "$PWD")
+        current_dir_name=$(basename "$current_dir")
         project_name="$current_dir_name"
 
         # ---- 状态探测：一次 docker 查询取全部容器信息，避免重复 inspect ----
@@ -53581,8 +53854,14 @@ show_compose_commands_menu() {
         echo -e "${gl_huang}0.  ${gl_bai}返回${container_color}$current_dir_name${gl_bai}上级菜单  ${gl_hong}00. ${gl_bai}立即${container_color}$current_dir_name${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
-        if ! safe_read "请输入你的选择" cmd_choice "number" "" 0 99; then
+        local menu_read_rc=0
+        safe_read "请输入你的选择" cmd_choice "number" "" 0 99 || menu_read_rc=$?
+        if [[ "$menu_read_rc" -eq 1 ]]; then
             return
+        fi
+        if [[ "$menu_read_rc" -ne 0 ]]; then
+            handle_invalid_input || true
+            continue
         fi
 
         case $cmd_choice in
@@ -53590,7 +53869,7 @@ show_compose_commands_menu() {
             echo -e ""
             echo -e "${gl_bai}正在停止 ${gl_huang}$current_dir_name${gl_bai} 服务（保留容器，可再次启动） ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            mf_compose_exec stop
+            mf_compose_exec down
             echo -e "\n"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
@@ -54195,28 +54474,79 @@ show_compose_commands_menu() {
             break_end
             ;;
         26)
-            linux_file "/root/.mobufan/nginx" "管理域名端口" "Compose项目菜单" 
+            ( linux_file "/root/.mobufan/nginx" "管理域名端口" "Compose项目菜单" )
             ;;
         88)
             echo -e ""
-            echo -e "${gl_bai}正在停止并清理 ${gl_huang}$current_dir_name${gl_bai} 项目的容器与相关资源 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
+            echo -e "${gl_bai}正在停止并清理 ${gl_huang}$current_dir_name${gl_bai} 项目的容器、网络与镜像 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            echo -e "${gl_hong}⚠️  警告：本操作会删除以下内容，且不可恢复${gl_bai}"
-            echo -e "${gl_bai}  1. 本项目的容器与网络${gl_bai}"
-            echo -e "${gl_bai}  2. 本项目使用的镜像（down --rmi all）${gl_bai}"
-            echo -e "${gl_bai}  3. 全机所有未被容器使用的镜像、网络与数据卷（docker system prune -af --volumes）${gl_bai}"
-            echo -e "${gl_bai}  4. 全机悬空构建缓存${gl_bai}"
-            echo -e "${gl_huang}注意：其它项目正在使用的数据卷不会被删除，但未挂载的卷会被清空${gl_bai}"
-            echo -e "${gl_huang}项目目录与项目内数据卷内容保留；如需连目录一起删除请用 99${gl_bai}"
+            echo -e "${gl_hong}⚠️  本操作将清理以下内容：${gl_bai}"
+            echo -e "${gl_bai}  1. 执行 docker compose down（停止并删除本项目容器与网络，含孤儿容器）${gl_bai}"
+            echo -e "${gl_bai}  2. 清理本项目镜像（compose down --rmi all + 本项目容器引用镜像兜底，不做全机 prune）${gl_bai}"
+            echo -e "${gl_lv}保留：项目目录、docker-compose.yml、.env、本项目数据卷与所有挂载数据（不删卷）${gl_bai}"
+            echo -e "${gl_huang}如需连数据卷和整个项目目录一起删除，请返回后用 99（彻底清理）${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            if ! mf_confirm_danger "清理 Compose 项目容器与全局闲置资源" "$current_dir_name"; then
-                echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            local confirm_rc88=0
+            mf_confirm_danger "停止并清理 Compose 项目容器、网络与镜像（保留目录与数据卷）" "$current_dir" || confirm_rc88=$?
+            if [[ "$confirm_rc88" -ne 0 ]]; then
+                mf_compose_clean_cancel_tip "$confirm_rc88"
                 continue
             fi
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            mf_compose_exec down --rmi all --remove-orphans && docker system prune -af --volumes
+            if [[ ! -d "$current_dir" ]]; then
+                log_error "项目目录不存在，无法执行：$current_dir"
+                break_end
+                continue
+            fi
+            local real_proj images_before down_rc=0 cf88=""
+            real_proj=$(mf_compose_project_real "$project_name" "$current_dir")
+            log_info "目标项目目录：${current_dir}（Compose 项目名：${real_proj}）"
+            # down 之前先记录本项目容器实际使用的镜像引用与镜像 ID，供 --rmi all 之后兜底
+            images_before=$(mf_compose_project_images "$real_proj" "$current_dir")
+            mf_compose_pre_stop "$real_proj" "$current_dir"
+            cf88=$(mf_compose_file "$current_dir" 2>/dev/null) || cf88=""
+            if [[ -n "$cf88" ]]; then
+                log_info "执行 docker compose down --rmi all --remove-orphans"
+                mf_compose_exec_in "$current_dir" "$real_proj" down --rmi all --remove-orphans || down_rc=$?
+            else
+                log_warn "未找到 compose 配置文件，改用项目标签直接清理本项目容器与镜像"
+                down_rc=1
+            fi
+            if [[ "$down_rc" -eq 0 ]]; then
+                log_ok "docker compose down 已执行完成"
+            else
+                log_warn "docker compose down 未完全成功（返回码 ${down_rc}，详见上方输出），继续兜底清理本项目残留资源"
+            fi
+            # 仅清理标签属于本项目的残留容器与网络；被其它项目引用的镜像由 docker rmi 自身保护保留
+            mf_compose_remove_leftover_containers "$real_proj" "$current_dir"
+            mf_compose_remove_project_networks "$real_proj"
+            mf_compose_remove_project_images "$images_before"
+            log_ok "本项目镜像清理：移除 ${MF_CLEAN_IMG_REMOVED} 个，保留/未删 ${MF_CLEAN_IMG_KEPT} 个（保留的不影响其它容器）"
+            [[ "$MF_CLEAN_IMG_KEPT" -gt 0 ]] && log_info "保留镜像（可能被其它容器占用）：$(printf '%s' "$MF_CLEAN_IMG_KEPT_LIST" | awk 'NR==1{s=$0; next}{s=s "、" $0}END{printf "%s", s}')"
+
             echo -e ""
-            echo -e "${gl_lv}✓ 服务、网络、镜像与闲置资源已清理完成${gl_bai}"
+            echo -e "${gl_bai}开始复核 88 清理结果...${gl_bai}"
+            local verify_fail=""
+            if ! mf_compose_confirm_gone "$real_proj" "$current_dir" 6; then
+                verify_fail="本项目仍有容器存在（可能被 fnOS dockermgr / 应用中心自动拉起）"
+            fi
+            local rem_imgs rem_imgs_n net_left
+            rem_imgs=$(mf_compose_images_remaining "$images_before")
+            rem_imgs_n=$(printf '%s\n' "$rem_imgs" | awk 'NF' | wc -l)
+            net_left=$(mf_compose_project_networks "$real_proj" 2>/dev/null | awk 'NF' | wc -l)
+            if [[ "$rem_imgs_n" -gt 0 ]]; then
+                verify_fail="${verify_fail}${verify_fail:+；}仍有 ${rem_imgs_n} 个本项目镜像未删除（可能被其它容器共享占用，已保留）"
+            fi
+            if [[ "$net_left" -gt 0 ]]; then
+                verify_fail="${verify_fail}${verify_fail:+；}仍有 ${net_left} 个本项目网络未删除"
+            fi
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            if [[ -n "$verify_fail" ]]; then
+                log_warn "88 未完全清理：${verify_fail}"
+                log_warn "项目目录与数据卷未被删除。若有容器被自动拉起，请先在 fnOS 应用中心停用对应应用后重试"
+            else
+                log_ok "复核通过：本项目容器、网络与镜像已清理（项目目录、配置与数据卷完整保留）"
+            fi
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
             ;;
@@ -54224,60 +54554,163 @@ show_compose_commands_menu() {
             echo -e ""
             echo -e "${gl_bai}正在彻底清理 ${gl_huang}$current_dir_name${gl_bai} 项目 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            echo -e "${gl_hong}⚠️  警告：本操作会删除以下内容，且不可恢复${gl_bai}"
-            echo -e "${gl_bai}  1. 本项目的容器、网络、镜像与挂载卷${gl_bai}"
-            echo -e "${gl_bai}  2. 全机所有未被容器使用的镜像、网络、数据卷与构建缓存${gl_bai}"
-            echo -e "${gl_hong}  3. 【整个项目目录】：${gl_huang}${current_dir}${gl_bai}"
-            echo -e "${gl_hong}项目目录内所有文件（含 .env、配置、备份）都会被永久删除！${gl_bai}"
+            echo -e "${gl_hong}⚠️  警告：本操作会按顺序执行以下清理，且不可恢复${gl_bai}"
+            echo -e "${gl_bai}  第一步：停止应用并执行 docker compose down，清理本项目容器、网络、镜像与项目卷${gl_bai}"
+            echo -e "${gl_bai}  第二步：删除整个项目目录${gl_bai}"
+            echo -e "${gl_hong}           ${current_dir}${gl_bai}"
+            echo -e "${gl_hong}           目录内所有文件（含 .env、配置、data 数据、备份）都会被永久删除！${gl_bai}"
+            echo -e "${gl_bai}  第三步：复核目录、容器、网络、镜像与项目卷是否真正清除${gl_bai}"
+            echo -e "${gl_huang}说明：只处理本项目标签/目录对应的资源，不执行全机 docker system prune${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            # 路径白名单校验：必须位于 compose 根目录之下、非软链、且不是根目录/家目录
-            local compose_root target_dir
-            compose_root="${MF_COMPOSE_ROOT_DEFAULT:-/vol1/1000/compose}"
+            # 路径安全校验：拒绝根/家目录/系统目录/compose 根本身、软链接自身、挂载点；普通 compose 项目目录放行
+            local compose_root target_dir target_parent
+            compose_root=$(mf_compose_root_resolve 2>/dev/null) || compose_root=""
+            [[ -n "$compose_root" ]] || compose_root="${MF_COMPOSE_ROOT_DEFAULT:-/vol1/1000/compose}"
+            compose_root="${compose_root%/}"
             target_dir="${current_dir%/}"
+            target_parent=$(dirname "$target_dir")
+            if [[ -z "$target_dir" || "$target_dir" != /* ]]; then
+                log_error "项目路径异常，拒绝删除：$target_dir"
+                break_end
+                continue
+            fi
             if [[ ! -d "$target_dir" ]]; then
                 log_error "项目目录不存在：$target_dir"
                 break_end
                 continue
             fi
             if [[ -L "$target_dir" ]]; then
-                log_error "项目目录是软链接，拒绝删除：$target_dir"
+                log_error "项目目录本身是软链接，拒绝删除：$target_dir"
                 break_end
                 continue
             fi
-            if [[ "$target_dir" != "$compose_root"/* ]]; then
-                log_error "项目目录不在 compose 根目录（${compose_root}）之下，拒绝删除：$target_dir"
+            case "$target_dir" in
+                /|/root|/home|/etc|/usr|/usr/trim|/var|/boot|/proc|/sys|/dev|/tmp|"$HOME"|"$compose_root")
+                    log_error "目标路径受保护，拒绝删除：$target_dir"
+                    break_end
+                    continue
+                    ;;
+            esac
+            # 禁止删除 compose 根目录的上级祖先目录（避免把整个 compose 根目录一起删掉）
+            if [[ -n "$compose_root" && "$compose_root" == "$target_dir"/* ]]; then
+                log_error "目标是 compose 根目录的上级目录，拒绝删除：$target_dir"
                 break_end
                 continue
             fi
-            if [[ "$target_dir" == "/" || "$target_dir" == "$HOME" || "$target_dir" == "$compose_root" ]]; then
-                log_error "目标路径受保护，拒绝删除：$target_dir"
+            # 禁止直接位于 / 下的一级目录（如 /etc、/data 根级共享目录），必须是至少二级路径
+            if [[ "$target_parent" == "/" || "$target_parent" == "$target_dir" ]]; then
+                log_error "拒绝删除一级根目录，路径需为具体项目目录：$target_dir"
                 break_end
                 continue
             fi
-            echo -e "${gl_lv}路径校验通过${gl_bai}（位于 ${compose_root} 之下，非软链）"
-            if ! mf_confirm_danger "彻底清理 Compose 项目并删除项目目录" "$target_dir"; then
-                echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            if command -v mountpoint &>/dev/null && mountpoint -q "$target_dir" 2>/dev/null; then
+                log_error "项目目录本身是挂载点，拒绝删除（避免清空整个挂载盘）：$target_dir"
+                break_end
+                continue
+            fi
+            # 允许：compose 根目录的直接下级；或目录内有 compose 文件；或确有以该目录为 working_dir 的项目容器
+            local path_ok=0
+            [[ -n "$compose_root" && "$target_dir" == "$compose_root"/* ]] && path_ok=1
+            [[ -n "$(mf_compose_file "$target_dir" 2>/dev/null)" ]] && path_ok=1
+            if [[ "$path_ok" -eq 0 ]] && docker ps -aq --filter "label=com.docker.compose.project.working_dir=$target_dir" 2>/dev/null | grep -q .; then
+                path_ok=1
+            fi
+            if [[ "$path_ok" -ne 1 ]]; then
+                log_error "非可识别的 Compose 项目目录（不在 compose 根目录下、无 compose 文件、无对应容器），拒绝删除：$target_dir"
+                break_end
+                continue
+            fi
+            echo -e "${gl_lv}路径校验通过${gl_bai}（目标目录：${target_dir}，非软链、非挂载点、非受保护路径）"
+            local confirm_rc99=0
+            mf_confirm_danger "彻底清理 Compose 项目并永久删除项目目录（含目录内数据）" "$target_dir" || confirm_rc99=$?
+            if [[ "$confirm_rc99" -ne 0 ]]; then
+                mf_compose_clean_cancel_tip "$confirm_rc99"
                 continue
             fi
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            mf_compose_exec down --rmi all --remove-orphans && docker system prune -af --volumes
-            echo -e "${gl_lv}✓ Compose容器、网络、卷已清理${gl_bai}"
 
-            local parent_dir
-            parent_dir=$(dirname "${target_dir}")
-            cd "${parent_dir}" || {
-                log_error "无法切换到上级目录 ${parent_dir}"
-                read -r
-                echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-                break_end
-            }
+            # ===== 第一步：先停应用 + docker compose down + 项目资源清理（必须在删目录之前，compose 依赖目录内文件） =====
+            local real_proj images_before down_rc=0 cf99=""
+            real_proj=$(mf_compose_project_real "$project_name" "$current_dir")
+            log_info "目标项目目录：${target_dir}（Compose 项目名：${real_proj}）"
+            images_before=$(mf_compose_project_images "$real_proj" "$target_dir")
+            mf_compose_pre_stop "$real_proj" "$target_dir"
+            cf99=$(mf_compose_file "$target_dir" 2>/dev/null) || cf99=""
+            if [[ -n "$cf99" ]]; then
+                log_info "执行 docker compose down --rmi all --remove-orphans -v"
+                mf_compose_exec_in "$target_dir" "$real_proj" down --rmi all --remove-orphans -v || down_rc=$?
+            else
+                log_warn "未找到 compose 配置文件，改用项目标签直接清理本项目容器、网络、镜像与卷"
+                down_rc=1
+            fi
+            if [[ "$down_rc" -eq 0 ]]; then
+                log_ok "docker compose down 已执行完成"
+            else
+                log_warn "docker compose down 未完全成功（返回码 ${down_rc}），继续兜底清理本项目残留资源后再删目录"
+            fi
+            mf_compose_remove_leftover_containers "$real_proj" "$target_dir"
+            mf_compose_remove_project_networks "$real_proj"
+            mf_compose_remove_project_volumes "$real_proj"
+            log_ok "本项目数据卷清理：移除 ${MF_CLEAN_VOL_REMOVED} 个，未删/占用 ${MF_CLEAN_VOL_FAILED} 个"
+            mf_compose_remove_project_images "$images_before"
+            log_ok "本项目镜像清理：移除 ${MF_CLEAN_IMG_REMOVED} 个，保留/未删 ${MF_CLEAN_IMG_KEPT} 个"
 
+            # ===== 第二步：切换到安全目录后删除项目目录（避免进程 cwd 留在已删除目录里） =====
+            if ! cd "$target_parent" 2>/dev/null; then
+                cd / 2>/dev/null || true
+            fi
+            echo -e ""
             echo -e "${gl_huang}正在删除项目目录：${target_dir}${gl_bai}"
-            rm -rf "${target_dir}"
-            echo -e "${gl_lv}✓ 项目目录已彻底删除${gl_bai}"
+            local rm_rc=0
+            rm -rf -- "$target_dir" || rm_rc=$?
+            if [[ "$rm_rc" -ne 0 ]]; then
+                log_error "删除项目目录失败（rm 返回码 ${rm_rc}）：$target_dir"
+            else
+                log_ok "已执行删除项目目录：$target_dir"
+            fi
+
+            # ===== 第三步：最后统一复核结果，绝不把残留报成成功 =====
+            echo -e ""
+            echo -e "${gl_bai}开始复核 99 彻底清理结果...${gl_bai}"
+            local verify_fail="" dir_left=0 ctr_left=0 net_left=0 vol_left=0 img_left=0
+            if [[ -e "$target_dir" || -L "$target_dir" ]]; then
+                dir_left=1
+                verify_fail="项目目录仍存在：${target_dir}"
+            fi
+            if ! mf_compose_confirm_gone "$real_proj" "$target_dir" 6; then
+                ctr_left=$(mf_compose_project_container_ids "$real_proj" "$target_dir" 2>/dev/null | awk 'NF' | wc -l)
+                verify_fail="${verify_fail}${verify_fail:+；}仍有 ${ctr_left} 个本项目容器（疑似被 fnOS dockermgr / 应用中心自动拉起）"
+            fi
+            net_left=$(mf_compose_project_networks "$real_proj" 2>/dev/null | awk 'NF' | wc -l)
+            vol_left=$(mf_compose_project_volumes "$real_proj" 2>/dev/null | awk 'NF' | wc -l)
+            local rem_imgs99
+            rem_imgs99=$(mf_compose_images_remaining "$images_before")
+            img_left=$(printf '%s\n' "$rem_imgs99" | awk 'NF' | wc -l)
+            [[ "$net_left" -gt 0 ]] && verify_fail="${verify_fail}${verify_fail:+；}仍有 ${net_left} 个本项目网络未删"
+            [[ "$vol_left" -gt 0 ]] && verify_fail="${verify_fail}${verify_fail:+；}仍有 ${vol_left} 个本项目数据卷未删"
+            [[ "$img_left" -gt 0 ]] && verify_fail="${verify_fail}${verify_fail:+；}仍有 ${img_left} 个本项目镜像未删（可能被其它容器共享）"
+
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            return 0
+            log_info "复核明细：目录存在=$([[ $dir_left -eq 1 ]] && echo 是 || echo 否) · 残留容器=${ctr_left} · 残留网络=${net_left} · 残留项目卷=${vol_left} · 残留镜像=${img_left}"
+            if [[ -n "$verify_fail" ]]; then
+                log_warn "99 未完全清理：${verify_fail}"
+                if [[ "$ctr_left" -gt 0 ]]; then
+                    log_warn "有容器被外部管理器拉起时，请先在 fnOS 应用中心停用该应用/关闭守护后重试"
+                fi
+            else
+                log_ok "复核通过：项目目录、容器、网络、镜像与项目卷均已清理"
+            fi
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            if [[ "$dir_left" -eq 0 ]]; then
+                # 项目目录已经没了，返回上级项目列表，避免停留在已删除项目菜单里
+                break_end
+                return 0
+            fi
+            # 目录仍在（删除失败），回到该项目目录并刷新菜单
+            cd "$target_dir" 2>/dev/null || true
+            break_end
             ;;
+
         0) cancel_return; break ;;
         00 | 000 | 0000) exit_script ;;
         *) handle_invalid_input ;;
