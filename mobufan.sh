@@ -1,5 +1,5 @@
 #!/bin/bash
-sh_v="3.5.8"
+sh_v="3.5.10"
 
 # ===== 统一退出码常量（E01）=====
 readonly MF_EXIT_OK=0
@@ -64510,18 +64510,143 @@ mf_ssl_days_left() {
 }
 
 # 列出 /etc/letsencrypt/live 下证书及剩余天数
+# 统一 CA 名称归一化（Certbot renewal server 与 acme.sh Le_API / DEFAULT_ACME_SERVER 共用）
+mf_ssl_ca_name() {
+    local raw="$1"
+    case "$raw" in
+    '')                                                                         return 0 ;;
+    *acme-v02.api.letsencrypt.org*|*acme-v01.api.letsencrypt.org*|letsencrypt|letsencrypt.org|\
+    *acme.letsencrypt.org*)                                                     printf '%s' "Let's Encrypt" ;;
+    *acme-staging*|letsencrypt_test)                                            printf '%s' "Let's Encrypt (Staging)" ;;
+    *acme.zerossl.com*|zerossl)                                                 printf '%s' "ZeroSSL" ;;
+    *api.buypass.com*|buypass)                                                  printf '%s' "Buypass" ;;
+    *api.ssl.com*|ssl.com)                                                      printf '%s' "SSL.com" ;;
+    *acme.trustid.cn*|trustid)                                                  printf '%s' "TrustID" ;;
+    *googleapis.com*|googletest|google)                                         printf '%s' "Google Trust Services" ;;
+    *)                                                                          printf '%s' "$raw" ;;
+    esac
+}
+
+# 统一 CA 汇总展示：单 CA 显示名称、多 CA 显示「多 CA 混用 (A / B)」、无配置显示默认
+mf_ssl_ca_summary() {
+    local list="$1" name out="" seen=$'\n' count=0 line
+    while IFS= read -r line; do
+        [[ -n "$line" ]] || continue
+        name=$(mf_ssl_ca_name "$line")
+        [[ -n "$name" ]] || continue
+        case "$seen" in *$'\n'"$name"$'\n'*) continue ;; esac
+        seen+="$name"$'\n'
+        out="${out:+$out / }$name"
+        count=$((count + 1))
+    done <<< "$list"
+    if (( count > 1 )); then
+        printf '%s' "多 CA 混用 (${out})"
+    elif (( count == 1 )); then
+        printf '%s' "$out"
+    else
+        printf '%s' "默认 (Let's Encrypt)"
+    fi
+}
+
+# acme.sh 账户凭据键 → DNS 插件名映射（未收录的 *_Key / *_Token 等按前缀回退）
+mf_ssl_acme_dns_plugin_name() {
+    local key="$1" prefix
+    case "$key" in
+    CF_Key|CF_Token)                        printf '%s' "dns-cloudflare" ;;
+    Ali_Key|Ali_Secret)                     printf '%s' "dns-alidns" ;;
+    DP_Id|DP_Key)                           printf '%s' "dns-dnspod" ;;
+    AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY) printf '%s' "dns-route53" ;;
+    Tencent_SecretId|Tencent_SecretKey)     printf '%s' "dns-tencent" ;;
+    GANDI_V5_API_KEY)                       printf '%s' "dns-gandi" ;;
+    GODADDY_API_KEY|GODADDY_API_SECRET)     printf '%s' "dns-godaddy" ;;
+    HETZNER_API_KEY)                        printf '%s' "dns-hetzner" ;;
+    NAMEDOTCOM_API_KEY)                     printf '%s' "dns-namecom" ;;
+    *_Key|*_Token|*_API_KEY|*_Secret|*_SecretKey|*_SecretId|*_PASSWORD)
+        prefix=$(printf '%s' "${key%%_*}" | tr '[:upper:]' '[:lower:]')
+        printf '%s' "dns-${prefix}" ;;
+    *)                                      return 1 ;;
+    esac
+}
+
+# 统一 DNS 插件探测：certbot 取 plugins 输出中的 dns-*，acme.sh 取 account.conf 已配置凭据
+mf_ssl_dns_plugins() {
+    local client="$1" conf="" key="" name="" seen=$'\n' out="" raw
+    local -a mapped=()
+    if [[ "$client" == "certbot" ]]; then
+        command -v certbot &>/dev/null || return 0
+        raw=$(certbot plugins 2>/dev/null | awk '
+            $1 == "Name:" && $2 ~ /^dns-/ { print $2 }
+            $1 ~ /^\*dns-/ { print substr($1, 2) }
+        ' | sort -u)
+    else
+        conf="$HOME/.acme.sh/account.conf"
+        [[ -f "$conf" ]] || return 0
+        raw=$(grep -E '^[A-Za-z0-9_]+=' "$conf" 2>/dev/null | cut -d= -f1 | sort -u)
+        while IFS= read -r key; do
+            [[ -n "$key" ]] || continue
+            name=$(mf_ssl_acme_dns_plugin_name "$key") || continue
+            mapped+=("$name")
+        done <<< "$raw"
+        (( ${#mapped[@]} )) || return 0
+        raw=$(printf '%s\n' "${mapped[@]}" | sort -u)
+    fi
+    while IFS= read -r name; do
+        [[ -n "$name" ]] || continue
+        case "$seen" in *$'\n'"$name"$'\n'*) continue ;; esac
+        seen+="$name"$'\n'
+        out="${out:+$out / }$name"
+    done <<< "$raw"
+    printf '%s' "$out"
+}
+
+# 状态面板统一字段行（中文按显示宽度补齐到 20 列，N50）
+mf_ssl_status_row() {
+    local label="$1" value="$2" pad
+    [[ -z "$value" ]] && { printf "%s%s%s\n" "$gl_bai" "$label" "$gl_bai"; return 0; }
+    case "$label" in
+    "客户端：")       pad=12 ;;
+    "安装路径：")     pad=10 ;;
+    "DNS插件：")      pad=11 ;;
+    "CF凭据：")       pad=12 ;;
+    "默认CA：")       pad=12 ;;
+    "自动续签：")     pad=10 ;;
+    "续期自动重载：") pad=6 ;;
+    "证书清单：")     pad=10 ;;
+    *)                pad=6 ;;
+    esac
+    printf "%s%s%*s%s%s\n" "$gl_bai" "$label" "$pad" "" "$value" "$gl_bai"
+}
+
+# 统一证书清单行渲染（列宽 28，绿>15、黄<=15、红已过期）
+mf_ssl_cert_status_line() {
+    local disp="$1" cert="$2" days end_iso color
+    [[ -f "$cert" ]] || return 1
+    end_iso=$(date -d "$(openssl x509 -enddate -noout -in "$cert" 2>/dev/null | cut -d= -f2)" +%Y-%m-%d 2>/dev/null)
+    if days=$(mf_ssl_days_left "$cert"); then
+        if (( days < 0 )); then
+            color="$gl_hong"
+            printf "%s%-28s\t%s已过期 %s 天%s\t%s%s%s\n" "$gl_bai" "$disp" "$color" "${days#-}" "$gl_bai" "$gl_hui" "${end_iso:-未知}" "$gl_bai"
+        elif (( days <= 15 )); then
+            color="$gl_huang"
+            printf "%s%-28s\t%s剩余 %s 天%s\t%s%s%s\n" "$gl_bai" "$disp" "$color" "$days" "$gl_bai" "$gl_hui" "${end_iso:-未知}" "$gl_bai"
+        else
+            color="$gl_lv"
+            printf "%s%-28s\t%s剩余 %s 天%s\t%s%s%s\n" "$gl_bai" "$disp" "$color" "$days" "$gl_bai" "$gl_hui" "${end_iso:-未知}" "$gl_bai"
+        fi
+    else
+        printf "%s%-28s\t到期未知\t%s%s%s\n" "$gl_bai" "$disp" "$gl_hui" "$cert" "$gl_bai"
+    fi
+    return 0
+}
+
 mf_letsencrypt_cert_list() {
     [[ -d /etc/letsencrypt/live ]] || { log_info "未找到 /etc/letsencrypt/live，尚无 Certbot 证书"; return 0; }
-    local d cert days found=0
+    local d cert found=0
     for d in /etc/letsencrypt/live/*; do
         [[ -d "$d" && -f "$d/fullchain.pem" ]] || continue
         found=1
         cert="$d/fullchain.pem"
-        if days=$(mf_ssl_days_left "$cert"); then
-            printf "%s%-28s\t剩余 %s 天%s\n" "$gl_bai" "$(basename "$d")" "$days" "$gl_bai"
-        else
-            printf "%s%-28s\t到期时间未知%s\n" "$gl_bai" "$(basename "$d")" "$gl_bai"
-        fi
+        mf_ssl_cert_status_line "$(basename "$d")" "$cert"
     done
     [[ "$found" -eq 1 ]] || log_info "/etc/letsencrypt/live 下暂无证书"
 }
@@ -64760,59 +64885,68 @@ mf_ssl_cert_dir_menu() {
 
 # ===== Certbot 子面板 =====
 
+# 统一状态骨架（方案 A）：客户端/安装路径/DNS插件/CF凭据/默认CA/自动续签/续期自动重载/证书清单
 mf_certbot_status() {
+    local certbot_bin="—" plugin="${gl_hui}未配置 DNS API${gl_bai}" cf="—" ca="" auto_renew reload_status
+    local hook_dir="${MF_LE_HOOK_DIR:-/etc/letsencrypt/renewal-hooks/deploy}"
+    local renewal_dir="${MF_LE_RENEWAL_DIR:-/etc/letsencrypt/renewal}"
+    local hook_new="$hook_dir/99-mobufan-nginx.sh"
+    local hook_ok=0 hook_any=0 timer_ok=0 cron_ok=0 src="" perm ca_val dns_list
     echo -e "${gl_huang}>>> 当前状态${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     if command -v certbot &>/dev/null; then
-        echo -e "${gl_bai}Certbot：${gl_lv}已安装${gl_bai}  $(certbot --version 2>/dev/null | head -n1)"
-        if certbot plugins 2>/dev/null | grep -q 'dns-cloudflare'; then
-            echo -e "${gl_bai}DNS插件：${gl_lv}dns-cloudflare 可用${gl_bai}"
-        else
-            echo -e "${gl_bai}DNS插件：${gl_hong}未检测到 dns-cloudflare${gl_bai}"
-        fi
-    else
-        echo -e "${gl_bai}Certbot：${gl_hong}未安装${gl_bai}  ${gl_huang}按 1 安装${gl_bai}"
+        certbot_bin="$(command -v certbot)"
+        dns_list=$(mf_ssl_dns_plugins certbot)
+        [[ -n "$dns_list" ]] && plugin="${gl_lv}${dns_list} 可用${gl_bai}"
     fi
+    if compgen -G "$renewal_dir/*.conf" >/dev/null 2>&1; then
+        ca_val=$(grep -h '^server *= *' "$renewal_dir"/*.conf 2>/dev/null | sed 's/^server *= *//' | tr -d '\047"' | sort -u)
+    fi
+    ca=$(mf_ssl_ca_summary "${ca_val:-}")
     if [[ -f /etc/letsencrypt/cloudflare.ini ]]; then
-        local perm
         perm=$(stat -c %a /etc/letsencrypt/cloudflare.ini 2>/dev/null || echo "?")
         if [[ "$perm" == "600" ]]; then
-            echo -e "${gl_bai}CF凭据：${gl_lv}已配置${gl_bai} (/etc/letsencrypt/cloudflare.ini，权限 600)"
+            cf="${gl_lv}已配置${gl_bai} (/etc/letsencrypt/cloudflare.ini，权限 600)"
         else
-            echo -e "${gl_bai}CF凭据：${gl_hong}已配置但权限为 ${perm}${gl_bai} (应为 600)"
+            cf="${gl_hong}已配置但权限为 ${perm}${gl_bai} (应为 600)"
         fi
     else
-        echo -e "${gl_bai}CF凭据：${gl_huang}未配置${gl_bai} (按 2 写入 Cloudflare API Token)"
+        cf="${gl_huang}未配置${gl_bai} (按 2 写入 Cloudflare API Token)"
     fi
-    local hook_dir="${MF_LE_HOOK_DIR:-/etc/letsencrypt/renewal-hooks/deploy}"
-    local hook_new="$hook_dir/99-mobufan-nginx.sh"
-    local hook_ok=0 hook_any=0 timer_ok=0 cron_ok=0 src=""
-    if [[ -f "$hook_new" ]] && grep -q 'nginx -t' "$hook_new" 2>/dev/null; then
-        hook_ok=1
-    fi
-    if compgen -G "$hook_dir/*" >/dev/null 2>&1; then
-        hook_any=1
-    fi
-    if systemctl list-unit-files certbot.timer &>/dev/null \
-        && systemctl list-unit-files certbot.timer 2>/dev/null | grep -q '^certbot\.timer'; then
+    [[ -f "$hook_new" ]] && grep -q 'nginx -t' "$hook_new" 2>/dev/null && hook_ok=1
+    compgen -G "$hook_dir/*" >/dev/null 2>&1 && hook_any=1
+    if command -v systemctl &>/dev/null && systemctl list-unit-files certbot.timer 2>/dev/null | grep -q '^certbot\.timer'; then
         timer_ok=1
     fi
     if crontab -l 2>/dev/null | grep -qF 'certbot renew'; then
         cron_ok=1
     fi
-    if (( timer_ok )) || (( cron_ok )); then
-        (( timer_ok )) && src="certbot.timer"
-        (( cron_ok )) && src="${src:+$src + 每日 cron}"
-        if (( hook_ok )); then
-            echo -e "${gl_bai}自动续签：${gl_lv}已配置${gl_bai} (${src}；续期后先检测再重载)"
-        elif (( hook_any )); then
-            echo -e "${gl_bai}自动续签：${gl_lv}已配置${gl_bai} (${src}) ${gl_huang}续期钩子缺配置检测，按 7 重建${gl_bai}"
-        else
-            echo -e "${gl_bai}自动续签：${gl_lv}已配置${gl_bai} (${src}) ${gl_huang}续期后不重载，按 7 配置${gl_bai}"
-        fi
+    if (( timer_ok )); then src="certbot.timer"; fi
+    if (( cron_ok )); then src="${src:+$src + 每日 cron}"; src="${src:-每日 cron}"; fi
+    if (( timer_ok || cron_ok )); then
+        auto_renew="${gl_lv}已配置${gl_bai} (${src})"
     else
-        echo -e "${gl_bai}自动续签：${gl_huang}未配置${gl_bai} (按 7 配置)"
+        auto_renew="${gl_huang}未配置${gl_bai} (按 7 配置)"
     fi
+    if (( hook_ok )); then
+        reload_status="${gl_lv}已配置${gl_bai} (续期后先检测再重载)"
+    elif (( hook_any )); then
+        reload_status="${gl_huang}部分配置${gl_bai} (续期钩子缺配置检测，按 7 重建)"
+    else
+        reload_status="${gl_huang}未配置${gl_bai} (按 7 配置续期后重载)"
+    fi
+    if command -v certbot &>/dev/null; then
+        mf_ssl_status_row "客户端：" "${gl_lv}已安装${gl_bai}  $(certbot --version 2>/dev/null | head -n1)"
+    else
+        mf_ssl_status_row "客户端：" "${gl_hong}未安装${gl_bai}  ${gl_huang}按 1 安装${gl_bai}"
+    fi
+    mf_ssl_status_row "安装路径：" "${gl_huang}${certbot_bin}${gl_bai}"
+    mf_ssl_status_row "DNS插件：" "$plugin"
+    mf_ssl_status_row "CF凭据：" "$cf"
+    mf_ssl_status_row "默认CA：" "${gl_huang}${ca}${gl_bai}"
+    mf_ssl_status_row "自动续签：" "$auto_renew"
+    mf_ssl_status_row "续期自动重载：" "$reload_status"
+    mf_ssl_status_row "证书清单：" ""
     mf_letsencrypt_cert_list
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 }
@@ -65054,7 +65188,7 @@ mf_certbot_menu() {
 
 # 列出 acme.sh 已签发证书的剩余天数与到期日期（绿>15、黄<=15、红已过期）
 mf_acme_cert_list_days() {
-    local dir="$HOME/.acme.sh" entry name disp paths cert days end_iso found=0 color
+    local dir="$HOME/.acme.sh" entry name disp paths cert found=0
     [[ -d "$dir" ]] || { log_info "未找到 $dir，尚无 acme.sh 证书"; return 0; }
     for entry in "$dir"/*; do
         [[ -d "$entry" ]] || continue
@@ -65068,65 +65202,62 @@ mf_acme_cert_list_days() {
         [[ -f "$cert" ]] || continue
         found=1
         disp=$(mf_ssl_display_name "$cert" "${name%_ecc}")
-        end_iso=$(date -d "$(openssl x509 -enddate -noout -in "$cert" 2>/dev/null | cut -d= -f2)" +%Y-%m-%d 2>/dev/null)
-        if days=$(mf_ssl_days_left "$cert"); then
-            if (( days < 0 )); then
-                color="$gl_hong"
-                printf "%s%-24s\t%s已过期 %s 天%s\t%s%s%s\n" "$gl_bai" "$disp" "$color" "${days#-}" "$gl_bai" "$gl_hui" "${end_iso:-未知}" "$gl_bai"
-            elif (( days <= 15 )); then
-                color="$gl_huang"
-                printf "%s%-24s\t%s剩余 %s 天%s\t%s%s%s\n" "$gl_bai" "$disp" "$color" "$days" "$gl_bai" "$gl_hui" "${end_iso:-未知}" "$gl_bai"
-            else
-                color="$gl_lv"
-                printf "%s%-24s\t%s剩余 %s 天%s\t%s%s%s\n" "$gl_bai" "$disp" "$color" "$days" "$gl_bai" "$gl_hui" "${end_iso:-未知}" "$gl_bai"
-            fi
-        else
-            printf "%s%-24s\t到期未知\t%s%s%s\n" "$gl_bai" "$disp" "$gl_hui" "${cert}" "$gl_bai"
-        fi
+        mf_ssl_cert_status_line "$disp" "$cert"
     done
     (( found == 1 )) || log_info "$dir 下暂无可识别的证书"
     return 0
 }
 
 mf_acme_status() {
-    local acme_bin
+    local acme_bin="" plugin="${gl_hui}未配置 DNS API${gl_bai}" cf="${gl_huang}未配置${gl_bai} (按 2 写入 CF_Key / CF_Email)" ca="" auto_renew reload_status
+    local perm inst=0 cf_conf ca_val="" api_val dns_list
     echo -e "${gl_huang}>>> 当前状态${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     if acme_bin=$(mf_acme_bin); then
-        echo -e "${gl_bai}acme.sh：${gl_lv}已安装${gl_bai}  $("$acme_bin" --version 2>/dev/null | head -n1)"
-        echo -e "${gl_bai}安装路径：${gl_huang}${acme_bin}${gl_bai}"
+        dns_list=$(mf_ssl_dns_plugins acme)
+        [[ -n "$dns_list" ]] && plugin="${gl_lv}${dns_list} 可用${gl_bai}"
         if [[ -f "$HOME/.acme.sh/account.conf" ]]; then
             if grep -q '^CF_Key=' "$HOME/.acme.sh/account.conf" 2>/dev/null; then
-                echo -e "${gl_bai}CF API凭据：${gl_lv}已配置${gl_bai} (权限 $(stat -c %a "$HOME/.acme.sh/account.conf" 2>/dev/null || echo '?'))"
+                perm=$(stat -c %a "$HOME/.acme.sh/account.conf" 2>/dev/null || echo "?")
+                cf="${gl_lv}已配置${gl_bai} ($HOME/.acme.sh/account.conf，权限 ${perm})"
+                [[ "$perm" == "600" ]] || cf="${gl_hong}已配置但权限为 ${perm}${gl_bai} (应为 600)"
             else
-                echo -e "${gl_bai}CF API凭据：${gl_huang}未配置${gl_bai} (按 2 写入 CF_Key / CF_Email)"
+                cf="${gl_huang}未配置${gl_bai} (按 2 写入 CF_Key / CF_Email)"
+                [[ -n "$dns_list" ]] && cf="${gl_huang}未配置${gl_bai} (当前使用 ${dns_list})"
             fi
-            local ca
-            ca=$(grep '^DEFAULT_ACME_SERVER=' "$HOME/.acme.sh/account.conf" 2>/dev/null | tail -n1 | cut -d= -f2- | tr -d '\047')
-            echo -e "${gl_bai}默认CA：${gl_huang}${ca:-默认(Let us Encrypt)}${gl_bai}"
-        else
-            echo -e "${gl_bai}CF API凭据：${gl_huang}未配置${gl_bai}"
         fi
-        echo -e "${gl_bai}已管理证书：${gl_huang}$("$acme_bin" --list 2>/dev/null | tail -n +2 | grep -c '^[^[:space:]]' || echo 0)${gl_bai}"
-        mf_acme_cert_list_days
-        local cf inst=0
-        for cf in "$HOME"/.acme.sh/*/*.conf; do
-            [[ -f "$cf" ]] || continue
-            grep -q '^Le_ReloadCmd=' "$cf" 2>/dev/null && inst=$((inst + 1))
+        for cf_conf in "$HOME"/.acme.sh/*/*.conf; do
+            [[ -f "$cf_conf" ]] || continue
+            grep -q '^Le_ReloadCmd=' "$cf_conf" 2>/dev/null && inst=$((inst + 1))
+            api_val=$(grep -m1 '^Le_API=' "$cf_conf" 2>/dev/null | cut -d= -f2- | tr -d '\047"')
+            [[ -n "$api_val" ]] && ca_val+="$api_val"$'\n'
         done
-        if (( inst > 0 )); then
-            echo -e "${gl_bai}续期自动刷新：${gl_lv}已配置${gl_bai} (${inst} 张证书已注册 install-cert)"
-        else
-            echo -e "${gl_bai}续期自动刷新：${gl_huang}未配置${gl_bai} (按 12 证书加固，续期自动写入并重载)"
-        fi
-    else
-        echo -e "${gl_bai}acme.sh：${gl_hong}未安装${gl_bai}  ${gl_huang}按 1 安装${gl_bai}"
+        [[ -n "$ca_val" ]] || ca_val=$(grep '^DEFAULT_ACME_SERVER=' "$HOME/.acme.sh/account.conf" 2>/dev/null | tail -n1 | cut -d= -f2- | tr -d '\047"')
     fi
+    ca=$(mf_ssl_ca_summary "${ca_val:-}")
     if crontab -l 2>/dev/null | grep -qE 'acme\.sh.*--cron'; then
-        echo -e "${gl_bai}自动续签：${gl_lv}已配置${gl_bai}"
+        auto_renew="${gl_lv}已配置${gl_bai} (每日 cron)"
     else
-        echo -e "${gl_bai}自动续签：${gl_huang}未配置${gl_bai} (按 7 配置，或 acme.sh --upgrade --auto-upgrade 恢复)"
+        auto_renew="${gl_huang}未配置${gl_bai} (按 7 配置，或 acme.sh --upgrade --auto-upgrade 恢复)"
     fi
+    if (( inst > 0 )); then
+        reload_status="${gl_lv}已配置${gl_bai} (${inst} 张证书已注册 install-cert)"
+    else
+        reload_status="${gl_huang}未配置${gl_bai} (按 12 证书加固，续期自动写入并重载)"
+    fi
+    if [[ -n "$acme_bin" ]]; then
+        mf_ssl_status_row "客户端：" "${gl_lv}已安装${gl_bai}  $("$acme_bin" --version 2>/dev/null | head -n1)"
+    else
+        mf_ssl_status_row "客户端：" "${gl_hong}未安装${gl_bai}  ${gl_huang}按 1 安装${gl_bai}"
+    fi
+    mf_ssl_status_row "安装路径：" "${gl_huang}${acme_bin:-—}${gl_bai}"
+    mf_ssl_status_row "DNS插件：" "$plugin"
+    mf_ssl_status_row "CF凭据：" "$cf"
+    mf_ssl_status_row "默认CA：" "${gl_huang}${ca}${gl_bai}"
+    mf_ssl_status_row "自动续签：" "$auto_renew"
+    mf_ssl_status_row "续期自动重载：" "$reload_status"
+    mf_ssl_status_row "证书清单：" ""
+    [[ -n "$acme_bin" ]] && mf_acme_cert_list_days
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 }
 
