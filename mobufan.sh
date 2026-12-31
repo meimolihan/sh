@@ -1,5 +1,5 @@
 #!/bin/bash
-sh_v="3.6.0"
+sh_v="3.6.4"
 
 # ===== 统一退出码常量（E01）=====
 readonly MF_EXIT_OK=0
@@ -52207,13 +52207,12 @@ show_compose_project_menu() {
 # 打印当前目录 docker-compose.yml 里第一个 "HOST:PORT" 映射，
 # 并拼接成完整内网访问链接
 show_inner_url() {
-    local yml="docker-compose.yml"
-    [[ -f "$yml" ]] || {
-        echo -e "服务访问链接：未找到 $yml"
+    local yml port ip
+    yml=$(mf_compose_file "${1:-.}" 2>/dev/null) || {
+        printf "%s%s%s\n" "$gl_bai" "$(mf_pad "内网访问:" 13)" "${gl_hui}未找到 compose 文件${gl_bai}"
         return 1
     }
 
-    local port
     port=$(awk '
     match($0, /-[[:space:]]*"?([0-9]+):[0-9]+/) {
       split(substr($0, RSTART, RLENGTH), a, /:/);
@@ -52222,13 +52221,12 @@ show_inner_url() {
     }' "$yml")
 
     [[ -z $port ]] && {
-        echo -e "服务访问链接：未检测到 http 端口映射"
+        printf "%s%s%s\n" "$gl_bai" "$(mf_pad "内网访问:" 13)" "${gl_hui}未检测到端口映射${gl_bai}"
         return 2
     }
 
-    local ip
-    ip=$(hostname -I | awk '{print $1}')
-    echo -e "${gl_bai}服务访问链接：${gl_lv}http://${ip}:${port}${gl_bai}"
+    ip=$(hostname -I 2>/dev/null | awk '{print $1}')
+    printf "%s%s%s\n" "$gl_bai" "$(mf_pad "内网访问:" 13)" "${gl_lv}http://${ip}:${port}${gl_bai}"
 }
 
 # 解析 compose 文件首个 HOST:PORT 映射，输出：内网IP 端口（与 show_inner_url 同源）
@@ -53020,9 +53018,423 @@ show_compose_status() {
     '
 }
 
+# ===== Compose 项目公共探测层（v3.6.0）=====
+
+# Compose 配置文件探测：docker-compose.yml > docker-compose.yaml > compose.yml > compose.yaml
+mf_compose_file() {
+    local dir="${1:-.}" f
+    [[ -d "$dir" ]] || dir="."
+    for f in docker-compose.yml docker-compose.yaml compose.yml compose.yaml; do
+        [[ -f "$dir/$f" ]] && { printf '%s' "$dir/$f"; return 0; }
+    done
+    return 1
+}
+
+# compose 文件内的服务名列表（services 下第一层键）
+mf_compose_services() {
+    local file="${1:-}" out=""
+    [[ -f "$file" ]] || return 1
+    out=$(awk '
+        /^services:/ {in_svc=1; first=""; next}
+        in_svc && /^[^ \t#]/ {in_svc=0}
+        in_svc && !/^[ \t]*#/ && /:[[:space:]]*$/ {
+            if (match($0, /^[ \t]+/)) { indent = RLENGTH } else { indent = 0 }
+            if (first == "") { first = indent }
+            if (indent == first) {
+                name = $0
+                sub(/^[ \t]+/, "", name)
+                sub(/:[[:space:]]*$/, "", name)
+                print name
+            }
+        }
+    ' "$file")
+    [[ -n "$out" ]] || return 1
+    printf '%s\n' "$out"
+}
+
+# 项目容器清单：容器名|服务名|镜像|状态|状态详情
+mf_compose_containers() {
+    local proj="${1:-}" dir="${2:-}" fmt out=""
+    fmt='{{.Names}}|{{.Label "com.docker.compose.service"}}|{{.Image}}|{{.State}}|{{.Status}}'
+    out=$(docker ps -a --filter "label=com.docker.compose.project=$proj" --format "$fmt" 2>/dev/null)
+    if [[ -z "$out" && -n "$dir" ]]; then
+        out=$(docker ps -a --filter "label=com.docker.compose.project.working_dir=$dir" --format "$fmt" 2>/dev/null)
+    fi
+    [[ -n "$out" ]] || return 1
+    printf '%s\n' "$out"
+}
+
+# 主容器名：优先运行中的第一个，其次任意一个
+mf_compose_main_container() {
+    local proj="${1:-}" dir="${2:-}" first="" name svc img state status
+    while IFS='|' read -r name svc img state status; do
+        [[ -n "$name" ]] || continue
+        if [[ "$state" == "running" ]]; then
+            printf '%s' "$name"
+            return 0
+        fi
+        [[ -z "$first" ]] && first="$name"
+    done < <(mf_compose_containers "$proj" "$dir" 2>/dev/null)
+    if [[ -n "$first" ]]; then
+        printf '%s' "$first"
+        return 0
+    fi
+    return 1
+}
+
+# 按服务名取真实容器名（Compose v2 容器名含服务名与序号，不能直接用服务名 inspect）
+mf_compose_service_container() {
+    local proj="${1:-}" dir="${2:-}" svc="${3:-}" name s_svc img state status
+    [[ -n "$svc" ]] || return 1
+    while IFS='|' read -r name s_svc img state status; do
+        [[ -n "$name" ]] || continue
+        if [[ "$s_svc" == "$svc" ]]; then
+            printf '%s' "$name"
+            return 0
+        fi
+    done < <(mf_compose_containers "$proj" "$dir" 2>/dev/null)
+    return 1
+}
+
+# 只修改指定服务的 restart 行（其余服务不受影响）；服务未声明时在该服务块末尾追加
+mf_compose_set_restart_policy() {
+    local file="${1:-}" svc="${2:-}" policy="${3:-}" tmp
+    [[ -f "$file" ]] || return 1
+    [[ -n "$svc" && -n "$policy" ]] || return 1
+    cp -p "$file" "${file}.bak.$(date +%Y%m%d_%H%M%S)" 2>/dev/null
+    tmp=$(mktemp) || return 1
+    if awk -v svc="$svc" -v pol="$policy" '
+        function pad(n) { s = ""; while (length(s) < n) s = s " "; return s }
+        BEGIN { insvc = 0; svc_ind = -1; cur = ""; done = 0; child = -1 }
+        {
+            line = $0
+            if (line ~ /^[[:space:]]*$/ || line ~ /^[[:space:]]*#/) { print line; next }
+            if (line ~ /^[^[:space:]]/) {
+                if (!done && cur == svc) { printf "%srestart: %s\n", pad(child >= 0 ? child : svc_ind + 2), pol; done = 1 }
+                insvc = (line ~ /^services:[[:space:]]*$/)
+                svc_ind = -1; cur = ""; child = -1
+                print line
+                next
+            }
+            if (!insvc) { print line; next }
+            ind = match(line, /^[[:space:]]+/)
+            ind = (ind > 0) ? RLENGTH : 0
+            body = line
+            sub(/^[[:space:]]+/, "", body)
+            if (svc_ind < 0 && body ~ /^[A-Za-z0-9_.-]+:[[:space:]]*$/) svc_ind = ind
+            if (svc_ind >= 0 && ind == svc_ind && body ~ /^[A-Za-z0-9_.-]+:[[:space:]]*$/) {
+                if (!done && cur == svc) { printf "%srestart: %s\n", pad(child >= 0 ? child : svc_ind + 2), pol; done = 1 }
+                cur = body
+                sub(/:.*$/, "", cur)
+                child = -1
+                print line
+                next
+            }
+            if (cur == svc) {
+                if (child < 0) child = ind
+                if (!done && body ~ /^restart:/) { printf "%srestart: %s\n", pad(child), pol; done = 1; next }
+            }
+            print line
+        }
+        END { if (!done && cur == svc) printf "%srestart: %s\n", pad(child >= 0 ? child : svc_ind + 2), pol }
+    ' "$file" >"$tmp" 2>/dev/null; then
+        mv -f "$tmp" "$file"
+        return 0
+    fi
+    rm -f "$tmp"
+    return 1
+}
+
+# 项目镜像详情：服务|镜像|镜像ID|大小(MB)|创建时间
+mf_compose_image_info() {
+    local proj="${1:-}" dir="${2:-}" name svc img state status id size created mb
+    while IFS='|' read -r name svc img state status; do
+        [[ -n "$name" ]] || continue
+        [[ -n "$svc" ]] || svc="-"
+        id=$(docker inspect --format '{{.Image}}' "$name" 2>/dev/null | cut -c1-19)
+        size=$(docker image inspect --format '{{.Size}}' "$img" 2>/dev/null)
+        created=$(docker image inspect --format '{{.Created}}' "$img" 2>/dev/null | cut -d'T' -f1)
+        mb="未知"
+        if [[ "$size" =~ ^[0-9]+$ ]]; then
+            mb=$((size / 1024 / 1024))
+        fi
+        printf '%s|%s|%s|%s|%s\n' "$svc" "$img" "${id:-未知}" "${mb:-未知}" "${created:-未知}"
+    done < <(mf_compose_containers "$proj" "$dir" 2>/dev/null)
+    return 0
+}
+
+# 本地是否已有新镜像待重建（容器用的镜像 ID 与本地镜像 ID 不一致）
+mf_compose_image_pending() {
+    local proj="${1:-}" dir="${2:-}" name svc img state status cid lid
+    while IFS='|' read -r name svc img state status; do
+        [[ -n "$name" ]] || continue
+        cid=$(docker inspect --format '{{.Image}}' "$name" 2>/dev/null)
+        lid=$(docker image inspect --format '{{.Id}}' "$img" 2>/dev/null)
+        [[ -n "$cid" && -n "$lid" ]] || continue
+        if [[ "$cid" != "$lid" ]]; then
+            printf '%s' "$name"
+            return 0
+        fi
+    done < <(mf_compose_containers "$proj" "$dir" 2>/dev/null)
+    return 1
+}
+
+# 端口冲突检测：项目已发布端口是否被宿主机其他进程占用
+mf_compose_port_conflicts() {
+    local proj="${1:-}" dir="${2:-}" name svc img state status p
+    local -a ports=()
+    while IFS='|' read -r name svc img state status; do
+        [[ -n "$name" ]] || continue
+        while IFS= read -r p; do
+            [[ -n "$p" ]] && ports+=("$p")
+        done < <(docker port "$name" 2>/dev/null | sed -n 's/.*->\(.*\)$/\1/p' | cut -d/ -f1)
+    done < <(mf_compose_containers "$proj" "$dir" 2>/dev/null)
+    (( ${#ports[@]} )) || return 1
+    command -v ss &>/dev/null || return 2
+    local hit=0 port line proc
+    for port in "${ports[@]}"; do
+        [[ "$port" =~ ^[0-9]+$ ]] || continue
+        while IFS= read -r line; do
+            [[ -n "$line" ]] || continue
+            proc=$(printf '%s' "$line" | sed -n 's/.*users:((\"\([^\"]*\)\".*/\1/p')
+            [[ -z "$proc" ]] && proc="-"
+            case "$proc" in
+            docker-proxy | dockerd | *containerd*) continue ;;
+            esac
+            printf '端口 %s 已被 %s 占用\n' "$port" "$proc"
+            hit=1
+        done < <(ss -lntupH 2>/dev/null | awk -v p=":$port" 'index($4, p) && $4 ~ p"$"')
+    done
+    (( hit == 1 )) && return 0
+    return 1
+}
+
+# 导出项目配置备份到状态层（compose 文件 + .env 等附属文件）
+mf_compose_export_backup() {
+    local dir="${1:-}" file="${2:-}" base stamp dest tarball
+    [[ -d "$dir" ]] || return 1
+    base=$(basename "$dir")
+    dest="$MF_STATE_DIR/apps/compose-backups/$base"
+    stamp=$(date +%Y%m%d_%H%M%S)
+    mkdir -p "$dest" 2>/dev/null || { log_error "创建备份目录失败：$dest"; return 1; }
+    chmod 700 "$dest" 2>/dev/null
+    [[ -n "$file" && -f "$file" ]] && cp -p "$file" "$dest/" 2>/dev/null
+    local extra
+    for extra in .env .env.example; do
+        [[ -f "$dir/$extra" ]] && cp -p "$dir/$extra" "$dest/" 2>/dev/null
+    done
+    tarball="$MF_STATE_DIR/apps/compose-backups/${base}_${stamp}.tar.gz"
+    if tar -czf "$tarball" -C "$dest" . 2>/dev/null; then
+        printf '%s' "$tarball"
+        return 0
+    fi
+    log_error "打包备份失败"
+    return 1
+}
+
+# docker Status 文本转中文：Up 28 hours (healthy) → 运行 28 小时 · 健康
+mf_docker_status_cn() {
+    local raw="${1:-}" health="" txt="" code=""
+    [[ -n "$raw" ]] || { printf '%s' "未知"; return 0; }
+    # 健康状态只认结尾括号，避免把 Exited (0) / Restarting (1) 的重试码当成健康值
+    if [[ "$raw" =~ ^(.*)[[:space:]]\(([^()]*)\)$ ]]; then
+        raw="${BASH_REMATCH[1]}"
+        health="${BASH_REMATCH[2]}"
+    fi
+    case "$health" in
+        healthy|"health: healthy")     health="健康" ;;
+        unhealthy|"health: unhealthy") health="亚健康" ;;
+        starting|"health: starting")   health="启动中" ;;
+        "")                            health="" ;;
+        *)                             health="健康检查 ${health}" ;;
+    esac
+    case "$raw" in
+        "Up "*)
+            txt="运行 ${raw#Up }"
+            txt="${txt/Less than a second/不足 1 秒}"
+            txt="${txt/a few seconds/数秒}"
+            txt="${txt/About a minute/约 1 分钟}"
+            txt="${txt/About an hour/约 1 小时}"
+            txt="${txt/About an/约 1 }"
+            txt="${txt/seconds/秒}";  txt="${txt/second/秒}"
+            txt="${txt/minutes/分钟}"; txt="${txt/minute/分钟}"
+            txt="${txt/hours/小时}";   txt="${txt/hour/小时}"
+            txt="${txt/days/天}";      txt="${txt/day/天}"
+            txt="${txt/weeks/周}";     txt="${txt/week/周}"
+            txt="${txt/months/月}";    txt="${txt/month/月}"
+            txt="${txt/years/年}";     txt="${txt/year/年}"
+            [[ "$txt" == "运行 不足 1 秒" ]] && txt="刚刚启动"
+            ;;
+        Exited*)
+            code="${raw#Exited}"
+            code="${code# }"
+            code="${code%%\ *}"
+            code="${code//[()]/}"
+            txt="已退出（退出码 ${code:-?}）"
+            ;;
+        Restarting*) txt="重启中" ;;
+        Created)     txt="已创建（未启动）" ;;
+        Paused)      txt="已暂停" ;;
+        Dead)        txt="已终止" ;;
+        "Removal In Progress"*) txt="清理中" ;;
+        *)           txt="$raw" ;;
+    esac
+    if [[ -n "$health" ]]; then
+        txt="${txt} · ${health}"
+    fi
+    printf '%s' "$txt"
+}
+
+# 重启策略英文取值转中文注解
+mf_compose_policy_cn() {
+    case "${1:-}" in
+        always)         printf '%s' "始终重启" ;;
+        unless-stopped) printf '%s' "除手动停止外重启" ;;
+        no|"")          printf '%s' "不自动重启" ;;
+        on-failure)     printf '%s' "失败时重启（无限次）" ;;
+        on-failure:*)   printf '%s' "失败时重启（最多 ${1#on-failure:} 次）" ;;
+        *)              printf '%s' "自定义" ;;
+    esac
+}
+
+# 各服务重启策略：svc: policy（按服务名排序，无显式配置时显示默认 no）；缩进自适应
+mf_compose_restart_policies() {
+    local file="${1:-}" out=""
+    [[ -f "$file" ]] || return 1
+    out=$(awk '
+        /^services:[[:space:]]*$/ { insvc = 1; svc_ind = -1; next }
+        insvc && /^[^[:space:]#]/ { insvc = 0 }
+        insvc && /^[[:space:]]*#/ { next }
+        insvc && /^[[:space:]]*$/ { next }
+        insvc {
+            ind = match($0, /^[[:space:]]+/)
+            ind = (ind > 0) ? RLENGTH : 0
+            body = $0
+            sub(/^[[:space:]]+/, "", body)
+            if (svc_ind < 0 && body ~ /^[A-Za-z0-9_.-]+:[[:space:]]*$/) svc_ind = ind
+            if (svc_ind >= 0 && ind == svc_ind && body ~ /^[A-Za-z0-9_.-]+:[[:space:]]*$/) {
+                svc = body
+                sub(/:.*$/, "", svc)
+                order[++n] = svc
+                next
+            }
+            if (svc != "" && ind > svc_ind && body ~ /^restart:/) {
+                v = body
+                sub(/^restart:[[:space:]]*/, "", v)
+                gsub(/["\047]/, "", v)
+                pol[svc] = v
+            }
+        }
+        END {
+            for (i = 1; i <= n; i++) {
+                s = order[i]
+                print s ": " ((s in pol) ? pol[s] : "no")
+            }
+        }
+    ' "$file")
+    [[ -n "$out" ]] || return 1
+    local line sname spol annot
+    while IFS= read -r line; do
+        [[ -n "$line" ]] || continue
+        sname="${line%%:*}"
+        spol="${line#*: }"
+        annot=$(mf_compose_policy_cn "$spol")
+        printf '%s: %s（%s）\n' "$sname" "$spol" "$annot"
+    done <<< "$out"
+}
+
+# 单引用：本地没有该标签但镜像源副本在时，回贴原标签，避免 compose up 去连远端
+mf_compose_ensure_image_tag() {
+    local ref="${1:-}" cand
+    [[ -n "$ref" ]] || return 1
+    docker image inspect "$ref" >/dev/null 2>&1 && return 0
+    while IFS= read -r cand; do
+        [[ -n "$cand" ]] || continue
+        docker image inspect "$cand" >/dev/null 2>&1 || continue
+        if docker tag "$cand" "$ref" >/dev/null 2>&1; then
+            echo -e "${gl_hui}已用本地镜像源副本补齐标签：${ref}${gl_bai}"
+            return 0
+        fi
+    done < <(mf_cu_mirror_refs "$ref" 2>/dev/null)
+    return 1
+}
+
+# 按 compose 文件声明的镜像逐个补齐本地标签（不联网，只复用已存在的副本）
+mf_compose_ensure_image_tags() {
+    local file="${1:-}" ref
+    [[ -f "$file" ]] || return 0
+    while IFS= read -r ref; do
+        [[ -n "$ref" ]] || continue
+        mf_compose_ensure_image_tag "$ref" || true
+    done < <(awk '
+        /^services:[[:space:]]*$/ { insvc = 1; next }
+        insvc && /^[^[:space:]#]/ { insvc = 0 }
+        insvc && /^[[:space:]]*image:/ {
+            v = $0
+            sub(/^[[:space:]]*image:[[:space:]]*/, "", v)
+            gsub(/["\047]/, "", v)
+            if (v != "") print v
+        }
+    ' "$file" 2>/dev/null)
+    return 0
+}
+
+# 运行中容器的真实重启策略：svc: policy（docker inspect 为准，取不到返回 1）
+mf_compose_restart_live() {
+    local proj="${1:-}" dir="${2:-}" name svc img state status pn ret out=""
+    while IFS='|' read -r name svc img state status; do
+        [[ -n "$name" ]] || continue
+        pn=$(docker inspect -f '{{.HostConfig.RestartPolicy.Name}}{{if .HostConfig.RestartPolicy.MaximumRetryCount}}:{{.HostConfig.RestartPolicy.MaximumRetryCount}}{{end}}' "$name" 2>/dev/null) || continue
+        pn="${pn//:/}"
+        [[ -n "$svc" ]] || svc="$name"
+        out+="${svc}: ${pn:-no}"$'\n'
+    done < <(mf_compose_containers "$proj" "$dir" 2>/dev/null)
+    [[ -n "$out" ]] || return 1
+    local line sname spol annot
+    while IFS= read -r line; do
+        [[ -n "$line" ]] || continue
+        sname="${line%%:*}"
+        spol="${line#*: }"
+        # MaximumRetryCount 为 0 时不带冒号，on-failure:0 视为无限重试
+        [[ "$spol" == "on-failure:0" ]] && spol="on-failure"
+        annot=$(mf_compose_policy_cn "$spol")
+        printf '%s: %s（%s）\n' "$sname" "$spol" "$annot"
+    done <<< "$out"
+}
+
 # 函数：显示Compose命令菜单
+# ===== v3.6.4：Compose 日志跟踪 =====
+# 原本菜单 10 调用 view_compose_logs，但该函数从未定义，选 10 只会冒出 command not found 然后回菜单。
+# 这里补实现：Ctrl-C 只结束跟踪并回到菜单，不会把整个脚本一起杀掉；非交互环境退化为一次性输出。
+view_compose_logs() {
+    local tail_n="${1:-200}" lpid=0 old_int=""
+    echo -e ""
+    echo -e "${gl_bai}正在跟踪 ${gl_huang}${current_dir_name}${gl_bai} 服务日志（最近 ${gl_huang}${tail_n}${gl_bai} 行，按 ${gl_huang}Ctrl-C${gl_bai} 停止跟踪并返回） ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    if [[ ! -t 0 ]] || [[ ! -t 1 ]]; then
+        log_warn "当前环境不支持实时跟踪，改为一次性输出最近 ${tail_n} 行"
+        mf_compose_exec logs --tail "$tail_n" 2>&1
+        return $?
+    fi
+    mf_compose_exec logs -f --tail "$tail_n" 2>&1 &
+    lpid=$!
+    old_int=$(trap -p INT)
+    trap 'kill "$lpid" 2>/dev/null' INT
+    wait "$lpid" 2>/dev/null
+    if [[ -n "$old_int" ]]; then eval "$old_int"; else trap - INT; fi
+    if kill -0 "$lpid" 2>/dev/null; then
+        kill "$lpid" 2>/dev/null
+        wait "$lpid" 2>/dev/null
+    fi
+    echo -e ""
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    log_info "已停止跟踪 ${current_dir_name} 服务日志"
+}
+
 show_compose_commands_menu() {
     local current_dir="" public_url="" public_found="" rc=0 setup_done=0
+    local compose_file="" project_name="" main_container="" svc_count=0 run_count=0 stop_count=0
+    local panel_w=13
     current_dir="$(pwd)"
     while true; do
         clear
@@ -53037,24 +53449,80 @@ show_compose_commands_menu() {
         echo -e ""
         local current_dir_name
         current_dir_name=$(basename "$PWD")
+        project_name="$current_dir_name"
+
+        # ---- 状态探测：一次 docker 查询取全部容器信息，避免重复 inspect ----
+        compose_file=$(mf_compose_file "$current_dir" 2>/dev/null) || compose_file=""
+        main_container=$(mf_compose_main_container "$project_name" "$current_dir" 2>/dev/null) || main_container=""
+        local -a c_names=() c_svcs=() c_imgs=() c_states=() c_stats=()
+        local c_name c_svc c_img c_state c_stat
+        run_count=0; stop_count=0      # 每轮重绘必须归零，否则停止数会跨轮累加
+        while IFS='|' read -r c_name c_svc c_img c_state c_stat; do
+            [[ -n "$c_name" ]] || continue
+            c_names+=("$c_name")
+            c_svcs+=("$c_svc")
+            c_imgs+=("$c_img")
+            c_states+=("$c_state")
+            c_stats+=("$c_stat")
+            if [[ "$c_state" == "running" ]]; then
+                run_count=$((run_count + 1))
+            else
+                stop_count=$((stop_count + 1))
+            fi
+        done < <(mf_compose_containers "$project_name" "$current_dir" 2>/dev/null)
+        svc_count=${#c_names[@]}
 
         echo -e "${gl_zi}>>> Compose项目菜单${gl_bai}"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        echo -e "${gl_bai}当前工作目录: ${gl_huang}$current_dir${gl_bai}"
-        echo -e "${gl_bai}当前项目名称: ${gl_huang}$current_dir_name${gl_bai}"
-        echo -e "${gl_bai}内网 IP 地址: ${gl_huang}$(get_internal_ip)${gl_bai}"
-
-        docker inspect -f \
-            '{{if .State.Running}}'"$gl_lv"'已启动'"$gl_bai"'{{else}}'"$gl_hui"'已停止'"$gl_bai"'{{end}}' \
-            "$current_dir_name" >/dev/null 2>&1 && {
-            echo -e "${gl_bai}当前容器状态：$(docker inspect -f \
-                '{{if .State.Running}}'"$gl_lv"'已启动'"$gl_bai"'{{else}}'"$gl_hui"'已停止'"$gl_bai"'{{end}}' \
-                "$current_dir_name")"
-        } || {
-            printf "${gl_bai}当前容器状态：${gl_hui}容器 ${gl_huang}%s${gl_hui} 不存在(${gl_huang}确保容器名和文件夹名称一致${gl_hui})${gl_bai}\n" "$current_dir_name"
-        }
-
-        show_compose_status $current_dir
+        printf "%s%s%s\n" "$gl_bai" "$(mf_pad "项目名称:" "$panel_w")" "${gl_huang}${project_name}${gl_bai}"
+        printf "%s%s%s\n" "$gl_bai" "$(mf_pad "工作目录:" "$panel_w")" "${gl_huang}${current_dir}${gl_bai}"
+        printf "%s%s%s\n" "$gl_bai" "$(mf_pad "配置文件:" "$panel_w")" "${gl_huang}${compose_file:-未找到 compose 文件}${gl_bai}"
+        if (( svc_count > 0 )); then
+            printf "%s%s%s\n" "$gl_bai" "$(mf_pad "服务容器:" "$panel_w")" \
+                "${gl_huang}${svc_count} 个${gl_bai} · 运行 ${gl_lv}${run_count}${gl_bai} · 停止 ${gl_hong}${stop_count}${gl_bai}"
+        else
+            printf "%s%s%s\n" "$gl_bai" "$(mf_pad "服务容器:" "$panel_w")" "${gl_hui}未创建容器（可按 2 启动）${gl_bai}"
+        fi
+        local img_line="" pending_note=""
+        if (( ${#c_imgs[@]} > 0 )); then
+            img_line="${c_imgs[0]}"
+            (( ${#c_imgs[@]} > 1 )) && img_line="${img_line} 等 ${#c_imgs[@]} 个"
+        fi
+        if pending_note=$(mf_compose_image_pending "$project_name" "$current_dir" 2>/dev/null); then
+            printf "%s%s%s\n" "$gl_bai" "$(mf_pad "镜像更新:" "$panel_w")" \
+                "${gl_huang}${img_line:-未知}${gl_bai} ${gl_huang}本地有新镜像待重建${gl_bai}"
+        else
+            printf "%s%s%s\n" "$gl_bai" "$(mf_pad "镜像更新:" "$panel_w")" \
+                "${gl_huang}${img_line:-未知}${gl_bai} ${gl_lv}无待更新${gl_bai}"
+        fi
+        local stat_txt="" stat_color="${gl_huang}" stat_state=""
+        if (( ${#c_stats[@]} > 0 )); then
+            stat_state="${c_states[0]}"
+            stat_txt=$(mf_docker_status_cn "${c_stats[0]}")
+            case "$stat_state" in
+                running)
+                    case "$stat_txt" in
+                        *亚健康*|*启动中*|*未知*) stat_color="${gl_huang}" ;;
+                        *) stat_color="${gl_lv}" ;;
+                    esac
+                    ;;
+                exited|dead) stat_color="${gl_hong}" ;;
+            esac
+        fi
+        printf "%s%s%s\n" "$gl_bai" "$(mf_pad "状态时长:" "$panel_w")" "${stat_color}${stat_txt:-无容器}${gl_bai}"
+        local -a svc_names=()
+        local s_name
+        while IFS= read -r s_name; do
+            [[ -n "$s_name" ]] && svc_names+=("$s_name")
+        done < <(mf_compose_services "$compose_file" 2>/dev/null)
+        if (( ${#svc_names[@]} > 0 )); then
+            local pol
+            pol=$(mf_compose_restart_live "$project_name" "$current_dir" 2>/dev/null) || pol=""
+            if [[ -z "$pol" ]]; then
+                pol=$(mf_compose_restart_policies "$compose_file" 2>/dev/null) || pol=""
+            fi
+            printf "%s%s%s\n" "$gl_bai" "$(mf_pad "重启策略:" "$panel_w")" "${gl_huang}${pol:-未检测到}${gl_bai}"
+        fi
 
         show_inner_url # 访问链接
 
@@ -53066,31 +53534,28 @@ show_compose_commands_menu() {
             local url_count
             url_count=$(printf '%s\n' "$public_url" | grep -c .)
             if [[ "$url_count" -gt 1 ]]; then
-                echo -e "${gl_bai}公网访问链接：${gl_bai}"
+                printf "%s%s\n" "$gl_bai" "$(mf_pad "公网访问:" "$panel_w")"
                 printf '%s\n' "$public_url" | while IFS= read -r one_url; do
                     [[ -n "$one_url" ]] || continue
-                    echo -e "  ${gl_lv}${one_url}${gl_bai}"
+                    printf "%s%s%s\n" "$(mf_pad "" "$panel_w")" "${gl_lv}${one_url}${gl_bai}" ""
                 done
             else
-                echo -e "${gl_bai}公网访问链接：${gl_lv}${public_url}${gl_bai}"
+                printf "%s%s%s\n" "$gl_bai" "$(mf_pad "公网访问:" "$panel_w")" "${gl_lv}${public_url}${gl_bai}"
             fi
         else
-            echo -e "${gl_bai}公网访问链接：${gl_bai}"
+            printf "%s%s%s\n" "$gl_bai" "$(mf_pad "公网访问:" "$panel_w")" "${gl_hui}未配置（可按 21 添加域名访问）${gl_bai}"
         fi
 
-        check_container_status() {
-            if docker inspect "$1" &>/dev/null; then
-                if docker inspect -f '{{.State.Running}}' "$1" 2>/dev/null | grep -q "true"; then
-                    echo "${gl_lv}" # 容器存在且正在运行
-                else
-                    echo "${gl_hong}" # 容器存在但已停止
-                fi
+        local container_color
+        if (( svc_count > 0 )); then
+            if (( run_count > 0 )); then
+                container_color="$gl_lv"
             else
-                echo "${gl_hui}" # 容器不存在
+                container_color="$gl_hong"
             fi
-        }
-
-        container_color=$(check_container_status "$current_dir_name")
+        else
+            container_color="$gl_hui"
+        fi
 
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_bufan}1.  ${gl_bai}停止${container_color}$current_dir_name${gl_bai}容器服务  ${gl_bufan}2.  ${gl_bai}启动${container_color}$current_dir_name${gl_bai}容器服务"
@@ -53103,14 +53568,16 @@ show_compose_commands_menu() {
         echo -e "${gl_bufan}11. ${gl_bai}查看${container_color}$current_dir_name${gl_bai}服务状态  ${gl_bufan}12. ${gl_bai}查看${container_color}$current_dir_name${gl_bai}镜像详情"
         echo -e "${gl_bufan}13. ${gl_bai}查看${container_color}$current_dir_name${gl_bai}资源占用  ${gl_bufan}14. ${gl_bai}拉取${container_color}$current_dir_name${gl_bai}镜像文件"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        echo -e "${gl_bufan}15. ${gl_bai}开放${container_color}$current_dir_name${gl_bai}访问端口  ${gl_bufan}16. ${gl_bai}重构${container_color}$current_dir_name${gl_bai}后并启动"
+        echo -e "${gl_bufan}15. ${gl_bai}开放${container_color}$current_dir_name${gl_bai}端口放行  ${gl_bufan}16. ${gl_bai}重构${container_color}$current_dir_name${gl_bai}后并启动"
         echo -e "${gl_bufan}17. ${gl_bai}进入${container_color}$current_dir_name${gl_bai}服务终端  ${gl_bufan}18. ${gl_bai}修改${container_color}$current_dir_name${gl_bai}重启策略"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        echo -e "${gl_bufan}19. ${gl_bai}导出${container_color}$current_dir_name${gl_bai}配置备份  ${gl_bufan}20. ${gl_bai}检测${container_color}$current_dir_name${gl_bai}端口冲突"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_bufan}21. ${gl_bai}添加${container_color}$current_dir_name${gl_bai}域名访问  ${gl_bufan}22. ${gl_bai}删除${container_color}$current_dir_name${gl_bai}域名访问"
         echo -e "${gl_bufan}23. ${gl_bai}允许${container_color}$current_dir_name${gl_bai}端口访问  ${gl_bufan}24. ${gl_bai}阻止${container_color}$current_dir_name${gl_bai}端口访问"
         echo -e "${gl_bufan}25. ${gl_bai}配置${container_color}$current_dir_name${gl_bai}域名端口  ${gl_bufan}26. ${gl_bai}管理${container_color}$current_dir_name${gl_bai}域名端口"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-        echo -e "${gl_huang}88. ${gl_huang}停止${container_color}$current_dir_name${gl_huang}后并清理${gl_bai}  ${gl_hong}99. ${gl_hong}停止${container_color}$current_dir_name${gl_hong}彻底清理${gl_bai}"
+        echo -e "${gl_huang}88. ${gl_bai}停止${container_color}$current_dir_name${gl_bai}清理资源  ${gl_hong}99. ${gl_bai}停止${container_color}$current_dir_name${gl_bai}彻底清理"
         echo -e "${gl_huang}0.  ${gl_bai}返回${container_color}$current_dir_name${gl_bai}上级菜单  ${gl_hong}00. ${gl_bai}立即${container_color}$current_dir_name${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
@@ -53121,35 +53588,90 @@ show_compose_commands_menu() {
         case $cmd_choice in
         1)
             echo -e ""
-            echo -e "${gl_bai}正在停止并删除 ${gl_huang}$current_dir_name${gl_bai} 服务 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
+            echo -e "${gl_bai}正在停止 ${gl_huang}$current_dir_name${gl_bai} 服务（保留容器，可再次启动） ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            mf_compose_exec down
+            mf_compose_exec stop
             echo -e "\n"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
             ;;
         2)
             echo -e ""
-            echo -e "正在启动 ${gl_huang}$current_dir_name${gl_bai} 服务 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
+            echo -e "正在启动 ${gl_huang}$current_dir_name${gl_bai} 服务（直接启动原容器，不拉镜像、不重建） ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            mf_compose_exec up -d --remove-orphans
+            if (( svc_count > 0 )); then
+                local st_i st_ok=0 st_bad=0 st_run=0
+                for (( st_i = 0; st_i < svc_count; st_i++ )); do
+                    if [[ "${c_states[$st_i]}" == "running" ]]; then
+                        echo -e "${gl_hui}${c_names[$st_i]} 已在运行，跳过${gl_bai}"
+                        st_run=$((st_run + 1))
+                        continue
+                    fi
+                    if docker start "${c_names[$st_i]}" >/dev/null 2>&1; then
+                        echo -e "${gl_lv}✓ ${c_names[$st_i]} 已启动${gl_bai}"
+                        st_ok=$((st_ok + 1))
+                    else
+                        echo -e "${gl_hong}✗ ${c_names[$st_i]} 启动失败${gl_bai}"
+                        st_bad=$((st_bad + 1))
+                    fi
+                done
+                if (( st_bad > 0 )); then
+                    echo -e "${gl_hui}启动失败时可用 11 看服务状态、9 看日志；容器已被删除的按 16 重构${gl_bai}"
+                elif (( st_run > 0 && st_ok == 0 )); then
+                    echo -e "${gl_hui}全部已在运行，如需重启用 3${gl_bai}"
+                fi
+            else
+                mf_compose_ensure_image_tags "$compose_file"
+                echo -e "${gl_hui}本项目还没有容器，按 compose 创建（不动其它项目与依赖服务）${gl_bai}"
+                mf_compose_exec up -d --no-deps
+            fi
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
             ;;
         3)
             echo -e ""
-            echo -e "${gl_bai}正在重启 ${gl_huang}$current_dir_name${gl_bai} 服务 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
+            echo -e "${gl_bai}正在重启 ${gl_huang}$current_dir_name${gl_bai} 服务（不重建容器，不动数据卷） ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            mf_compose_exec down && mf_compose_exec up -d --remove-orphans
+            mf_compose_exec restart
             echo -e "\n"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
             ;;
         4)
             echo -e ""
-            echo -e "${gl_bai}正在更新 ${gl_huang}$current_dir_name${gl_bai} 容器 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
+            echo -e "${gl_bai}正在更新 ${gl_huang}$current_dir_name${gl_bai} 容器（逐服务快照，失败自动回滚） ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            mf_compose_exec pull && mf_compose_exec up -d --remove-orphans && docker image prune -f
+            if (( svc_count == 0 )); then
+                log_error "当前项目没有容器，请先按 2 启动后再更新"
+            elif [[ -z "$compose_file" || ! -f "$compose_file" ]]; then
+                log_error "未找到 compose 配置文件，无法更新"
+            elif ! mf_cu_compose_cmd; then
+                log_error "未找到 docker compose / docker-compose 命令"
+            else
+                local -a up_svcs=() up_ctrs=()
+                local u_name u_svc u_img u_state u_stat
+                while IFS='|' read -r u_name u_svc u_img u_state u_stat; do
+                    [[ -n "$u_name" ]] || continue
+                    [[ -n "$u_svc" ]] || continue
+                    up_svcs+=("$u_svc")
+                    up_ctrs+=("$u_name")
+                done < <(mf_compose_containers "$project_name" "$current_dir" 2>/dev/null)
+                local u_i u_ok=0 u_bad=0
+                for (( u_i = 0; u_i < ${#up_svcs[@]}; u_i++ )); do
+                    if mf_cu_update_one "$project_name" "$compose_file" "${up_svcs[$u_i]}" "${up_ctrs[$u_i]}"; then
+                        u_ok=$((u_ok + 1))
+                    else
+                        u_bad=$((u_bad + 1))
+                    fi
+                done
+                echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+                if (( u_bad == 0 )); then
+                    log_ok "更新完成：成功 ${u_ok} 个服务${gl_bai}"
+                else
+                    log_warn "更新完成：成功 ${u_ok} 个，失败 ${u_bad} 个（失败项已回滚）"
+                fi
+                log_info "提示：本次未清理全局闲置镜像，避免误删其它项目镜像"
+            fi
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
             ;;
@@ -53157,10 +53679,12 @@ show_compose_commands_menu() {
             echo -e ""
             echo -e "${gl_bai}正在显示 ${gl_huang}$current_dir_name${gl_bai} 配置文件内容 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            if [ -f "docker-compose.yml" ]; then
-                cat docker-compose.yml | sed '/^$/d'
+            if [[ -n "$compose_file" && -f "$compose_file" ]]; then
+                echo -e "${gl_huang}文件：${gl_bai}$compose_file"
+                echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+                mf_ssl_conf_page "$compose_file"
             else
-                echo -e "${gl_hong}[错误]: docker-compose.yml 文件不存在${gl_bai}"
+                echo -e "${gl_hong}[错误]: 未找到 compose 配置文件（docker-compose.yml / docker-compose.yaml / compose.yml / compose.yaml）${gl_bai}"
             fi
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
@@ -53169,14 +53693,26 @@ show_compose_commands_menu() {
             echo -e ""
             echo -e "${gl_bai}正在打开 ${gl_huang}$current_dir_name${gl_bai} 配置文件编辑器 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            if [ -f "docker-compose.yml" ]; then
-                nano docker-compose.yml
+            if [[ -n "$compose_file" && -f "$compose_file" ]]; then
+                nano "$compose_file"
+                echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+                if mf_compose_exec config >/dev/null 2>&1; then
+                    log_ok "配置文件语法校验通过"
+                else
+                    log_error "配置文件语法校验未通过，请检查后再启动（可按 8 查看最终配置）"
+                fi
             else
-                echo -e "${gl_hong}[错误]: docker-compose.yml 文件不存在${gl_bai}"
-                read -r -e -p "$(echo -e "${gl_bai}docker-compose.yml 不存在，要创建吗？ (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" create_choice
+                echo -e "${gl_hong}[错误]: 未找到 compose 配置文件${gl_bai}"
+                read -r -e -p "$(echo -e "${gl_bai}要创建 docker-compose.yml 吗？ (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" create_choice
                 if [[ "$create_choice" =~ ^[Yy]$ ]]; then
                     echo -e "${gl_lv}正在创建 docker-compose.yml ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
                     create_file docker-compose.yml
+                    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+                    if mf_compose_exec config >/dev/null 2>&1; then
+                        log_ok "配置文件语法校验通过"
+                    else
+                        log_error "配置文件语法校验未通过，请按 6 重新编辑"
+                    fi
                 else
                     echo -e "${gl_huang}已取消创建${gl_bai}"
                 fi
@@ -53185,9 +53721,18 @@ show_compose_commands_menu() {
             break_end
             ;;
         7)
-            echo
-            echo -e "${gl_bai}正在创建${gl_huang}$current_dir_name${gl_bai}配置文件"
-            create_file docker-compose.yml
+            echo -e ""
+            echo -e "${gl_bai}正在创建${gl_huang}$current_dir_name${gl_bai}配置文件 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            create_file "${compose_file##*/}"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            if mf_compose_exec config >/dev/null 2>&1; then
+                log_ok "配置文件语法校验通过"
+            else
+                log_error "配置文件语法校验未通过，请按 6 编辑修正"
+            fi
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            break_end
             ;;
         8)
             echo -e ""
@@ -53207,6 +53752,7 @@ show_compose_commands_menu() {
             ;;
         10)
             view_compose_logs
+            break_end
             ;;
         11)
             echo -e ""
@@ -53217,15 +53763,44 @@ show_compose_commands_menu() {
             break_end
             ;;
         12)
-            # docker-compose images
-            list_beautify_all
+            echo -e ""
+            echo -e "${gl_bai}正在查看 ${gl_huang}$current_dir_name${gl_bai} 镜像详情 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            if (( svc_count == 0 )); then
+                log_warn "当前项目没有容器，无镜像信息"
+            else
+                printf "%s%-16s\t%-30s\t%-20s\t%s\n" "$gl_hui" "服务" "镜像" "镜像ID" "大小/创建时间"
+                printf "%s%-16s\t%-30s\t%-20s\t%s\n" "$gl_hui" "----------------" "------------------------------" "--------------------" "------------------"
+                local mi_svc mi_img mi_id mi_mb mi_created
+                while IFS='|' read -r mi_svc mi_img mi_id mi_mb mi_created; do
+                    [[ -n "$mi_img" ]] || continue
+                    printf "%s%-16s\t%-30s\t%-20s\t%s%s MB  %s%s\n" \
+                        "$gl_bai" "$mi_svc" "$mi_img" "$mi_id" "$gl_hui" "$mi_mb" "$mi_created" "$gl_bai"
+                done < <(mf_compose_image_info "$project_name" "$current_dir" 2>/dev/null)
+            fi
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            break_end
             ;;
         13)
-            echo
-            echo -e "${gl_huang}$current_dir_name${gl_bai}服务列表 & 实时资源占用（Ctrl-C 退出）"
+            echo -e ""
+            echo -e "${gl_huang}${current_dir_name}${gl_bai}服务列表 & 实时资源占用"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            mf_run_remote "https://cmdbox.meimolihan.eu.org/sh/docker_occupy_find.sh" "$current_dir_name"
-            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            if (( svc_count == 0 )); then
+                log_warn "当前项目没有容器，无资源占用数据"
+            else
+                local -a stat_ctrs=()
+                local st_name st_svc st_img st_state st_stat
+                while IFS='|' read -r st_name st_svc st_img st_state st_stat; do
+                    [[ -n "$st_name" ]] || continue
+                    stat_ctrs+=("$st_name")
+                done < <(mf_compose_containers "$project_name" "$current_dir" 2>/dev/null)
+                docker stats --no-stream --format \
+                    "table {{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.MemPerc}}\t{{.NetIO}}\t{{.BlockIO}}\t{{.PIDs}}" \
+                    "${stat_ctrs[@]}" 2>/dev/null
+                echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+                log_info "数据来自本机 docker stats（离线可用），如需实时刷新请重新执行本项"
+            fi
+            break_end
             ;;
         14)
             echo
@@ -53238,7 +53813,7 @@ show_compose_commands_menu() {
 
         15)
             echo -e ""
-            echo -e "${gl_zi}>>> 开放$current_dir_name访问端口 ${gl_bai}"
+            echo -e "${gl_zi}>>> 开放$current_dir_name访问端口（全网放行，不限来源 IP） ${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             default_port=$(
                 awk '
@@ -53246,11 +53821,12 @@ show_compose_commands_menu() {
                 print substr($0, RSTART+1, RLENGTH-1) + 0;
                 exit
                 }
-            ' docker-compose.yml 2>/dev/null
+            ' "$compose_file" 2>/dev/null
             )
             [[ -z $default_port ]] && default_port=""
             if [[ -n "$default_port" ]]; then
                 echo -e "${gl_bai}默认端口: ${gl_lv}${default_port}${gl_bai} (直接回车使用此端口)"
+                echo -e "${gl_hui}当前放行状态：${gl_bai}$(iptables -C INPUT -p tcp --dport "$default_port" -j ACCEPT 2>/dev/null && echo "已放行" || echo "未放行")${gl_bai}"
                 read -r -e -p "$(echo -e "${gl_bai}请输入要放行的端口号 (${gl_huang}0${gl_bai}返回): ")" port
                 [[ "$port" == "00" || "$port" == "000" || "$port" == "0000" ]] && exit_script
                 [ "$port" == "0" ] && { cancel_return; return 1; }
@@ -53268,10 +53844,19 @@ show_compose_commands_menu() {
                     iptables -I INPUT 1 -p tcp --dport "$port" -j ACCEPT
                 iptables -C INPUT -p udp --dport "$port" -j ACCEPT 2>/dev/null ||
                     iptables -I INPUT 1 -p udp --dport "$port" -j ACCEPT
+                # IPv6 同步，避免只放行 v4 导致 v6 仍被拦
+                if command -v ip6tables &>/dev/null; then
+                    ip6tables -D INPUT -p tcp --dport "$port" -j DROP 2>/dev/null
+                    ip6tables -D INPUT -p udp --dport "$port" -j DROP 2>/dev/null
+                    ip6tables -C INPUT -p tcp --dport "$port" -j ACCEPT 2>/dev/null ||
+                        ip6tables -I INPUT 1 -p tcp --dport "$port" -j ACCEPT
+                    ip6tables -C INPUT -p udp --dport "$port" -j ACCEPT 2>/dev/null ||
+                        ip6tables -I INPUT 1 -p udp --dport "$port" -j ACCEPT
+                fi
                 save_iptables_rules
                 echo -e ""
                 echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-                log_ok "已放行 TCP 端口 $port"
+                log_ok "已放行 TCP/UDP 端口 $port${gl_bai}（IPv4 + IPv6）"
             else
                 echo -e ""
                 echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -53284,44 +53869,21 @@ show_compose_commands_menu() {
             echo -e ""
             echo -e "${gl_bai}正在重新构建 ${gl_huang}$current_dir_name${gl_bai} 并启动服务 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            mf_compose_ensure_image_tags "$compose_file"
             mf_compose_exec up -d --build
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
             ;;
         17)
             local TARGET_SERVICE="$MAIN_SERVICE"
-            if [[ -f "docker-compose.yml" ]]; then
-                local compose_file="docker-compose.yml"
-            elif [[ -f "docker-compose.yaml" ]]; then
-                local compose_file="docker-compose.yaml"
-            else
-                compose_file=""
-            fi
-
+            local compose_file="$compose_file"
             local -a services=()
-            if [[ -n "$compose_file" ]]; then
-                # 只取 services: 下第一层缩进且以冒号结尾的键（真正的服务名），忽略属性行
-                local service_list
-                service_list=$(awk '
-                    /^services:/ {in_svc=1; first=""; next}
-                    in_svc && /^[^ \t#]/ {in_svc=0}
-                    in_svc && !/^[ \t]*#/ && /:[[:space:]]*$/ {
-                        if (match($0, /^[ \t]+/)) { indent = RLENGTH } else { indent = 0 }
-                        if (first == "") { first = indent }
-                        if (indent == first) {
-                            name = $0
-                            sub(/^[ \t]+/, "", name)
-                            sub(/:[[:space:]]*$/, "", name)
-                            print name
-                        }
-                    }
-                ' "$compose_file")
-                while IFS= read -r line; do
-                    [[ -n "$line" ]] && services+=("$line")
-                done <<< "$service_list"
-            fi
-
-            # 单服务：自动进入，不再弹选择
+            local service_list line
+            # 单服务：自动进入，不再弹选择；多服务才弹出列表
+            service_list=$(mf_compose_services "$compose_file" 2>/dev/null)
+            while IFS= read -r line; do
+                [[ -n "$line" ]] && services+=("$line")
+            done <<< "$service_list"
             if [[ ${#services[@]} -eq 1 ]]; then
                 TARGET_SERVICE="${services[0]}"
             elif [[ ${#services[@]} -gt 1 ]]; then
@@ -53336,75 +53898,75 @@ show_compose_commands_menu() {
                 # 主动取消：直接重绘项目菜单，不执行 break_end 二次确认
                 if [[ "$s_choice" == "0" ]]; then continue; fi
                 if ! [[ "$s_choice" =~ ^[0-9]+$ ]] || [[ "$s_choice" -lt 1 ]] || [[ "$s_choice" -gt ${#services[@]} ]]; then
-                    log_error "输入序号无效"; sleep 1; break_end; continue
+                    log_error "输入序号无效"
+                    sleep_fractional 1
+                    break_end
+                    continue
                 fi
                 TARGET_SERVICE="${services[$((s_choice-1))]}"
             fi
 
             if [[ -z "$TARGET_SERVICE" ]]; then
-                echo -e "${gl_hong}未找到可进入的服务${gl_bai}"; break_end; continue
+                echo -e "${gl_hong}未找到可进入的服务${gl_bai}"
+                break_end
+                continue
             fi
+
+            # 解析真实容器名（Compose v2 容器名不等于服务名）
+            local target_ctr=""
+            target_ctr=$(mf_compose_service_container "$project_name" "$current_dir" "$TARGET_SERVICE" 2>/dev/null) || target_ctr=""
 
             echo -e ""
             echo -e "${gl_bai}进入 ${gl_huang}$TARGET_SERVICE${gl_bai} 服务 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            if ! docker inspect "$TARGET_SERVICE" &>/dev/null; then
-                echo -e "${gl_hong}容器 $TARGET_SERVICE 不存在${gl_bai}"
+            if [[ -z "$target_ctr" ]] || ! docker inspect "$target_ctr" &>/dev/null; then
+                echo -e "${gl_hong}服务 $TARGET_SERVICE 的容器不存在${gl_bai}"
                 read -r -e -p "$(echo -e "${gl_bai}是否启动容器？(${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" start_choice
                 if [[ "$start_choice" =~ ^[Yy]$ ]]; then
-                    mf_compose_exec up -d "$TARGET_SERVICE"; sleep 2
+                    mf_compose_exec up -d --no-deps "$TARGET_SERVICE"
+                    sleep_fractional 2
+                    target_ctr=$(mf_compose_service_container "$project_name" "$current_dir" "$TARGET_SERVICE" 2>/dev/null) || target_ctr=""
                 else
-                    break_end; continue
+                    break_end
+                    continue
                 fi
             fi
-            if ! docker inspect -f '{{.State.Running}}' "$TARGET_SERVICE" 2>/dev/null | grep -q "true"; then
-                echo -e "${gl_hong}容器 $TARGET_SERVICE 未运行${gl_bai}"
+            if [[ -z "$target_ctr" ]] || ! docker inspect -f '{{.State.Running}}' "$target_ctr" 2>/dev/null | grep -q "true"; then
+                echo -e "${gl_hong}服务 $TARGET_SERVICE 未运行${gl_bai}"
                 read -r -e -p "$(echo -e "${gl_bai}是否启动容器？(${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" start_choice
                 if [[ "$start_choice" =~ ^[Yy]$ ]]; then
-                    mf_compose_exec up -d "$TARGET_SERVICE"; sleep 2
+                    mf_compose_exec up -d --no-deps "$TARGET_SERVICE"
+                    sleep_fractional 2
+                    target_ctr=$(mf_compose_service_container "$project_name" "$current_dir" "$TARGET_SERVICE" 2>/dev/null) || target_ctr=""
                 else
-                    break_end; continue
+                    break_end
+                    continue
                 fi
             fi
-            if ! docker exec -it "$TARGET_SERVICE" bash 2>/dev/null; then
+            if [[ -z "$target_ctr" ]]; then
+                echo -e "${gl_hong}未能定位服务 $TARGET_SERVICE 的容器${gl_bai}"
+                break_end
+                continue
+            fi
+            # 非交互环境没有 TTY，去掉 -it 避免直接失败
+            local -a exec_args=()
+            mf_is_interactive || exec_args=(-i)
+            if ! docker exec "${exec_args[@]}" "$target_ctr" bash 2>/dev/null; then
                 echo -e "${gl_hong}bash 不可用，尝试使用 sh ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
-                docker exec -it "$TARGET_SERVICE" sh
+                docker exec "${exec_args[@]}" "$target_ctr" sh
             fi
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
             ;;
         18)
             local TARGET_SERVICE="$MAIN_SERVICE"
-            if [[ -f "docker-compose.yml" ]]; then
-                local compose_file="docker-compose.yml"
-            elif [[ -f "docker-compose.yaml" ]]; then
-                local compose_file="docker-compose.yaml"
-            else
-                compose_file=""
-            fi
-
+            local compose_file="$compose_file"
             local -a services=()
-            if [[ -n "$compose_file" ]]; then
-                # awk 仅提取services下第一层服务名，过滤build/image/ports这类子属性
-                local service_list
-                service_list=$(awk '
-                    /^services:/ {in_svc=1; first=""; next}
-                    in_svc && /^[^ \t#]/ {in_svc=0}
-                    in_svc && !/^[ \t]*#/ && /:[[:space:]]*$/ {
-                        if (match($0, /^[ \t]+/)) { indent = RLENGTH } else { indent = 0 }
-                        if (first == "") { first = indent }
-                        if (indent == first) {
-                            name = $0
-                            sub(/^[ \t]+/, "", name)
-                            sub(/:[[:space:]]*$/, "", name)
-                            print name
-                        }
-                    }
-                ' "$compose_file")
-                while IFS= read -r line; do
-                    [[ -n "$line" ]] && services+=("$line")
-                done <<< "$service_list"
-            fi
+            local service_list line
+            service_list=$(mf_compose_services "$compose_file" 2>/dev/null)
+            while IFS= read -r line; do
+                [[ -n "$line" ]] && services+=("$line")
+            done <<< "$service_list"
 
             # 单服务自动选中，不弹出选择；多服务才弹出列表
             if [[ ${#services[@]} -eq 1 ]]; then
@@ -53425,7 +53987,7 @@ show_compose_commands_menu() {
                 fi
                 if ! [[ "$s_choice" =~ ^[0-9]+$ ]] || [[ "$s_choice" -lt 1 ]] || [[ "$s_choice" -gt ${#services[@]} ]]; then
                     log_error "输入序号无效"
-                    sleep 1
+                    sleep_fractional 1
                     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
                     break_end
                     continue
@@ -53488,24 +54050,10 @@ show_compose_commands_menu() {
                 *) handle_invalid_input ;;
             esac
             echo -e ""
-            if grep -q "^\s*restart:" "$compose_file"; then
-                if sed -i "s/^\(\s*\)restart:.*/\1restart: $new_policy/" "$compose_file"; then
-                    echo -e "${gl_lv}✓ 已更新重启策略${gl_bai}"
-                else
-                    echo -e "${gl_hong}✗ 更新重启策略失败${gl_bai}"
-                fi
+            if mf_compose_set_restart_policy "$compose_file" "$TARGET_SERVICE" "$new_policy"; then
+                echo -e "${gl_lv}✓ 已更新 $TARGET_SERVICE 的重启策略为 ${new_policy}${gl_bai}（其它服务未改动）${gl_bai}"
             else
-                if grep -q "^\s*$TARGET_SERVICE:" "$compose_file"; then
-                    line_num=$(grep -n "^\s*$TARGET_SERVICE:" "$compose_file" | head -1 | cut -d: -f1)
-                    if [ -n "$line_num" ]; then
-                        sed -i "${line_num}a\ \ \ \ restart: $new_policy" "$compose_file"
-                        echo -e "${gl_lv}✓ 已添加重启策略${gl_bai}"
-                    else
-                        echo -e "${gl_hong}✗ 未找到 $TARGET_SERVICE 服务定义${gl_bai}"
-                    fi
-                else
-                    echo -e "${gl_hong}✗ 未找到 $TARGET_SERVICE 服务定义${gl_bai}"
-                fi
+                echo -e "${gl_hong}✗ 更新重启策略失败${gl_bai}"
             fi
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             echo -e "${gl_huang}修改后的配置:${gl_bai}"
@@ -53526,7 +54074,10 @@ show_compose_commands_menu() {
                 read -r -e -p "$(echo -e "${gl_bai}是否立即更新容器的重启策略？ (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" update_now
                 if [[ "$update_now" =~ ^[Yy]$ ]]; then
                     echo -e "${gl_bai}更新容器重启策略 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
-                    if docker update --restart="$new_policy" "$TARGET_SERVICE" >/dev/null 2>&1; then
+                    local policy_ctr
+                    policy_ctr=$(mf_compose_service_container "$project_name" "$current_dir" "$TARGET_SERVICE" 2>/dev/null) || policy_ctr=""
+                    [[ -z "$policy_ctr" ]] && policy_ctr="$TARGET_SERVICE"
+                    if docker update --restart="$new_policy" "$policy_ctr" >/dev/null 2>&1; then
                         echo -e "${gl_lv}✓ 容器重启策略已更新${gl_bai}"
                     else
                         echo -e "${gl_hong}✗ 容器重启策略更新失败${gl_bai}"
@@ -53544,14 +54095,14 @@ show_compose_commands_menu() {
                 [[ "$recreate_choice" == "00" || "$recreate_choice" == "000" || "$recreate_choice" == "0000" ]] && exit_script
                 [ "$recreate_choice" == "0" ] && { cancel_return; return 1; }
                 if [ "$recreate_choice" = "y" ] || [ "$recreate_choice" = "Y" ]; then
-                    echo -e "${gl_bai}重新创建容器 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
+                    echo -e "${gl_bai}重新创建容器 ${gl_huang}$TARGET_SERVICE${gl_bai} ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
                     local compose_cmd
                     if compose_cmd=$(mf_compose_cmd); then
-                        mf_compose_exec down && mf_compose_exec up -d
+                        mf_compose_exec up -d --force-recreate "$TARGET_SERVICE"
                     else
                         echo -e "${gl_hong}未找到 docker-compose 或 docker compose 命令${gl_bai}"
                     fi
-                    echo -e "${gl_lv}✓ 容器已重新创建${gl_bai}"
+                    echo -e "${gl_lv}✓ 服务 $TARGET_SERVICE 已重新创建（项目内其它服务未重建）${gl_bai}"
                 else
                     echo -e "${gl_huang}注意: 需要重新创建容器以使配置文件完全生效${gl_bai}"
                     echo -e "${gl_bai}手动执行: ${gl_lv}docker-compose down && docker-compose up -d${gl_bai}"
@@ -53560,6 +54111,49 @@ show_compose_commands_menu() {
                 echo -e "${gl_huang}容器 $TARGET_SERVICE 未运行${gl_bai}"
                 echo -e "${gl_bai}下次启动容器时会应用新的重启策略${gl_bai}"
             fi
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            break_end
+            ;;
+        19)
+            echo -e ""
+            echo -e "${gl_bai}正在导出 ${gl_huang}$current_dir_name${gl_bai} 项目配置备份 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            if [[ -z "$compose_file" || ! -f "$compose_file" ]]; then
+                log_error "未找到 compose 配置文件，无可导出内容"
+            else
+                local export_tar
+                export_tar=$(mf_compose_export_backup "$current_dir" "$compose_file")
+                if [[ -n "$export_tar" && -f "$export_tar" ]]; then
+                    log_ok "配置备份已导出：${export_tar}"
+                    log_info "包含 compose 文件与 .env 等附属文件（不含数据卷内容）"
+                else
+                    log_error "导出失败"
+                fi
+            fi
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            break_end
+            ;;
+        20)
+            echo -e ""
+            echo -e "${gl_bai}正在检测 ${gl_huang}$current_dir_name${gl_bai} 端口占用冲突 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            local conflict_rc=0
+            mf_compose_port_conflicts "$project_name" "$current_dir"
+            conflict_rc=$?
+            case "$conflict_rc" in
+            0)
+                log_warn "检测到端口冲突，请处理后再启动服务"
+                ;;
+            1)
+                log_ok "未发现端口冲突"
+                ;;
+            2)
+                log_warn "系统缺少 ss 命令，无法检测端口占用"
+                ;;
+            *)
+                log_info "未检测到已发布端口（服务可能未启动）"
+                ;;
+            esac
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
             ;;
@@ -53579,14 +54173,14 @@ show_compose_commands_menu() {
             break_end
             ;;
         23)
-            mf_compose_port_access "$current_dir_name" allow
+            mf_compose_port_access "$current_dir_name" allow "${compose_file:-docker-compose.yml}"
             rc=$?
             [[ "$rc" -eq 3 || "$rc" -eq 130 ]] && continue
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
             ;;
         24)
-            mf_compose_port_access "$current_dir_name" block
+            mf_compose_port_access "$current_dir_name" block "${compose_file:-docker-compose.yml}"
             rc=$?
             [[ "$rc" -eq 3 || "$rc" -eq 130 ]] && continue
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -53605,57 +54199,84 @@ show_compose_commands_menu() {
             ;;
         88)
             echo -e ""
-            echo -e "${gl_bai}正在停止并删除 ${gl_huang}$current_dir_name${gl_bai} 服务及相关资源 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
+            echo -e "${gl_bai}正在停止并清理 ${gl_huang}$current_dir_name${gl_bai} 项目的容器与相关资源 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            echo -e "${gl_hong}⚠️  警告: 此操作将删除容器、网络和卷、删除项目镜像！${gl_bai}"
-            echo -e "${gl_bai}数据卷不会被删除，但网络和相关资源将被清理${gl_bai}"
+            echo -e "${gl_hong}⚠️  警告：本操作会删除以下内容，且不可恢复${gl_bai}"
+            echo -e "${gl_bai}  1. 本项目的容器与网络${gl_bai}"
+            echo -e "${gl_bai}  2. 本项目使用的镜像（down --rmi all）${gl_bai}"
+            echo -e "${gl_bai}  3. 全机所有未被容器使用的镜像、网络与数据卷（docker system prune -af --volumes）${gl_bai}"
+            echo -e "${gl_bai}  4. 全机悬空构建缓存${gl_bai}"
+            echo -e "${gl_huang}注意：其它项目正在使用的数据卷不会被删除，但未挂载的卷会被清空${gl_bai}"
+            echo -e "${gl_huang}项目目录与项目内数据卷内容保留；如需连目录一起删除请用 99${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            read -r -e -p "$(echo -e "${gl_bai}确认执行？ (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" confirm
-            if [[ "$confirm" =~ ^[Yy]$ ]]; then
-                # ⚠️ 警告: 此操作将删除当前项目容器、网络、项目数据卷；同时全局清理所有闲置镜像和闲置数据卷！
-                # docker-compose down --volumes --remove-orphans && docker system prune -af --volumes
-                # 停止容器、网络、删除项目镜像，同时清理孤儿容器 + 全部未使用镜像、全部未使用网络、全部未使用卷、悬空构建缓存
-                mf_compose_exec down --rmi all --remove-orphans && docker system prune -af --volumes
-                echo -e ""
-                echo -e "${gl_lv}✓ 服务、网络和卷已清理完成${gl_bai}"
-            else
-                echo -e "${gl_huang}已取消操作${gl_bai}"
+            if ! mf_confirm_danger "清理 Compose 项目容器与全局闲置资源" "$current_dir_name"; then
+                echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+                continue
             fi
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            mf_compose_exec down --rmi all --remove-orphans && docker system prune -af --volumes
+            echo -e ""
+            echo -e "${gl_lv}✓ 服务、网络、镜像与闲置资源已清理完成${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
             ;;
         99)
             echo -e ""
-            echo -e "${gl_bai}正在停止并删除 ${gl_huang}$current_dir_name${gl_bai} 服务及相关资源 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
+            echo -e "${gl_bai}正在彻底清理 ${gl_huang}$current_dir_name${gl_bai} 项目 ${gl_hong}.${gl_huang}.${gl_lv}.${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            echo -e "${gl_hong}⚠️  警告: 此操作将删除容器、网络、卷、镜像，并且【删除整个项目目录】！${gl_bai}"
-            echo -e "${gl_hong}项目目录路径：${gl_huang}${current_dir}${gl_bai}"
-            echo -e "${gl_bai}目录内所有文件都会被永久删除！${gl_bai}"
+            echo -e "${gl_hong}⚠️  警告：本操作会删除以下内容，且不可恢复${gl_bai}"
+            echo -e "${gl_bai}  1. 本项目的容器、网络、镜像与挂载卷${gl_bai}"
+            echo -e "${gl_bai}  2. 全机所有未被容器使用的镜像、网络、数据卷与构建缓存${gl_bai}"
+            echo -e "${gl_hong}  3. 【整个项目目录】：${gl_huang}${current_dir}${gl_bai}"
+            echo -e "${gl_hong}项目目录内所有文件（含 .env、配置、备份）都会被永久删除！${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            read -r -e -p "$(echo -e "${gl_hong}确认要执行吗？ ${gl_bai}(${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" confirm
-            if [[ "$confirm" =~ ^[Yy]$ ]]; then
-                mf_compose_exec down --rmi all --remove-orphans && docker system prune -af --volumes
-                echo -e "${gl_lv}✓ Compose容器、网络、卷已清理${gl_bai}"
-
-                local parent_dir
-                parent_dir=$(dirname "${current_dir}")
-                cd "${parent_dir}" || {
-                    log_error "无法切换到上级目录 ${parent_dir}"
-                    read -r
-                    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-                    break_end
-                }
-
-                echo -e "${gl_huang}正在删除项目目录：${current_dir}${gl_bai}"
-                rm -rf "${current_dir}"
-                echo -e "${gl_lv}✓ 项目目录已彻底删除${gl_bai}"
-
-                return 0
-            else
-                echo -e "${gl_huang}已取消操作${gl_bai}"
+            # 路径白名单校验：必须位于 compose 根目录之下、非软链、且不是根目录/家目录
+            local compose_root target_dir
+            compose_root="${MF_COMPOSE_ROOT_DEFAULT:-/vol1/1000/compose}"
+            target_dir="${current_dir%/}"
+            if [[ ! -d "$target_dir" ]]; then
+                log_error "项目目录不存在：$target_dir"
+                break_end
+                continue
+            fi
+            if [[ -L "$target_dir" ]]; then
+                log_error "项目目录是软链接，拒绝删除：$target_dir"
+                break_end
+                continue
+            fi
+            if [[ "$target_dir" != "$compose_root"/* ]]; then
+                log_error "项目目录不在 compose 根目录（${compose_root}）之下，拒绝删除：$target_dir"
+                break_end
+                continue
+            fi
+            if [[ "$target_dir" == "/" || "$target_dir" == "$HOME" || "$target_dir" == "$compose_root" ]]; then
+                log_error "目标路径受保护，拒绝删除：$target_dir"
+                break_end
+                continue
+            fi
+            echo -e "${gl_lv}路径校验通过${gl_bai}（位于 ${compose_root} 之下，非软链）"
+            if ! mf_confirm_danger "彻底清理 Compose 项目并删除项目目录" "$target_dir"; then
+                echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+                continue
             fi
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            break_end
+            mf_compose_exec down --rmi all --remove-orphans && docker system prune -af --volumes
+            echo -e "${gl_lv}✓ Compose容器、网络、卷已清理${gl_bai}"
+
+            local parent_dir
+            parent_dir=$(dirname "${target_dir}")
+            cd "${parent_dir}" || {
+                log_error "无法切换到上级目录 ${parent_dir}"
+                read -r
+                echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+                break_end
+            }
+
+            echo -e "${gl_huang}正在删除项目目录：${target_dir}${gl_bai}"
+            rm -rf "${target_dir}"
+            echo -e "${gl_lv}✓ 项目目录已彻底删除${gl_bai}"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            return 0
             ;;
         0) cancel_return; break ;;
         00 | 000 | 0000) exit_script ;;
@@ -65576,8 +66197,7 @@ mf_acme_renew() {
     acme_bin=$(mf_acme_bin) || { log_error "未安装 acme.sh，请先按 1 安装"; return 1; }
     while true; do
         echo -e ""
-        echo -e "${gl_huang}>>> ACME 续签${gl_bai}"
-        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        mf_ui_section "ACME 续签"
         echo -e "${gl_bufan}1.  ${gl_bai}测试续签 (--test)         ${gl_bufan}2.  ${gl_bai}强制续签 (--force)"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回ACME菜单          ${gl_hong}00. ${gl_bai}退出脚本"
