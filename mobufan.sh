@@ -1,5 +1,5 @@
 #!/bin/bash
-sh_v="3.5.12"
+sh_v="3.6.0"
 
 # ===== 统一退出码常量（E01）=====
 readonly MF_EXIT_OK=0
@@ -65960,6 +65960,26 @@ mf_ssl_conf_meta() {
     printf '%s|%s|%s' "${sn:--}" "${listen:--}" "${cert:--}"
 }
 
+# 站点访问链接：由 server_name + listen 拼出 https/http://host[:port]
+# 泛域名（*.x.com）、占位符（_ / default_server）无法直接跳转，返回 1
+mf_ssl_site_url() {
+    local sn="${1:-}" listen="${2:-}" host="" port="" scheme="http" tok
+    for tok in $sn; do
+        case "$tok" in
+        *'*'* | _* | ~* | -*) continue ;;
+        esac
+        host="$tok"
+        break
+    done
+    [[ -n "$host" ]] || return 1
+    port=$(printf '%s' "$listen" | sed -nE 's/.*:([0-9]+).*/\1/p')
+    [[ -z "$port" ]] && port=$(printf '%s' "$listen" | grep -oE '[0-9]+' | head -n1)
+    if printf '%s' "$listen" | grep -qi 'ssl'; then scheme="https"; fi
+    if [[ "$scheme" == "https" && "$port" == "443" ]]; then port=""; fi
+    if [[ "$scheme" == "http" && "$port" == "80" ]]; then port=""; fi
+    printf '%s://%s%s' "$scheme" "$host" "${port:+:$port}"
+}
+
 # conf 引用的证书指纹：先按 conf 里的原始路径，再按 readlink 解析后的路径
 mf_ssl_conf_cert_fp() {
     local p="${1:-}" real fp=""
@@ -66109,11 +66129,11 @@ mf_disp_width() {
     printf '%s' $((${chars:-0} + ${wide:-0}))
 }
 
-# 按显示宽度右补空格（忽略颜色转义，列宽才对得上）
+# 按显示宽度右补空格（忽略颜色转义，列宽才对得上；宽度算法不依赖 locale）
 mf_pad() {
     local text="${1:-}" width="${2:-0}" plain w pad
     plain=$(printf '%s' "$text" | sed -E 's/\x1b\[[0-9;]*m//g')
-    w=$(mf_disp_width "$plain")
+    w=$(mf_zh_width "$plain")
     pad=$((width - w))
     (( pad > 0 )) || pad=0
     printf '%s%*s' "$text" "$pad" ""
@@ -66186,7 +66206,7 @@ mf_ssl_conf_page() {
 
 # 单文件预览：摘要 + 分页正文
 mf_ssl_conf_preview_one() {
-    local f="${1:-}" meta sn listen cert size
+    local f="${1:-}" meta sn listen cert size url
     [[ -f "$f" ]] || { log_error "配置文件不存在：$f"; return 1; }
     meta=$(mf_ssl_conf_meta "$f")
     sn="${meta%%|*}"
@@ -66194,11 +66214,13 @@ mf_ssl_conf_preview_one() {
     listen="${meta%%|*}"
     cert="${meta#*|}"
     size=$(wc -l < "$f" 2>/dev/null || echo "?")
+    url=$(mf_ssl_site_url "$sn" "$listen") || url=""
     echo -e ""
     echo -e "${gl_zi}>>> 预览：${f##*/}${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     echo -e "${gl_huang}server_name：${gl_bai}${sn}"
     echo -e "${gl_huang}监听端口  ：${gl_bai}${listen}"
+    [[ -n "$url" ]] && echo -e "${gl_huang}访问链接  ：${gl_lan}${url}${gl_bai}"
     echo -e "${gl_huang}证书      ：${gl_bai}${cert}"
     echo -e "${gl_huang}行数      ：${gl_bai}${size}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -66218,11 +66240,54 @@ mf_ssl_conf_show_ssl_lines() {
     return 0
 }
 
+# 作用站点表格：第二列为可点击访问链接，列宽按最长链接自适应
+mf_ssl_conf_sites_table() {
+    local -a files=("$@")
+    local cnt=${#files[@]}
+    local -a r_f=() r_u=() r_l=() r_c=()
+    local w_url=0 w_sn url uw ws fname line meta sn listen certline i
+    for line in "${files[@]}"; do
+        meta=$(mf_ssl_conf_meta "$line")
+        sn="${meta%%|*}"
+        meta="${meta#*|}"
+        listen="${meta%%|*}"
+        certline="${meta#*|}"
+        if url=$(mf_ssl_site_url "$sn" "$listen"); then
+            :
+        else
+            url="$sn"
+        fi
+        uw=$(mf_disp_width "$url")
+        (( uw > w_url )) && w_url=$uw
+        r_f+=("${line##*/}")
+        r_u+=("$url")
+        r_l+=("$listen")
+        r_c+=("${certline##*/}")
+    done
+    # 列宽 = 最长链接 + 1 列间隙；超过上限才截断链接（MF_SSL_SITE_URL_WIDTH 可调上限）
+    local cap="${MF_SSL_SITE_URL_WIDTH:-48}"
+    [[ "$cap" =~ ^[0-9]+$ ]] && (( cap > 26 )) || cap=48
+    if (( w_url > cap - 1 )); then w_sn=$cap; else w_sn=$((w_url + 1)); fi
+    (( w_sn < 26 )) && w_sn=26
+    ws="8 30 ${w_sn} 12 0"
+    mf_ssl_trow "$ws" "$gl_hui序号" "$gl_hui配置文件" "$gl_hui访问链接" "$gl_hui监听" "$gl_hui证书行"
+    mf_ssl_trow "$ws" "$gl_hui$(mf_dashes 6)" "$gl_hui$(mf_dashes 28)" "$gl_hui$(mf_dashes $((w_sn - 2)))" "$gl_hui$(mf_dashes 10)" "$gl_hui$(mf_dashes 20)"
+    for (( i = 0; i < cnt; i++ )); do
+        fname="${r_f[$i]}"
+        [[ "${#fname}" -gt 26 ]] && fname="${fname:0:26}..."
+        url="${r_u[$i]}"
+        if (( w_url > cap - 1 )) && [[ "${#url}" -gt $((cap - 6)) ]]; then
+            url="${url:0:$((cap - 9))}..."
+        fi
+        mf_ssl_trow "$ws" "$gl_bai$((i + 1))" "$gl_bai$fname" "$gl_lan$url${gl_bai}" "$gl_bai${r_l[$i]}" "$gl_bai${r_c[$i]}"
+    done
+}
+
 # 第二层：某证书的作用站点列表 + 预览
 mf_ssl_conf_sites_menu() {
     local cert="${1:-}" key="${2:-}" name="${3:-}"
     local -a files=()
-    local line choice i cnt meta sn listen certline tmp
+    local line choice cnt tmp
     clear
     mf_ssl_conf_collect "$cert" "$key"
     files=("${MF_CONF_FILES[@]}")
@@ -66248,19 +66313,7 @@ mf_ssl_conf_sites_menu() {
             echo -e "${gl_hui}匹配方式：路径精确匹配${gl_bai}"
             ;;
         esac
-        mf_ssl_trow "8 30 26 12 0" "$gl_hui序号" "$gl_hui配置文件" "$gl_hui"server_name "$gl_hui监听" "$gl_hui证书行"
-        mf_ssl_trow "8 30 26 12 0" "$gl_hui$(mf_dashes 6)" "$gl_hui$(mf_dashes 28)" "$gl_hui$(mf_dashes 24)" "$gl_hui$(mf_dashes 10)" "$gl_hui$(mf_dashes 20)"
-        i=0
-        for line in "${files[@]}"; do
-            i=$((i + 1))
-            meta=$(mf_ssl_conf_meta "$line")
-            sn="${meta%%|*}"
-            meta="${meta#*|}"
-            listen="${meta%%|*}"
-            certline="${meta#*|}"
-            [[ "${#sn}" -gt 22 ]] && sn="${sn:0:21}…"
-            mf_ssl_trow "8 30 26 12 0" "$gl_bai$i" "$gl_bai${line##*/}" "$gl_bai$sn" "$gl_bai$listen" "$gl_bai${certline##*/}"
-        done
+        mf_ssl_conf_sites_table "${files[@]}"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_hui}序号=预览全文  s=只看证书/监听行  a=合并预览全部  e=nginx -t 校验  m=配置文件管理器  0=返回${gl_bai}"
         read -r -e -p "$(echo -e "${gl_bai}输入序号或命令: ")" choice || return 130
