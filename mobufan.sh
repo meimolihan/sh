@@ -12761,7 +12761,7 @@ ldnmp_v() {
 install_ldnmp_conf() {
 
     cd /home && mkdir -p web/html web/mysql web/certs web/conf.d web/stream.d web/redis web/log/nginx && touch web/docker-compose.yml
-    wget -O /etc/nginx/nginx.conf "https://gitee.com/meimolihan/script/raw/master/nginx/nginx.conf"
+    wget -O /etc/nginx/nginx.conf "https://gitee.com/meimolihan/sh/raw/master/nginx/nginx.conf"
 
     default_server_ssl
 
@@ -13151,7 +13151,7 @@ nginx_waf() {
     local mode=$1
 
     if ! grep -q "kjlion/nginx:alpine" /etc/nginx/docker-compose.yml; then
-        wget -O /etc/nginx/nginx.conf "https://gitee.com/meimolihan/script/raw/master/nginx/nginx.conf"
+        wget -O /etc/nginx/nginx.conf "https://gitee.com/meimolihan/sh/raw/master/nginx/nginx.conf"
     fi
 
     if [ "$mode" == "on" ]; then
@@ -13250,7 +13250,7 @@ nginx_br() {
     local mode=$1
 
     if ! grep -q "kjlion/nginx:alpine" /etc/nginx/docker-compose.yml; then
-        wget -O /etc/nginx/nginx.conf "https://gitee.com/meimolihan/script/raw/master/nginx/nginx.conf"
+        wget -O /etc/nginx/nginx.conf "https://gitee.com/meimolihan/sh/raw/master/nginx/nginx.conf"
     fi
 
     if [ "$mode" == "on" ]; then
@@ -13299,7 +13299,7 @@ nginx_zstd() {
     local mode=$1
 
     if ! grep -q "kjlion/nginx:alpine" /etc/nginx/docker-compose.yml; then
-        wget -O /etc/nginx/nginx.conf "https://gitee.com/meimolihan/script/raw/master/nginx/nginx.conf"
+        wget -O /etc/nginx/nginx.conf "https://gitee.com/meimolihan/sh/raw/master/nginx/nginx.conf"
     fi
 
     if [ "$mode" == "on" ]; then
