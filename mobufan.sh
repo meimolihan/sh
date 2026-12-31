@@ -1,5 +1,5 @@
 #!/bin/bash
-sh_v="3.5.6"
+sh_v="3.5.8"
 
 # ===== 统一退出码常量（E01）=====
 readonly MF_EXIT_OK=0
@@ -64643,7 +64643,7 @@ mf_ssl_deploy_to_nginx() {
     chmod 600 "$dest_key"
     log_ok "已部署证书：${gl_huang}$dest_crt${gl_bai} / ${gl_huang}$dest_key${gl_bai}"
     if [[ "$cert_file" == "$HOME/.acme.sh/"* ]]; then
-        log_warn "此方式不会随续期刷新副本；要让续期自动更新，请用「证书加固」或 ACME 菜单 5"
+        log_warn "此方式不会随续期刷新副本；要让续期自动更新，请用「证书加固」或 ACME 菜单 10"
     fi
     mf_ssl_reload_nginx
     echo -e "${gl_huang}Nginx SSL 配置片段：${gl_bai}"
@@ -65116,15 +65116,15 @@ mf_acme_status() {
         if (( inst > 0 )); then
             echo -e "${gl_bai}续期自动刷新：${gl_lv}已配置${gl_bai} (${inst} 张证书已注册 install-cert)"
         else
-            echo -e "${gl_bai}续期自动刷新：${gl_huang}未配置${gl_bai} (按 10 证书加固，续期自动写入并重载)"
+            echo -e "${gl_bai}续期自动刷新：${gl_huang}未配置${gl_bai} (按 12 证书加固，续期自动写入并重载)"
         fi
     else
         echo -e "${gl_bai}acme.sh：${gl_hong}未安装${gl_bai}  ${gl_huang}按 1 安装${gl_bai}"
     fi
-    if crontab -l 2>/dev/null | grep -qF 'acme.sh --cron'; then
+    if crontab -l 2>/dev/null | grep -qE 'acme\.sh.*--cron'; then
         echo -e "${gl_bai}自动续签：${gl_lv}已配置${gl_bai}"
     else
-        echo -e "${gl_bai}自动续签：${gl_huang}未配置${gl_bai} (安装时自动写入，可用 acme.sh --upgrade --auto-upgrade 恢复)"
+        echo -e "${gl_bai}自动续签：${gl_huang}未配置${gl_bai} (按 7 配置，或 acme.sh --upgrade --auto-upgrade 恢复)"
     fi
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 }
@@ -65220,7 +65220,7 @@ mf_acme_issue_webroot() {
     local d
     for d in "${domain_arr[@]}"; do args+=(-d "$d"); done
     "${args[@]}" || { log_error "Webroot 模式签发失败，请确认 80 端口可访问且域名已解析"; return 1; }
-    log_ok "证书签发完成，可用 5 安装到 Nginx 路径"
+    log_ok "证书签发完成，可用 10 安装到 Nginx 路径"
 }
 
 mf_acme_issue_dns() {
@@ -65242,7 +65242,7 @@ mf_acme_issue_dns() {
     for d in "${domain_arr[@]}"; do args+=(-d "$d"); done
     log_info "正在通过 Cloudflare DNS API 签发证书..."
     "${args[@]}" || { log_error "DNS API 签发失败，请检查 Token 权限与 DNS 生效情况"; return 1; }
-    log_ok "证书签发完成，可用 5 安装到 Nginx 路径"
+    log_ok "证书签发完成，可用 10 安装到 Nginx 路径"
 }
 
 mf_acme_install_cert() {
@@ -65276,7 +65276,9 @@ mf_acme_list_certs() {
     mf_acme_cert_list_days
 }
 
-mf_acme_renew() {
+# ===== v3.5.8 方案 D：测试/强制续签（对齐 Certbot 6）=====
+# 旧实现保留为 legacy，MF_ACME_RENEW_LEGACY=1 可回退（N03）
+mf_acme_renew_legacy() {
     mf_ui_section "续期证书"
     mf_is_root || { log_error "该操作需要 root 权限"; return 1; }
     local acme_bin
@@ -65295,6 +65297,196 @@ mf_acme_renew() {
     log_ok "续期完成"
 }
 
+# 测试续签（--test + Staging CA）：验证续签链路，结束后自动恢复生产证书与 CA 配置
+mf_acme_renew_test() {
+    local acme_bin="$1" domain confirm rc
+    local state_dir backup_dir backup_name backup_path src
+    echo -e ""
+    echo -e "${gl_huang}>>> 测试续签 (--test)${gl_bai}"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    log_warn "测试续签走 Let's Encrypt Staging CA，用于验证 DNS/Webroot 等续签链路是否通畅"
+    log_warn "测试后会自动恢复原生产证书与 CA 配置，测试证书不会留在 Nginx 目录"
+    read -r -e -p "$(echo -e "${gl_bai}请输入已签发证书的主域名 (${gl_huang}0${gl_bai}返回): ")" domain || return 130
+    [[ "$domain" == "00" || "$domain" == "000" || "$domain" == "0000" ]] && exit_script
+    [[ -z "$domain" || "$domain" == "0" ]] && return 3
+    domain="${domain#\*.}"
+    domain="${domain%/}"
+    mf_ssl_check_domains "$domain" || return 1
+    src="$HOME/.acme.sh/$domain"
+    [[ -d "$src" ]] || { log_error "未找到 $domain 的证书目录：$src"; return 1; }
+    read -r -e -p "$(echo -e "${gl_bai}确定要对该域名执行测试续签吗？ (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" confirm || return 130
+    case "$confirm" in
+    [Yy]) ;;
+    [Nn]|"") log_info "已取消测试续签"; return 3 ;;
+    *) handle_y_n; return 3 ;;
+    esac
+    state_dir="${MF_STATE_DIR:-$HOME/.mobufan}"
+    backup_dir="$state_dir/acme_test_backup"
+    backup_name="${domain}_$(date +%Y%m%d_%H%M%S)"
+    backup_path="$backup_dir/$backup_name"
+    mkdir -p "$backup_dir" || { log_error "创建证书备份目录失败"; return 1; }
+    cp -a "$src" "$backup_path" || { log_error "备份证书目录失败"; return 1; }
+    log_ok "已备份证书目录与 CA 配置：$backup_path"
+    log_info "正在测试续签（--test / letsencrypt_test）：$domain ..."
+    "$acme_bin" --renew -d "$domain" --force --test --server letsencrypt_test
+    rc=$?
+    cp -a "$backup_path/." "$src/" || {
+        log_error "自动恢复失败，请手动从 $backup_path 恢复 $src"; return 1;
+    }
+    if (( rc == 0 )); then
+        log_ok "测试续签通过，已自动恢复原生产证书与 CA 配置"
+    else
+        log_error "测试续签失败 (rc=$rc)，已自动恢复原生产证书与 CA 配置"
+        return 1
+    fi
+    log_info "测试备份保留于：$backup_path"
+    return 0
+}
+
+# 强制续签：指定域名 --force，留空 --renew-all --force
+mf_acme_renew_force() {
+    local acme_bin="$1" domain
+    echo -e ""
+    echo -e "${gl_huang}>>> 强制续签 (--force)${gl_bai}"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    read -r -e -p "$(echo -e "${gl_bai}输入要强制续签的域名，留空则强制续签全部 (${gl_huang}0${gl_bai}返回): ")" domain || return 130
+    [[ "$domain" == "00" || "$domain" == "000" || "$domain" == "0000" ]] && exit_script
+    [[ "$domain" == "0" ]] && return 3
+    if [[ -z "$domain" ]]; then
+        log_info "正在强制续签所有证书..."
+        "$acme_bin" --renew-all --force || { log_error "强制续签失败"; return 1; }
+        log_ok "全部证书强制续签完成"
+    else
+        domain="${domain#\*.}"
+        domain="${domain%/}"
+        mf_ssl_check_domains "$domain" || return 1
+        log_info "正在强制续签：$domain"
+        "$acme_bin" --renew -d "$domain" --force || { log_error "强制续签失败"; return 1; }
+        log_ok "强制续签完成：$domain"
+    fi
+    return 0
+}
+
+# 续签子面板（对齐 Certbot 6：1 测试续签 / 2 强制续签）
+mf_acme_renew() {
+    [[ "${MF_ACME_RENEW_LEGACY:-0}" == "1" ]] && { mf_acme_renew_legacy; return $?; }
+    mf_is_root || { log_error "该操作需要 root 权限"; return 1; }
+    local acme_bin sub_choice
+    acme_bin=$(mf_acme_bin) || { log_error "未安装 acme.sh，请先按 1 安装"; return 1; }
+    while true; do
+        echo -e ""
+        echo -e "${gl_huang}>>> ACME 续签${gl_bai}"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        echo -e "${gl_bufan}1.  ${gl_bai}测试续签 (--test)         ${gl_bufan}2.  ${gl_bai}强制续签 (--force)"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        echo -e "${gl_huang}0.  ${gl_bai}返回ACME菜单          ${gl_hong}00. ${gl_bai}退出脚本"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" sub_choice || return 130
+        case "$sub_choice" in
+        1) mf_acme_renew_test "$acme_bin"; mf_ssl_menu_finish ;;
+        2) mf_acme_renew_force "$acme_bin"; mf_ssl_menu_finish ;;
+        0|"") return 3 ;;
+        00|000|0000) exit_script ;;
+        *) handle_invalid_input ;;
+        esac
+    done
+}
+
+# 签发方式选择子面板（对齐 Certbot 3：DNS API 自动签发，Webroot 下沉为子选项）
+mf_acme_issue_selector() {
+    local sub_choice
+    echo -e ""
+    echo -e "${gl_huang}>>> 选择签发方式${gl_bai}"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    echo -e "${gl_bufan}1.  ${gl_bai}DNS API签发(泛域名)   ${gl_bufan}2.  ${gl_bai}Webroot模式签发"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    echo -e "${gl_huang}0.  ${gl_bai}返回ACME菜单         ${gl_hong}00. ${gl_bai}退出脚本"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    read -r -e -p "$(echo -e "${gl_bai}请输入你的选择: ")" sub_choice || return 130
+    case "$sub_choice" in
+    1) mf_acme_issue_dns; return $? ;;
+    2) mf_acme_issue_webroot; return $? ;;
+    0|"") return 3 ;;
+    00|000|0000) exit_script ;;
+    *) handle_invalid_input; return 1 ;;
+    esac
+}
+
+# 手动 DNS 验证申请（对齐 Certbot 4：两步式 TXT 记录验证）
+mf_acme_issue_manual_dns() {
+    mf_ui_section "手动 DNS 验证申请证书"
+    mf_is_root || { log_error "该操作需要 root 权限"; return 1; }
+    local acme_bin
+    acme_bin=$(mf_acme_bin) || { log_error "未安装 acme.sh，请先按 1 安装"; return 1; }
+    local domains confirm
+    read -r -e -p "$(echo -e "${gl_bai}请输入域名，多个用空格分隔 (如 ${gl_huang}example.com *.example.com${gl_bai}) (${gl_huang}0${gl_bai}返回): ")" domains || return 130
+    [[ "$domains" == "00" || "$domains" == "000" || "$domains" == "0000" ]] && exit_script
+    [[ -z "$domains" || "$domains" == "0" ]] && return 3
+    local -a domain_arr=() args=()
+    read -r -a domain_arr <<< "$domains"
+    [[ "${#domain_arr[@]}" -gt 0 ]] || { log_error "未解析到有效域名"; return 1; }
+    mf_ssl_check_domains "${domain_arr[@]}" || return 1
+    local d
+    for d in "${domain_arr[@]}"; do args+=(-d "$d"); done
+    log_warn "手动 DNS 模式不能自动续期，每次续期需重加 TXT 记录；有 DNS API 请优先用 3"
+    log_info "第一步：生成 _acme-challenge TXT 验证记录..."
+    "$acme_bin" --issue --dns "${args[@]}" --yes-I-know-dns-manual-mode-enough-go-ahead-please \
+        || { log_error "获取 TXT 验证记录失败"; return 1; }
+    read -r -e -p "$(echo -e "${gl_bai}请在 DNS 面板添加上述 TXT 记录并确认生效后回车继续，输入 ${gl_huang}0${gl_bai} 取消: ")" confirm || return 130
+    [[ "$confirm" == "00" || "$confirm" == "000" || "$confirm" == "0000" ]] && exit_script
+    [[ "$confirm" == "0" ]] && { log_info "已取消手动 DNS 验证"; return 3; }
+    log_info "第二步：向 CA 提交验证并签发证书..."
+    "$acme_bin" --renew --dns "${args[@]}" --yes-I-know-dns-manual-mode-enough-go-ahead-please \
+        || { log_error "手动 DNS 验证签发失败，请确认 TXT 记录已生效"; return 1; }
+    log_ok "证书签发完成，可用 10 安装到 Nginx 路径"
+}
+
+# 配置自动续签与重载（对齐 Certbot 7：幂等写入 cron + 检查续期重载注册）
+mf_acme_auto_renew() {
+    mf_ui_section "配置自动续签与重载"
+    mf_is_root || { log_error "该操作需要 root 权限"; return 1; }
+    local acme_bin cron_job cf inst=0
+    acme_bin=$(mf_acme_bin) || { log_error "未安装 acme.sh，请先按 1 安装"; return 1; }
+    cron_job="0 3 * * * \"$acme_bin\" --cron --home \"$HOME/.acme.sh\" >/dev/null"
+    if crontab -l 2>/dev/null | grep -qE 'acme\.sh.*--cron'; then
+        log_ok "每日续签检查任务已存在"
+    else
+        (crontab -l 2>/dev/null; echo "$cron_job") | mf_crontab_install \
+            || { log_error "写入 crontab 失败"; return 1; }
+        log_ok "已添加每日 03:00 续签检查任务"
+    fi
+    for cf in "$HOME"/.acme.sh/*/*.conf; do
+        [[ -f "$cf" ]] || continue
+        grep -q '^Le_ReloadCmd=' "$cf" 2>/dev/null && inst=$((inst + 1))
+    done
+    if (( inst > 0 )); then
+        log_ok "已有 $inst 张证书注册续期自动重载"
+    else
+        log_warn "尚未配置续期自动重载，请按 12 证书加固"
+    fi
+}
+
+# 查看 acme.sh 日志（只读，最多展示最近 5 份、每份末尾 15 行）
+mf_acme_view_logs() {
+    local acme_home="$HOME/.acme.sh" f shown=0
+    local -a logs=()
+    for f in "$acme_home"/*/*.log "$acme_home"/acme.sh.log /var/log/acme.sh.log; do
+        [[ -s "$f" ]] && logs+=("$f")
+    done
+    if (( ${#logs[@]} == 0 )); then
+        log_warn "未找到 acme.sh 日志文件"
+        return 0
+    fi
+    for f in "${logs[@]}"; do
+        echo -e "${gl_huang}${f}${gl_bai}"
+        tail -n 15 "$f" 2>/dev/null
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        shown=$((shown + 1))
+        (( shown >= 5 )) && break
+    done
+    log_info "共找到 ${#logs[@]} 份日志，以上展示最近 $shown 份"
+}
+
 mf_acme_manage() {
     mf_is_root || { log_error "该操作需要 root 权限"; return 1; }
     local acme_bin
@@ -65305,6 +65497,7 @@ mf_acme_manage() {
         echo -e "${gl_huang}>>> acme.sh 证书管理${gl_bai}"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_bufan}1.  ${gl_bai}设置默认CA服务商       ${gl_bufan}2.  ${gl_bai}删除已管理证书"
+        echo -e "${gl_bufan}3.  ${gl_bai}查看日志"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回ACME菜单          ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -65328,6 +65521,13 @@ mf_acme_manage() {
             log_ok "已删除证书：$domain"
             mf_ssl_menu_finish
             ;;
+        3)
+            echo -e ""
+            echo -e "${gl_huang}>>> acme.sh 日志${gl_bai}"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            mf_acme_view_logs
+            mf_ssl_menu_finish
+            ;;
         0|"") return 3 ;;
         00|000|0000) exit_script ;;
         *) handle_invalid_input ;;
@@ -65347,11 +65547,11 @@ mf_acme_menu() {
         echo -e "${gl_bufan}1.  ${gl_bai}安装acme.sh        ${gl_bufan}2.  ${gl_bai}配置Cloudflare DNS API"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}【签发与部署】${gl_bai}"
-        echo -e "${gl_bufan}3.  ${gl_bai}Webroot模式签发    ${gl_bufan}4.  ${gl_bai}DNS API签发(泛域名)"
-        echo -e "${gl_bufan}5.  ${gl_bai}安装证书到Nginx    ${gl_bufan}6.  ${gl_bai}查看已管理证书"
-        echo -e "${gl_bufan}7.  ${gl_bai}续期证书           ${gl_bufan}8.  ${gl_bai}设置CA / 删除证书"
-        echo -e "${gl_bufan}9.  ${gl_bai}管理已申请证书目录 ${gl_bufan}10. ${gl_bai}证书加固(复制+续期自动重载)"
-        echo -e "${gl_bufan}11. ${gl_bai}证书作用站点预览"
+        echo -e "${gl_bufan}3.  ${gl_bai}DNS API签发(含Webroot) ${gl_bufan}4.  ${gl_bai}手动DNS验证申请"
+        echo -e "${gl_bufan}5.  ${gl_bai}查看已管理证书       ${gl_bufan}6.  ${gl_bai}测试/强制续签"
+        echo -e "${gl_bufan}7.  ${gl_bai}配置自动续签与重载   ${gl_bufan}8.  ${gl_bai}设置CA / 删除证书 / 查看日志"
+        echo -e "${gl_bufan}9.  ${gl_bai}管理已申请证书目录   ${gl_bufan}10. ${gl_bai}安装证书到Nginx"
+        echo -e "${gl_bufan}11. ${gl_bai}证书作用站点预览     ${gl_bufan}12. ${gl_bai}证书加固(复制+续期自动重载)"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回Web管理        ${gl_hong}00. ${gl_bai}退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -65359,15 +65559,16 @@ mf_acme_menu() {
         case "$choice" in
         1) mf_acme_install; mf_ssl_menu_finish ;;
         2) mf_acme_cf_credentials; mf_ssl_menu_finish ;;
-        3) mf_acme_issue_webroot; mf_ssl_menu_finish ;;
-        4) mf_acme_issue_dns; mf_ssl_menu_finish ;;
-        5) mf_acme_install_cert; mf_ssl_menu_finish ;;
-        6) mf_acme_list_certs; mf_ssl_menu_finish ;;
-        7) mf_acme_renew; mf_ssl_menu_finish ;;
+        3) mf_acme_issue_selector; mf_ssl_menu_finish ;;
+        4) mf_acme_issue_manual_dns; mf_ssl_menu_finish ;;
+        5) mf_acme_list_certs; mf_ssl_menu_finish ;;
+        6) mf_acme_renew ;;
+        7) mf_acme_auto_renew; mf_ssl_menu_finish ;;
         8) mf_acme_manage ;;
         9) mf_ssl_cert_dir_menu "$HOME/.acme.sh" ;;
-        10) mf_ssl_harden_menu ;;
+        10) mf_acme_install_cert; mf_ssl_menu_finish ;;
         11) mf_ssl_conf_preview_menu; mf_ssl_menu_finish ;;
+        12) mf_ssl_harden_menu ;;
         0|"") cancel_return "Web 管理"; return 3 ;;
         00|000|0000) exit_script ;;
         *) handle_invalid_input ;;
