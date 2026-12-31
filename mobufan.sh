@@ -1,5 +1,5 @@
 #!/bin/bash
-sh_v="3.5.11"
+sh_v="3.5.12"
 
 # ===== 统一退出码常量（E01）=====
 readonly MF_EXIT_OK=0
@@ -64676,16 +64676,30 @@ mf_ssl_cert_status_line() {
     return 0
 }
 
+mf_ssl_is_wildcard() {
+    local cert="$1"
+    command -v openssl &>/dev/null || return 1
+    [[ -f "$cert" ]] || return 1
+    openssl x509 -noout -ext subjectAltName -in "$cert" 2>/dev/null \
+        | tr ',' '\n' | grep -qE 'DNS:\*\.' && return 0
+    return 1
+}
+
 mf_letsencrypt_cert_list() {
-    [[ -d /etc/letsencrypt/live ]] || { log_info "未找到 /etc/letsencrypt/live，尚无 Certbot 证书"; return 0; }
-    local d cert found=0
-    for d in /etc/letsencrypt/live/*; do
+    local live_dir="${MF_LE_LIVE_DIR:-/etc/letsencrypt/live}"
+    [[ -d "$live_dir" ]] || { log_info "未找到 $live_dir，尚无 Certbot 证书"; return 0; }
+    local d cert disp found=0
+    for d in "$live_dir"/*; do
         [[ -d "$d" && -f "$d/fullchain.pem" ]] || continue
         found=1
         cert="$d/fullchain.pem"
-        mf_ssl_cert_status_line "$(basename "$d")" "$cert"
+        disp="$(basename "$d")"
+        if mf_ssl_is_wildcard "$cert"; then
+            disp="$(mf_ssl_display_name "$cert" "$disp")"
+        fi
+        mf_ssl_cert_status_line "$disp" "$cert"
     done
-    [[ "$found" -eq 1 ]] || log_info "/etc/letsencrypt/live 下暂无证书"
+    [[ "$found" -eq 1 ]] || log_info "$live_dir 下暂无证书"
 }
 
 # 获取 acme.sh 可执行路径（优先用户主目录安装）
@@ -65084,11 +65098,29 @@ mf_certbot_issue_manual() {
 
 mf_certbot_view_certs() {
     mf_ui_section "已申请证书与到期时间"
+    local live_dir="${MF_LE_LIVE_DIR:-/etc/letsencrypt/live}"
+    local out="" line nm pre
     if command -v certbot &>/dev/null; then
-        certbot certificates 2>/dev/null || mf_letsencrypt_cert_list
-    else
-        mf_letsencrypt_cert_list
+        out=$(certbot certificates 2>/dev/null) || out=""
     fi
+    if [[ -z "$out" ]]; then
+        mf_letsencrypt_cert_list
+        return 0
+    fi
+    while IFS= read -r line; do
+        case "$line" in
+        *"Certificate Name: "*)
+            pre="${line%%Certificate Name: *}"
+            nm="${line##*Certificate Name: }"
+            if mf_ssl_is_wildcard "$live_dir/$nm/fullchain.pem"; then
+                printf '%sCertificate Name: *.%s\n' "$pre" "${nm#\*.}"
+            else
+                printf '%s\n' "$line"
+            fi
+            ;;
+        *) printf '%s\n' "$line" ;;
+        esac
+    done <<< "$out"
 }
 
 mf_certbot_renew() {
