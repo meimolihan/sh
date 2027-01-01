@@ -61768,7 +61768,14 @@ docker_system_prune() {
     clear
     echo -e "${gl_zi}>>> 清理镜像容器网络${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-    read -r -e -p "$(echo -e "${gl_huang}提示: ${gl_bai}将清理无用的镜像容器网络，包括停止的容器，确定清理吗？(${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" choice
+    echo -e "${gl_huang}清理范围${gl_bai}"
+    echo -e "  ${gl_lv}1. ${gl_bai}停止的容器"
+    echo -e "  ${gl_lv}2. ${gl_bai}未使用的网络"
+    echo -e "  ${gl_lv}3. ${gl_bai}未使用的镜像"
+    echo -e "  ${gl_lv}4. ${gl_bai}未使用的构建缓存"
+    echo -e "  ${gl_lv}5. ${gl_bai}未使用的匿名卷"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    read -r -e -p "$(echo -e "${gl_huang}提示: ${gl_bai}确定清理吗？(${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" choice
     case "$choice" in
         [Yy])
             docker system prune -af --volumes
