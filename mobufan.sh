@@ -1,5 +1,5 @@
 #!/bin/bash
-sh_v="3.6.7"
+sh_v="3.6.10"
 
 # ===== 统一退出码常量（E01）=====
 readonly MF_EXIT_OK=0
@@ -32,6 +32,87 @@ mf_state_list() {
     ls -la "$MF_STATE_DIR"
 }
 
+# ===== 状态备份默认目录与打包选项记忆（A1 / A2）=====
+# STATE_BACKUP_DIR 存 paths.conf；三个附加打包选项存 prefs.conf（1/0），回车沿用上次
+MF_STATE_BACKUP_OPT_VALUE="0"
+
+mf_state_backup_default_dir() {
+    local dir
+    dir=$(mf_paths_get STATE_BACKUP_DIR "")
+    if [[ -n "$dir" && -d "$dir" ]]; then
+        printf '%s' "${dir%/}"
+    else
+        printf '%s' "$HOME"
+    fi
+}
+
+mf_state_backup_default_path() {
+    local dir
+    dir=$(mf_state_backup_default_dir)
+    if [[ "$dir" == "$HOME" ]]; then
+        printf '%s/.mobufan_state_backup_%s.tar.gz' "$dir" "$(date +%Y%m%d_%H%M%S)"
+    else
+        printf '%s/mobufan_state_backup_%s.tar.gz' "$dir" "$(date +%Y%m%d_%H%M%S)"
+    fi
+}
+
+mf_state_backup_resolve_out() {
+    local input="${1:-}" dir
+    [[ -n "$input" ]] || { mf_state_backup_default_path; return 0; }
+    if [[ "$input" == */ || -d "$input" ]]; then
+        dir="${input%/}"
+        [[ -d "$dir" ]] || return 1
+        mf_paths_set STATE_BACKUP_DIR "$dir" >/dev/null 2>&1 || true
+        printf '%s/mobufan_state_backup_%s.tar.gz' "$dir" "$(date +%Y%m%d_%H%M%S)"
+        return 0
+    fi
+    printf '%s' "$input"
+    return 0
+}
+
+# 结果回填 MF_STATE_BACKUP_OPT_VALUE，避免命令替换吞掉 handle_y_n 的提示输出
+mf_state_backup_opt_prompt() {
+    local label="$1" key="$2" def="$3" ans="" def_label="否"
+    MF_STATE_BACKUP_OPT_VALUE="$def"
+    [[ "$def" == "1" ]] && def_label="是"
+    read -r -e -p "$(echo -e "${gl_bai}${label}? (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}，回车沿用，默认 ${def_label}): ")" ans || return 130
+    if [[ -z "$ans" ]]; then
+        return 0
+    fi
+    if [[ "$ans" =~ ^[Yy]$ ]]; then
+        mf_pref_set "$key" 1 >/dev/null 2>&1 || true
+        MF_STATE_BACKUP_OPT_VALUE="1"
+        return 0
+    fi
+    if [[ "$ans" =~ ^[Nn]$ ]]; then
+        mf_pref_set "$key" 0 >/dev/null 2>&1 || true
+        MF_STATE_BACKUP_OPT_VALUE="0"
+        return 0
+    fi
+    handle_y_n
+    return 0
+}
+
+mf_state_backup_ask_opts() {
+    local d1 d2 d3
+    d1=$(mf_pref_get STATE_BACKUP_WITH_NGINX "0")
+    d2=$(mf_pref_get STATE_BACKUP_WITH_NGINX_CONFIG "0")
+    d3=$(mf_pref_get STATE_BACKUP_WITH_FRP "0")
+    [[ "$d1" == "1" || "$d1" == "0" ]] || d1=0
+    [[ "$d2" == "1" || "$d2" == "0" ]] || d2=0
+    [[ "$d3" == "1" || "$d3" == "0" ]] || d3=0
+    MF_STATE_BACKUP_WITH_NGINX="0"
+    MF_STATE_BACKUP_WITH_NGINX_CONFIG="0"
+    MF_STATE_BACKUP_WITH_FRP="0"
+    mf_state_backup_opt_prompt "同时打包 ${gl_huang}/etc/nginx/conf.d${gl_bai}" STATE_BACKUP_WITH_NGINX "$d1" || return 130
+    MF_STATE_BACKUP_WITH_NGINX="$MF_STATE_BACKUP_OPT_VALUE"
+    mf_state_backup_opt_prompt "同时打包 ${gl_huang}/etc/nginx/config${gl_bai} (含 CF 凭据等)" STATE_BACKUP_WITH_NGINX_CONFIG "$d2" || return 130
+    MF_STATE_BACKUP_WITH_NGINX_CONFIG="$MF_STATE_BACKUP_OPT_VALUE"
+    mf_state_backup_opt_prompt "同时打包 ${gl_huang}$(mf_frp_dir)${gl_bai} (FRP 运行配置，兼容/home/frp)" STATE_BACKUP_WITH_FRP "$d3" || return 130
+    MF_STATE_BACKUP_WITH_FRP="$MF_STATE_BACKUP_OPT_VALUE"
+    return 0
+}
+
 # 状态目录打包备份：mf_state_backup [--with-nginx] [--with-nginx-config] [--with-frp] [备份包路径]
 # P10：新增 --with-nginx（一并打包 /etc/nginx/conf.d）与包内 manifest 清单
 # B3：可选扩展包 --with-nginx-config(/etc/nginx/config) --with-frp($MF_STATE_DIR/frp，兼容 /home/frp)
@@ -48,7 +129,7 @@ mf_state_backup() {
         *) out="$arg" ;;
         esac
     done
-    out="${out:-$HOME/.mobufan_state_backup_$(date +%Y%m%d_%H%M%S).tar.gz}"
+    out="${out:-$(mf_state_backup_default_path)}"
     mf_state_init || return 1
     command -v tar &>/dev/null || { printf '%s\n' "缺少 tar 命令" >&2; return 127; }
 
@@ -249,15 +330,14 @@ mf_state_menu() {
             echo -e ""
             echo -e "${gl_huang}>>> 打包备份状态目录${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            read -r -e -p "$(echo -e "${gl_bai}备份包路径 (回车使用默认): ")" out || return 130
+            read -r -e -p "$(echo -e "${gl_bai}备份包路径 (回车存到 ${gl_huang}$(mf_state_backup_default_dir)${gl_bai}，输入目录将记住，0 取消): ")" out || return 130
             [[ "$out" == "0" ]] && { cancel_return; continue; }
-            local with_nginx="" with_nginx_config="" with_frp="" args=()
-            read -r -e -p "$(echo -e "${gl_bai}同时打包 ${gl_huang}/etc/nginx/conf.d${gl_bai}? (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}，默认N): ")" with_nginx || return 130
-            read -r -e -p "$(echo -e "${gl_bai}同时打包 ${gl_huang}/etc/nginx/config${gl_bai} (含 CF 凭据等)? (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}，默认N): ")" with_nginx_config || return 130
-            read -r -e -p "$(echo -e "${gl_bai}同时打包 ${gl_huang}$(mf_frp_dir)${gl_bai} (FRP 运行配置，兼容/home/frp)? (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}，默认N): ")" with_frp || return 130
-            [[ "$with_nginx" =~ ^[Yy]$ ]] && args+=(--with-nginx)
-            [[ "$with_nginx_config" =~ ^[Yy]$ ]] && args+=(--with-nginx-config)
-            [[ "$with_frp" =~ ^[Yy]$ ]] && args+=(--with-frp)
+            out=$(mf_state_backup_resolve_out "$out") || { log_error "备份目录不存在: $out"; continue; }
+            local args=()
+            mf_state_backup_ask_opts || return 130
+            [[ "${MF_STATE_BACKUP_WITH_NGINX:-0}" == "1" ]] && args+=(--with-nginx)
+            [[ "${MF_STATE_BACKUP_WITH_NGINX_CONFIG:-0}" == "1" ]] && args+=(--with-nginx-config)
+            [[ "${MF_STATE_BACKUP_WITH_FRP:-0}" == "1" ]] && args+=(--with-frp)
             mf_state_backup "${args[@]}" "${out:-}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
@@ -4454,7 +4534,7 @@ mf_grep_pcre() {
 # A5: crontab 写入保护。原写法 crontab -l | grep -v X | crontab - 在读取旧表失败时
 #     会用空表覆盖，清空整机定时任务。这里拒绝「旧表非空、新表为空」的写入，并先备份。
 mf_crontab_install() {
-    local new="" old="" bak=""
+    local new="" old="" bak="" bak_dir="" old_bak=""
     new=$(cat)
     old=$(crontab -l 2>/dev/null) || old=""
     if [[ -z "$new" && -n "$old" ]]; then
@@ -4462,11 +4542,182 @@ mf_crontab_install() {
         return 1
     fi
     if [[ -n "$old" ]]; then
-        bak="${MF_CACHE_DIR:-$HOME/.mobufan/cache}/crontab.bak.$(date +%Y%m%d_%H%M%S)"
-        mkdir -p "${bak%/*}" 2>/dev/null || true
-        printf '%s\n' "$old" >"$bak" 2>/dev/null || true
+        bak_dir="$MF_STATE_DIR/crontab-backups"
+        if mf_state_init && mkdir -p "$bak_dir" 2>/dev/null; then
+            chmod 700 "$bak_dir" 2>/dev/null
+            # C2：旧 cache 内的 crontab 回滚备份一次性迁移，避免丢失
+            for old_bak in "${MF_CACHE_DIR:-$HOME/.mobufan/cache}"/crontab.bak.*; do
+                [[ -f "$old_bak" ]] || continue
+                mv -f "$old_bak" "$bak_dir/" 2>/dev/null || cp -p "$old_bak" "$bak_dir/" 2>/dev/null
+            done
+            bak="$bak_dir/crontab.bak.$(date +%Y%m%d_%H%M%S)"
+            printf '%s\n' "$old" >"$bak" 2>/dev/null || true
+            chmod 600 "$bak" 2>/dev/null || true
+        else
+            bak="${MF_CACHE_DIR:-$HOME/.mobufan/cache}/crontab.bak.$(date +%Y%m%d_%H%M%S)"
+            mkdir -p "${bak%/*}" 2>/dev/null || true
+            printf '%s\n' "$old" >"$bak" 2>/dev/null || true
+        fi
     fi
     printf '%s\n' "$new" | crontab -
+}
+
+# A6: 脚本托管 cron 表达式登记（prefs.conf 中 CRON_<KEY>=<5字段表达式>）
+# crontab 仍是唯一执行真相源；状态层仅记录本脚本创建/管理任务的计划表达式供查看与改期。
+MF_CRON_REGISTRY_KEYS=(
+    LDNMP_AUTO_BACKUP CUSTOM_CRON
+    BARK_CRON_LINUX BARK_CRON_PVE BARK_CRON_DOCKER BARK_CRON_COMPOSE
+    AUTO_UPDATE
+)
+
+mf_cron_registry_label() {
+    case "$1" in
+        LDNMP_AUTO_BACKUP) printf '%s' "LDNMP 定时远程备份" ;;
+        CUSTOM_CRON) printf '%s' "自建定时任务（最近一条）" ;;
+        BARK_CRON_LINUX) printf '%s' "Bark Linux 巡检" ;;
+        BARK_CRON_PVE) printf '%s' "Bark PVE 巡检" ;;
+        BARK_CRON_DOCKER) printf '%s' "Bark Docker 巡检" ;;
+        BARK_CRON_COMPOSE) printf '%s' "Bark Compose 巡检" ;;
+        AUTO_UPDATE) printf '%s' "脚本自动更新" ;;
+        *) printf '%s' "$1" ;;
+    esac
+}
+
+mf_cron_registry_key_valid() {
+    local key="$1" k
+    for k in "${MF_CRON_REGISTRY_KEYS[@]}"; do
+        [[ "$k" == "$key" ]] && return 0
+    done
+    return 1
+}
+
+# 仅接受 5 段 cron 表达式，拒绝换行与 shell 元字符，避免拼接时注入 crontab
+mf_cron_registry_expr_valid() {
+    local expr="$1"
+    [[ "$(awk '{print NF}' <<<"$expr")" == "5" ]] || return 1
+    [[ "$expr" != *$'\n'* && "$expr" != *'#'* && "$expr" != *';'* && "$expr" != *'`'* && "$expr" != *'$'* && "$expr" != *'\'* ]] || return 1
+    return 0
+}
+
+mf_cron_registry_set() {
+    local key="$1" expr="$2"
+    mf_cron_registry_key_valid "$key" && mf_cron_registry_expr_valid "$expr" || return 1
+    mf_pref_set "CRON_$key" "$expr" >/dev/null 2>&1 || return 1
+    return 0
+}
+
+mf_cron_registry_unset() {
+    local key="$1"
+    mf_cron_registry_key_valid "$key" || return 1
+    mf_pref_unset "CRON_$key" >/dev/null 2>&1 || return 1
+    return 0
+}
+
+# 输出已登记的全部托管任务（KEY<TAB>表达式），供展示与脚本复用
+mf_cron_registry_list() {
+    local key expr
+    for key in "${MF_CRON_REGISTRY_KEYS[@]}"; do
+        expr=$(mf_pref_get "CRON_$key" "")
+        [[ -n "$expr" ]] && printf '%s\t%s\n' "$key" "$expr"
+    done
+    return 0
+}
+
+# 按标记或既有特征串定位 crontab 中由本脚本托管的任务行
+mf_cron_registry_match() {
+    local key="$1" line="$2"
+    case "$key" in
+        LDNMP_AUTO_BACKUP) [[ "$line" == *'_beifen.sh'* ]] ;;
+        CUSTOM_CRON) [[ "$line" == *'# mf-cron:CUSTOM_CRON'* ]] ;;
+        BARK_CRON_LINUX) [[ "$line" == *'# cmdbox-linux-bark-status'* ]] ;;
+        BARK_CRON_PVE) [[ "$line" == *'# cmdbox-pve-bark-status'* ]] ;;
+        BARK_CRON_DOCKER) [[ "$line" == *'# cmdbox-docker-bark-status'* ]] ;;
+        BARK_CRON_COMPOSE) [[ "$line" == *'# cmdbox-compose-bark-status'* ]] ;;
+        AUTO_UPDATE) [[ "$line" == *'.mobufan_auto_update.sh'* ]] ;;
+        *) return 1 ;;
+    esac
+}
+
+# 替换 crontab 对应行的前 5 字段，其余命令与标记原样保留
+mf_cron_registry_reschedule() {
+    local key="$1" expr="$2" line rest="" tmp found=0
+    mf_cron_registry_key_valid "$key" && mf_cron_registry_expr_valid "$expr" || { log_error "无效的任务标识或 cron 表达式"; return 1; }
+    tmp=$(mktemp /tmp/mf_cron_reg.XXXXXX) || { log_error "创建临时文件失败"; return 1; }
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        if (( ! found )) && mf_cron_registry_match "$key" "$line"; then
+            rest=$(printf '%s\n' "$line" | awk '{ for (i = 6; i <= NF; i++) printf "%s%s", (i > 6 ? " " : ""), $i }')
+            printf '%s %s\n' "$expr" "$rest" >>"$tmp"
+            found=1
+        else
+            printf '%s\n' "$line" >>"$tmp"
+        fi
+    done < <(crontab -l 2>/dev/null || true)
+    if (( found )); then
+        if mf_crontab_install <"$tmp"; then
+            mf_cron_registry_set "$key" "$expr" || { rm -f "$tmp"; return 1; }
+            log_ok "已改期: $(mf_cron_registry_label "$key") -> ${expr}"
+        else
+            log_error "写入 crontab 失败，已保留原计划"
+            rm -f "$tmp"
+            return 1
+        fi
+    else
+        log_warn "crontab 中未找到对应任务，已清除失效登记"
+        mf_cron_registry_unset "$key"
+    fi
+    rm -f "$tmp"
+    return 0
+}
+
+mf_cron_registry_menu() {
+    local list=() key expr idx cur new_expr
+    for key in "${MF_CRON_REGISTRY_KEYS[@]}"; do
+        expr=$(mf_pref_get "CRON_$key" "")
+        [[ -n "$expr" ]] && list+=("$key")
+    done
+    echo -e ""
+    echo -e "${gl_huang}>>> 托管定时任务计划改期${gl_bai}"
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    if (( ${#list[@]} == 0 )); then
+        log_warn "暂无已登记的托管任务表达式"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        break_end
+        return 0
+    fi
+    local i=1
+    for key in "${list[@]}"; do
+        printf "%s  %d.%s %-24s %s%s\n" "$gl_lv" "$i" "$gl_bai" "$(mf_cron_registry_label "$key")" "$gl_hui" "$(mf_pref_get "CRON_$key" "")"
+        ((i++))
+    done
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    read -r -e -p "$(echo -e "${gl_bai}请选择任务编号 (${gl_huang}0${gl_bai}返回): ")" idx || return 130
+    [[ "$idx" == "00" || "$idx" == "000" || "$idx" == "0000" ]] && exit_script
+    [[ "$idx" == "0" || -z "$idx" ]] && { log_info "已取消"; echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"; break_end; return 0; }
+    if [[ ! "$idx" =~ ^[0-9]+$ ]] || (( idx < 1 || idx > ${#list[@]} )); then
+        log_error "无效编号"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        break_end
+        return 0
+    fi
+    key="${list[idx - 1]}"
+    if [[ "$key" == "CUSTOM_CRON" ]]; then
+        log_warn "自建任务可能存在多条，请使用菜单 3. 编辑定时任务修改"
+        echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+        break_end
+        return 0
+    fi
+    cur=$(mf_pref_get "CRON_$key" "")
+    read -r -e -p "$(echo -e "${gl_bai}请输入新 cron 表达式 (${gl_huang}回车沿用: ${cur}${gl_bai}): ")" new_expr || return 130
+    if [[ -z "$new_expr" || "$new_expr" == "$cur" ]]; then
+        log_info "计划未改动"
+    elif mf_cron_registry_reschedule "$key" "$new_expr"; then
+        :
+    else
+        log_error "改期失败"
+    fi
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    break_end
+    return 0
 }
 
 # B4/C2: nginx 容器名探测（compose 里服务名可能不是 nginx）
@@ -19142,6 +19393,12 @@ mf_ssh_connections_list_table() {
 # 返回 0 表示已选模式，返回 1 表示取消(0)或无效选择。
 mf_pick_sync_mode() {
     MF_SYNC_OPTIONS=""
+    local def_mode=""
+    def_mode=$(mf_pref_get SYNC_MODE "")
+    case "$def_mode" in
+    1 | 2 | 3 | 4 | 5 | 6) ;;
+    *) def_mode="" ;;
+    esac
     echo ""
     echo -e "${gl_huang}>>> 请选择同步模式${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
@@ -19153,8 +19410,10 @@ mf_pick_sync_mode() {
     echo -e "${gl_bufan}6. ${gl_bai}权限友好模式 (-avh --no-perms --no-owner --no-group) - 忽略权限问题"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     local mode
-    read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回): ")" mode
-    case $mode in
+    [[ -n "$def_mode" ]] && echo -e "${gl_hui}上次选择：${gl_lv}${def_mode}${gl_bai}（回车沿用）${gl_bai}"
+    read -r -e -p "$(echo -e "请输入你的选择(${gl_huang}0${gl_bai}返回${def_mode:+，回车沿用上次}): ")" mode || return 1
+    mode="${mode:-$def_mode}"
+    case "$mode" in
     0) return 1 ;;
     00 | 000 | 0000) exit_script ;;
     1) MF_SYNC_OPTIONS="-avhz --progress" ;;
@@ -19168,6 +19427,7 @@ mf_pick_sync_mode() {
         return 1
         ;;
     esac
+    mf_pref_set SYNC_MODE "$mode" >/dev/null 2>&1 || true
     return 0
 }
 
@@ -19234,9 +19494,55 @@ mf_schedule_overview() {
     fi
 
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-    echo -e "${gl_hui}提示: 本页只读；Rsync任务请在对应同步工具管理，其他任务进 系统工具37/38 或 m crontab${gl_bai}"
+
+    # 3) 脚本托管任务表达式登记（状态层记忆，以 crontab 为执行真相源）
+    local reg_key reg_expr reg_count=0
+    echo -e "${gl_zi}脚本托管任务表达式登记:${gl_bai}"
+    for reg_key in "${MF_CRON_REGISTRY_KEYS[@]}"; do
+        reg_expr=$(mf_pref_get "CRON_$reg_key" "")
+        [[ -z "$reg_expr" ]] && continue
+        ((reg_count++))
+        echo -e "  ${gl_lv}${reg_count}.${gl_bai} ${gl_huang}[$(mf_cron_registry_label "$reg_key")]${gl_bai} ${reg_expr}"
+    done
+    (( reg_count == 0 )) && echo -e "  ${gl_huang}暂无托管任务表达式登记${gl_bai}"
+
+    echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+    echo -e "${gl_hui}提示: 本页只读；Rsync任务请在对应同步工具管理，其他任务进 系统工具37/38 或 m crontab；托管任务改期进 系统工具37 选项5${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
     break_end
+}
+
+# A4: 记忆「是否从已保存 SSH 连接填充」（prefs.conf 中 USE_SAVED_SSH_CONN=1/0）
+# 已记忆时回车沿用上次，y/N 更新记忆；首次无记忆时默认 N 并落盘，行为与原版一致。
+mf_conn_pick_defaults_ask() {
+    local saved answer
+    mf_is_interactive || return 1
+    saved=$(mf_pref_get USE_SAVED_SSH_CONN "")
+    if [[ "$saved" == "1" ]]; then
+        read -r -e -p "$(echo -e "${gl_bai}是否从已保存连接填充? (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}，${gl_huang}上次: 是${gl_bai}，回车沿用): ")" answer || return 130
+    elif [[ "$saved" == "0" ]]; then
+        read -r -e -p "$(echo -e "${gl_bai}是否从已保存连接填充? (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}，${gl_huang}上次: 否${gl_bai}，回车沿用): ")" answer || return 130
+    else
+        read -r -e -p "$(echo -e "${gl_bai}是否从已保存连接填充? (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}): ")" answer || return 130
+    fi
+    case "$answer" in
+        [Yy])
+            mf_pref_set USE_SAVED_SSH_CONN 1 >/dev/null 2>&1 || true
+            return 0
+            ;;
+        [Nn])
+            mf_pref_set USE_SAVED_SSH_CONN 0 >/dev/null 2>&1 || true
+            return 1
+            ;;
+        "")
+            [[ "$saved" == "1" ]] && return 0
+            if [[ -z "$saved" ]]; then
+                mf_pref_set USE_SAVED_SSH_CONN 0 >/dev/null 2>&1 || true
+            fi
+            return 1
+            ;;
+        *) handle_y_n; return 1 ;;
+    esac
 }
 
 # 交互式选用 SSH 连接作为连接参数默认值。
@@ -19249,8 +19555,7 @@ mf_conn_pick_defaults() {
     echo ""
     echo -e "${gl_huang}>>> 使用已保存的 SSH 连接${gl_bai}"
     echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-    read -r -e -p "是否从已保存连接填充? (y/${gl_huang}N${gl_bai}): " use_saved
-    [[ "$use_saved" =~ ^[Yy]$ ]] || return 1
+    mf_conn_pick_defaults_ask || return 1
 
     mf_ssh_connections_list_table
     read -r -e -p "请选择连接序号 (${gl_huang}0${gl_bai} 手动输入): " pick
@@ -23863,6 +24168,18 @@ linux_bbr() {
     fi
 }
 
+# A5: 记忆 Compose 还原目录路径（paths.conf 中 LAST_DOCKER_RESTORE_PATH）
+# 通过全局 MF_DOCKER_RESTORE_PATH_VALUE 回填，避免命令替换吞掉交互提示。
+mf_docker_restore_path_prompt() {
+    local def_path
+    def_path=$(mf_paths_get LAST_DOCKER_RESTORE_PATH "")
+    read -r -e -p "未找到原始路径，请输入还原目录路径${def_path:+ [默认: ${def_path}]}: " MF_DOCKER_RESTORE_PATH_VALUE || return 130
+    MF_DOCKER_RESTORE_PATH_VALUE="${MF_DOCKER_RESTORE_PATH_VALUE:-$def_path}"
+    [[ -n "$MF_DOCKER_RESTORE_PATH_VALUE" ]] || return 1
+    mf_paths_set LAST_DOCKER_RESTORE_PATH "$MF_DOCKER_RESTORE_PATH_VALUE" >/dev/null 2>&1 || true
+    return 0
+}
+
 docker_ssh_migration() {
     is_compose_container() {
         local container=$1
@@ -24021,7 +24338,10 @@ docker_ssh_migration() {
                 project_name=$(basename "$f" | sed 's/backup_type_//')
                 path_file="$BACKUP_DIR/compose_path_${project_name}.txt"
                 [[ -f "$path_file" ]] && original_path=$(cat "$path_file") || original_path=""
-                [[ -z "$original_path" ]] && read -r -e -p "未找到原始路径，请输入还原目录路径: " original_path
+                if [[ -z "$original_path" ]]; then
+                    mf_docker_restore_path_prompt || return 130
+                    original_path="$MF_DOCKER_RESTORE_PATH_VALUE"
+                fi
 
                 running_count=$(docker ps --filter "label=com.docker.compose.project=$project_name" --format '{{.Names}}' | wc -l)
                 if [[ "$running_count" -gt 0 ]]; then
@@ -32011,16 +32331,16 @@ linux_ldnmp() {
                 read -r -e -p "选择每周备份的星期几 (0-6，0代表星期日): " weekday
                 (
                     crontab -l
-                    echo "0 0 * * $weekday ./${useip}_beifen.sh"
-                ) | mf_crontab_install >/dev/null 2>&1
+                    echo "0 0 * * $weekday ./${useip}_beifen.sh # mf-cron:LDNMP_AUTO_BACKUP"
+                ) | mf_crontab_install >/dev/null 2>&1 && mf_cron_registry_set LDNMP_AUTO_BACKUP "0 0 * * $weekday" || true
                 ;;
             2)
                 check_crontab_installed
                 read -r -e -p "选择每天备份的时间（小时，0-23）: " hour
                 (
                     crontab -l
-                    echo "0 $hour * * * ./${useip}_beifen.sh"
-                ) | mf_crontab_install >/dev/null 2>&1
+                    echo "0 $hour * * * ./${useip}_beifen.sh # mf-cron:LDNMP_AUTO_BACKUP"
+                ) | mf_crontab_install >/dev/null 2>&1 && mf_cron_registry_set LDNMP_AUTO_BACKUP "0 $hour * * *" || true
                 ;;
             0) cancel_return; break ;;
             00 | 000 | 0000) exit_script ;;
@@ -37523,6 +37843,24 @@ linux_env_menu() {
 }
 
 # 网络连通性测试工具
+# ping 测试历史持久化（C1）：旧 /tmp 记录一次性迁移，之后统一写状态层 logs/
+mf_ping_history_log() {
+    local line="$1" target_log="$MF_STATE_DIR/logs/ping_history.log" old_log="/tmp/ping_test_history.log"
+    if mf_state_init; then
+        mkdir -p "$MF_STATE_DIR/logs" 2>/dev/null || return 1
+        chmod 700 "$MF_STATE_DIR/logs" 2>/dev/null
+        if [[ -f "$old_log" ]]; then
+            cat "$old_log" >>"$target_log" 2>/dev/null
+            rm -f "$old_log" 2>/dev/null
+        fi
+        printf '%s\n' "$line" >>"$target_log" 2>/dev/null || return 1
+        chmod 600 "$target_log" 2>/dev/null
+        return 0
+    fi
+    printf '%s\n' "$line" >>"$old_log" 2>/dev/null
+    return 1
+}
+
 linux_interactive_ping() {
     while true; do
         clear
@@ -37638,7 +37976,7 @@ linux_interactive_ping() {
 
         local timestamp
         timestamp=$(date '+%Y-%m-%d %H:%M:%S')
-        echo -e "${gl_hui}[$timestamp] ping测试: $target, 结果: $ping_exit_code${gl_bai}" >>/tmp/ping_test_history.log
+        mf_ping_history_log "[$timestamp] ping测试: $target, 结果: $ping_exit_code"
 
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         break_end
@@ -42927,6 +43265,7 @@ linux_cron_management() {
         echo -e "${gl_bufan}2.  ${gl_bai}删除定时任务"
         echo -e "${gl_bufan}3.  ${gl_bai}编辑定时任务"
         echo -e "${gl_bufan}4.  ${gl_bai}定时任务总览(含Rsync)"
+        echo -e "${gl_bufan}5.  ${gl_bai}托管任务计划改期"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.  ${gl_bai}返回上一级选单"
         echo -e "${gl_hong}00. ${gl_bai}退出脚本"
@@ -42950,8 +43289,8 @@ linux_cron_management() {
                 [ -z "$day" ] && continue
                 (
                     crontab -l
-                    echo "0 0 $day * * $newquest"
-                ) | mf_crontab_install >/dev/null 2>&1
+                    echo "0 0 $day * * $newquest # mf-cron:CUSTOM_CRON"
+                ) | mf_crontab_install >/dev/null 2>&1 && mf_cron_registry_set CUSTOM_CRON "0 0 $day * *" || true
                 ;;
             2)
                 read -r -e -p "$(echo -e "选择周几执行任务？ (0-6，0代表星期日)(${gl_huang}0${gl_bai}返回): ")" weekday
@@ -42960,8 +43299,8 @@ linux_cron_management() {
                 [ -z "$weekday" ] && continue
                 (
                     crontab -l
-                    echo "0 0 * * $weekday $newquest"
-                ) | mf_crontab_install >/dev/null 2>&1
+                    echo "0 0 * * $weekday $newquest # mf-cron:CUSTOM_CRON"
+                ) | mf_crontab_install >/dev/null 2>&1 && mf_cron_registry_set CUSTOM_CRON "0 0 * * $weekday" || true
                 ;;
             3)
                 read -r -e -p "$(echo -e "选择每天几点执行任务？（小时，0-23）(${gl_huang}0${gl_bai}返回): ")" hour
@@ -42970,8 +43309,8 @@ linux_cron_management() {
                 [ -z "$hour" ] && continue
                 (
                     crontab -l
-                    echo "0 $hour * * * $newquest"
-                ) | mf_crontab_install >/dev/null 2>&1
+                    echo "0 $hour * * * $newquest # mf-cron:CUSTOM_CRON"
+                ) | mf_crontab_install >/dev/null 2>&1 && mf_cron_registry_set CUSTOM_CRON "0 $hour * * *" || true
                 ;;
             4)
                 read -r -e -p "输入每小时的第几分钟执行任务？（分钟，0-60）: " minute
@@ -42979,8 +43318,8 @@ linux_cron_management() {
                 [ -z "$minute" ] && continue
                 (
                     crontab -l
-                    echo "$minute * * * * $newquest"
-                ) | mf_crontab_install >/dev/null 2>&1
+                    echo "$minute * * * * $newquest # mf-cron:CUSTOM_CRON"
+                ) | mf_crontab_install >/dev/null 2>&1 && mf_cron_registry_set CUSTOM_CRON "$minute * * * *" || true
                 ;;
             0) cancel_return "系统工具"; break ;;
             00 | 000 | 0000) exit_script ;;
@@ -42995,6 +43334,7 @@ linux_cron_management() {
             ;;
         3) crontab -e ;;
         4) mf_schedule_overview ;;
+        5) mf_cron_registry_menu ;;
         0) cancel_return "系统工具"; return 0 ;;
         00 | 000 | 0000) exit_script ;;
         *) handle_invalid_input ;;
@@ -44189,8 +44529,11 @@ MF_STATE_FILES_META=(
     "apps/doctor/latest.tsv|600|时间,组,级别,项名,说明|最近一次体检结果|none"
     "doctor.conf|600|KEY=VALUE（CPU_WARN 等阈值）|运维体检阈值配置|none"
     "docker-mirrors.conf|600|每行一个镜像地址（JSON 亦兼容）|Docker 镜像加速自定义列表|none"
-    "prefs.conf|600|KEY=VALUE|交互参数记忆（swap/流量阈值/日志行数/邮箱/FRP地址等，敏感键脱敏）|key:CF_API_KEY,FRP_SERVER_TOKEN,TELEGRAM_BOT_TOKEN"
+    "prefs.conf|600|KEY=VALUE|交互参数记忆（swap/流量阈值/日志行数/邮箱/FRP地址/状态备份打包选项/rsync同步模式/SSH连接默认填充/托管cron表达式等，敏感键脱敏）|key:CF_API_KEY,FRP_SERVER_TOKEN,TELEGRAM_BOT_TOKEN"
     "cache/|700|键,值,时间戳|TTL 缓存目录（版本查询、硬件信息）|dir:deny"
+    "crontab-backups/|700|crontab.bak.<时间戳>|crontab 写入前回滚备份（随状态包备份）|dir:list"
+    "logs/|700|日志子目录|脚本自有运行历史日志目录|dir:deny"
+    "logs/ping_history.log|600|时间戳 + ping测试记录|ping 测试历史（旧 /tmp 记录自动迁移）|none"
     "helpers/|700|脚本文件|脚本托管生成的辅助脚本|dir:deny"
     "/etc/letsencrypt/cloudflare.ini|600|INI/KEY=VALUE|外部 Cloudflare DNS 凭据（仅检测，不自动修复/不复制）|key:dns_cloudflare_api_token,CF_Key,CF_Email"
     "~/.acme.sh/account.conf|600|KEY=VALUE|外部 acme.sh 账户凭据（仅检测，不自动修复/不复制）|key:CF_Key,CF_Email"
@@ -44264,6 +44607,58 @@ mf_state_files_describe() {
     echo -e "${gl_bai}  ${gl_lv}MF_COMPOSE_ROLE${gl_bai} 为本机角色：${gl_lv}nginx${gl_bai}=反代落地机，${gl_lv}remote${gl_bai}=仅运行容器（只记录域名映射）${gl_bai}"
     echo -e "${gl_bai}  ${gl_lv}服务名=基础域名|端口${gl_bai} 为项目级专属记录，命中时优先于全局多组配置${gl_bai}"
     echo -e "${gl_bai}  ${gl_lv}git/gitee.conf${gl_bai}、${gl_lv}git/github.conf${gl_bai}、${gl_lv}git/git_compose.conf${gl_bai} 只存一行 ${gl_lv}GIT_ROOT=/绝对路径${gl_bai}；${gl_bai}首次进入对应 Git 菜单时询问并落盘，之后直接进入，缺目录时自动补建${gl_bai}"
+    echo -e "${gl_bai}  ${gl_lv}paths.conf${gl_bai} 的 ${gl_lv}STATE_BACKUP_DIR${gl_bai} 记忆状态备份目录（输入目录即自动记下），${gl_lv}LAST_DOCKER_RESTORE_PATH${gl_bai} 记忆 Compose 还原目录${gl_bai}"
+    echo -e "${gl_bai}  ${gl_lv}prefs.conf${gl_bai} 的 ${gl_lv}STATE_BACKUP_WITH_NGINX / STATE_BACKUP_WITH_NGINX_CONFIG / STATE_BACKUP_WITH_FRP${gl_bai}（1/0）记忆打包附加项，${gl_lv}SYNC_MODE${gl_bai}（1-6）记忆 rsync 同步模式${gl_bai}"
+    echo -e "${gl_bai}  ${gl_lv}prefs.conf${gl_bai} 的 ${gl_lv}USE_SAVED_SSH_CONN${gl_bai}（1/0）记忆是否从已保存 SSH 连接填充，${gl_lv}CRON_*${gl_bai} 记录脚本托管任务的 cron 表达式（系统工具37 选项5 可改期，crontab 仍为执行真相源）${gl_bai}"
+    echo -e "${gl_bai}  输入 ${gl_lv}11${gl_bai} 可查看上述交互记忆键位的当前值与用途（只读）${gl_bai}"
+    echo -e "${gl_bai}  ${gl_lv}crontab-backups/${gl_bai} 保存 crontab 写入前回滚备份，不再放 cache/，因此随 ${gl_lv}m state backup${gl_bai} 一并打包${gl_bai}"
+    return 0
+}
+
+# 75 选项 11：交互记忆键位总览（A1-A6 新增键 + 核心路径键）
+# 三段格式: 配置文件|键名|用途；只读展示，修改走 3. paths.conf 或对应业务菜单。
+MF_STATE_MEMORY_KEYS=(
+    "paths.conf|STATE_BACKUP_DIR|A2 状态备份目录（输入目录即记忆）"
+    "paths.conf|LAST_DOCKER_RESTORE_PATH|A5 Compose 还原目录"
+    "paths.conf|LAST_DOCKER_BACKUP_DIR|Docker 备份目录"
+    "paths.conf|LAST_DOCKER_MIGRATE_DIR|Docker 迁移目录"
+    "paths.conf|COMPOSE_ROOT|Compose 项目根目录"
+    "paths.conf|BACKUP_ROOT|默认备份根目录"
+    "paths.conf|SYSTEM_BACKUP_ROOT|系统备份根目录"
+    "paths.conf|INSTALL_MODE|应用安装模式（run/compose）"
+    "prefs.conf|STATE_BACKUP_WITH_NGINX|A1 打包 /etc/nginx/conf.d（1/0）"
+    "prefs.conf|STATE_BACKUP_WITH_NGINX_CONFIG|A1 打包 /etc/nginx/config（1/0）"
+    "prefs.conf|STATE_BACKUP_WITH_FRP|A1 打包 FRP 运行配置（1/0）"
+    "prefs.conf|SYNC_MODE|A3 rsync 同步模式（1-6）"
+    "prefs.conf|USE_SAVED_SSH_CONN|A4 从已保存 SSH 连接填充（1/0）"
+    "prefs.conf|CRON_LDNMP_AUTO_BACKUP|A6 LDNMP 定时远程备份表达式"
+    "prefs.conf|CRON_CUSTOM_CRON|A6 自建定时任务表达式（最近一条）"
+    "prefs.conf|CRON_BARK_CRON_LINUX|A6 Bark Linux 巡检表达式"
+    "prefs.conf|CRON_BARK_CRON_PVE|A6 Bark PVE 巡检表达式"
+    "prefs.conf|CRON_BARK_CRON_DOCKER|A6 Bark Docker 巡检表达式"
+    "prefs.conf|CRON_BARK_CRON_COMPOSE|A6 Bark Compose 巡检表达式"
+    "prefs.conf|CRON_AUTO_UPDATE|A6 脚本自动更新表达式"
+)
+
+mf_state_files_memory_keys() {
+    local entry file key desc val
+    {
+        printf "%s%-12s\t%-32s\t%-44s\t%-30s%s\n" \
+            "$gl_hui" "配置文件" "键名" "用途" "当前值" "$reset"
+        printf "%s%-12s\t%-32s\t%-44s\t%-30s%s\n" \
+            "$gl_hui" "------------" "--------------------------------" "--------------------------------------------" "------------------------------" "$reset"
+        for entry in "${MF_STATE_MEMORY_KEYS[@]}"; do
+            IFS='|' read -r file key desc <<< "$entry"
+            if [[ "$file" == "prefs.conf" ]]; then
+                val=$(mf_pref_get "$key" "")
+            else
+                val=$(mf_paths_get "$key" "")
+            fi
+            printf "%s%-12s\t%-32s\t%-44s\t%s%-30s%s\n" \
+                "$gl_bai" "$file" "$key" "$desc" "${val:+$gl_lv}" "${val:-（未设置）}" "$reset"
+        done
+    } | column_if_available
+    echo -e "${gl_hui}只读总览；修改键值请用菜单 3. paths.conf 或对应业务菜单；托管 cron 改期用系统工具 37 选项 5${gl_bai}"
     return 0
 }
 
@@ -44587,11 +44982,12 @@ mf_state_files_menu() {
         echo -e "${gl_bufan}8.${gl_bai} 查看 ${#MF_STATE_FILES_META[@]} 项状态文件说明与格式"
         echo -e "${gl_bufan}9.${gl_bai} 默认运行参数（时区/UID/重启策略）"
         echo -e "${gl_lv}10.${gl_bai} Git 仓库根目录（Gitee / GitHub / Compose）"
+        echo -e "${gl_bufan}11.${gl_bai} 交互记忆键位总览（prefs.conf / paths.conf）"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
         echo -e "${gl_huang}0.${gl_bai} 返回系统工具    ${gl_hong}00.${gl_bai} 退出脚本"
         echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
 
-        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择 (${gl_huang}0${gl_bai}-${gl_lv}10${gl_bai}): ")" choice || return 130
+        read -r -e -p "$(echo -e "${gl_bai}请输入你的选择 (${gl_huang}0${gl_bai}-${gl_lv}11${gl_bai}): ")" choice || return 130
         [[ "$choice" == "00" || "$choice" == "000" || "$choice" == "0000" ]] && exit_script
         case "$choice" in
         1)
@@ -44641,16 +45037,15 @@ mf_state_files_menu() {
             echo -e ""
             echo -e "${gl_huang}>>> 打包备份状态目录${gl_bai}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
-            read -r -e -p "$(echo -e "${gl_bai}备份包路径 (回车使用默认，${gl_huang}0${gl_bai} 取消): ")" out || return 130
+            read -r -e -p "$(echo -e "${gl_bai}备份包路径 (回车存到 ${gl_huang}$(mf_state_backup_default_dir)${gl_bai}，输入目录将记住，${gl_huang}0${gl_bai} 取消): ")" out || return 130
             [[ "$out" == "00" || "$out" == "000" || "$out" == "0000" ]] && exit_script
             [[ "$out" == "0" ]] && { log_warn "已取消"; continue; }
-            local with_nginx="" with_nginx_config="" with_frp="" args=()
-            read -r -e -p "$(echo -e "${gl_bai}同时打包 ${gl_huang}/etc/nginx/conf.d${gl_bai}? (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}，默认N): ")" with_nginx || return 130
-            read -r -e -p "$(echo -e "${gl_bai}同时打包 ${gl_huang}/etc/nginx/config${gl_bai} (含 CF 凭据等)? (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}，默认N): ")" with_nginx_config || return 130
-            read -r -e -p "$(echo -e "${gl_bai}同时打包 ${gl_huang}$(mf_frp_dir)${gl_bai} (FRP 运行配置，兼容/home/frp)? (${gl_lv}y${gl_bai}/${gl_hong}N${gl_bai}，默认N): ")" with_frp || return 130
-            [[ "$with_nginx" =~ ^[Yy]$ ]] && args+=(--with-nginx)
-            [[ "$with_nginx_config" =~ ^[Yy]$ ]] && args+=(--with-nginx-config)
-            [[ "$with_frp" =~ ^[Yy]$ ]] && args+=(--with-frp)
+            out=$(mf_state_backup_resolve_out "$out") || { log_error "备份目录不存在: $out"; continue; }
+            local args=()
+            mf_state_backup_ask_opts || return 130
+            [[ "${MF_STATE_BACKUP_WITH_NGINX:-0}" == "1" ]] && args+=(--with-nginx)
+            [[ "${MF_STATE_BACKUP_WITH_NGINX_CONFIG:-0}" == "1" ]] && args+=(--with-nginx-config)
+            [[ "${MF_STATE_BACKUP_WITH_FRP:-0}" == "1" ]] && args+=(--with-frp)
             mf_state_backup "${args[@]}" "${out:-}"
             echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
             break_end
@@ -44680,6 +45075,14 @@ mf_state_files_menu() {
         10)
             # 0 返回直接回到本菜单重绘，不执行 break_end 二次确认
             mf_git_root_menu
+            ;;
+        11)
+            echo -e ""
+            echo -e "${gl_huang}>>> 交互记忆键位总览${gl_bai}"
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            mf_state_files_memory_keys
+            echo -e "${gl_bufan}————————————————————————————————————————————————${gl_bai}"
+            break_end
             ;;
         0) cancel_return "系统工具"; return 0 ;;
         *) handle_invalid_input ;;
@@ -47975,10 +48378,11 @@ EOF
 
             check_crontab_installed
             (crontab -l 2>/dev/null | grep -vE "mobufan(_auto_update)?\.sh") | mf_crontab_install
+            local upd_expr="$(shuf -i 0-59 -n 1) 2 * * *"
             (
                 crontab -l 2>/dev/null
-                echo "$(shuf -i 0-59 -n 1) 2 * * * bash $updater"
-            ) | mf_crontab_install
+                echo "$upd_expr bash $updater # mf-cron:AUTO_UPDATE"
+            ) | mf_crontab_install && mf_cron_registry_set AUTO_UPDATE "$upd_expr" || true
 
             log_ok "自动更新已开启，每天凌晨2点自动更新（带校验，失败保留原版本）"
             exit_animation
@@ -47988,6 +48392,7 @@ EOF
         4)
             clear
             (crontab -l 2>/dev/null | grep -vE "mobufan(_auto_update)?\.sh") | mf_crontab_install
+            mf_cron_registry_unset AUTO_UPDATE >/dev/null 2>&1 || true
             log_ok "自动更新已关闭"
             exit_animation
             continue
@@ -78375,10 +78780,18 @@ mf_bark_cron_add() {
     schedule="${schedule:-0 8 * * *}"
     cron_cmd="bash ${MF_BARK_SCRIPT} >> ${MF_BARK_CRON_LOG} 2>&1"
     cron_line="${schedule} ${cron_cmd} ${MF_BARK_CRON_MARK}"
+    local reg_key=""
+    case "$MF_BARK_KIND" in
+        linux) reg_key=BARK_CRON_LINUX ;;
+        pve) reg_key=BARK_CRON_PVE ;;
+        docker) reg_key=BARK_CRON_DOCKER ;;
+        compose) reg_key=BARK_CRON_COMPOSE ;;
+    esac
     tmp="$(mktemp /tmp/mf_bark_cron.XXXXXX)" || { log_error "创建临时文件失败"; return 1; }
     crontab -l 2>/dev/null | grep -vF "$MF_BARK_CRON_MARK" > "$tmp" || true
     echo "$cron_line" >> "$tmp"
     if crontab "$tmp"; then
+        [[ -n "$reg_key" ]] && mf_cron_registry_set "$reg_key" "$schedule" >/dev/null 2>&1 || true
         log_ok "计划任务已添加"
         echo -e "${gl_bai}任务内容：${gl_hui}${cron_line}${gl_bai}"
         log_info "日志文件: ${gl_huang}${MF_BARK_CRON_LOG}${gl_bai}"
@@ -78391,7 +78804,7 @@ mf_bark_cron_add() {
 }
 
 mf_bark_cron_delete() {
-    local kind="$1" existing tmp
+    local kind="$1" existing tmp reg_key=""
     mf_bark_kind_config "$kind"
     clear
     echo -e "${gl_zi}>>> 删除计划任务${gl_bai}"
@@ -78416,9 +78829,16 @@ mf_bark_cron_delete() {
         break_end
         return 0
     fi
+    case "$MF_BARK_KIND" in
+        linux) reg_key=BARK_CRON_LINUX ;;
+        pve) reg_key=BARK_CRON_PVE ;;
+        docker) reg_key=BARK_CRON_DOCKER ;;
+        compose) reg_key=BARK_CRON_COMPOSE ;;
+    esac
     tmp="$(mktemp /tmp/mf_bark_cron.XXXXXX)" || { log_error "创建临时文件失败"; return 1; }
     crontab -l 2>/dev/null | grep -vF "$MF_BARK_CRON_MARK" > "$tmp" || true
     if crontab "$tmp"; then
+        [[ -n "$reg_key" ]] && mf_cron_registry_unset "$reg_key" >/dev/null 2>&1 || true
         log_ok "计划任务已删除"
     else
         log_error "删除计划任务失败"
