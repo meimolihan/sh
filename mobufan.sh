@@ -1,5 +1,5 @@
 #!/bin/bash
-sh_v="3.6.10"
+sh_v="3.7.0"
 
 # ===== 统一退出码常量（E01）=====
 readonly MF_EXIT_OK=0
@@ -44979,7 +44979,7 @@ mf_state_files_menu() {
         echo -e "${gl_bufan}5.${gl_bai} 清理临时残留文件"
         echo -e "${gl_bufan}6.${gl_bai} 打包备份状态目录"
         echo -e "${gl_bufan}7.${gl_bai} 从备份包恢复（覆盖现有配置，高危）"
-        echo -e "${gl_bufan}8.${gl_bai} 查看 ${#MF_STATE_FILES_META[@]} 项状态文件说明与格式"
+        echo -e "${gl_bufan}8.${gl_bai} 查看 ${#MF_STATE_FILES_META[@]} 项状态文件说明与格式（含 1 项通配模板）"
         echo -e "${gl_bufan}9.${gl_bai} 默认运行参数（时区/UID/重启策略）"
         echo -e "${gl_lv}10.${gl_bai} Git 仓库根目录（Gitee / GitHub / Compose）"
         echo -e "${gl_bufan}11.${gl_bai} 交互记忆键位总览（prefs.conf / paths.conf）"
